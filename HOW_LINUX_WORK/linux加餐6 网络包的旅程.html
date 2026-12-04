@@ -1,0 +1,1808 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>加餐 6：一个网络包的奇幻漂流 —— 从网卡 DMA、NAPI 软中断到 epoll 唤醒 | How Linux Works</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            bgDark: '#0d1117',
+            cardDark: '#141b26',
+            panelDark: '#0f1622',
+            termDark: '#070a0f',
+            borderDark: '#233044',
+            accentCyan: '#58c4dd',
+            accentGold: '#f0b429',
+            accentEmerald: '#4ade80',
+            accentCoral: '#ff6b6b',
+            accentViolet: '#c084fc'
+          },
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+            mono: ['JetBrains Mono', 'Fira Code', 'Consolas', 'ui-monospace', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      background-color: #0d1117;
+      color: #c9d1d9;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    }
+    /* 自定义 8px 暗黑细滚动条 */
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: #0d1117; }
+    ::-webkit-scrollbar-thumb { background: #233044; border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: #334663; }
+
+    /* 语义柔光 */
+    .glow-cyan { box-shadow: 0 0 18px rgba(88, 196, 221, 0.16); }
+    .glow-gold { box-shadow: 0 0 18px rgba(240, 180, 41, 0.16); }
+    .glow-emerald { box-shadow: 0 0 18px rgba(74, 222, 128, 0.18); }
+    .glow-violet { box-shadow: 0 0 18px rgba(192, 132, 252, 0.18); }
+    .glow-coral { box-shadow: 0 0 18px rgba(255, 107, 107, 0.18); }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.25); }
+    }
+    .pulse-dot { animation: pulseDot 2s cubic-bezier(0.4, 0, 0.6, 1) infinite; }
+    main { overflow-wrap: anywhere; }
+    .diagram-scroll { min-width: 0; overflow-x: auto; }
+    canvas { display: block; width: 100%; min-width: 800px; }
+    #canvas-b63 { min-width: 660px; }
+    .tab-btn-active {
+      background-color: rgba(88, 196, 221, 0.16);
+      border-color: #58c4dd;
+      color: #58c4dd;
+    }
+    .code-tab-active {
+      background-color: #141b26;
+      color: #58c4dd;
+      border-bottom: 2px solid #58c4dd;
+    }
+    input[type="range"] { accent-color: #58c4dd; }
+    #sec-b6-3 button:disabled { opacity: .5; cursor: default; }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-accentCyan/30 selection:text-white">
+
+  <!-- ===================================================================== -->
+  <!-- 1. 吸顶导航栏 (Sticky Header)                                          -->
+  <!-- ===================================================================== -->
+  <header class="sticky top-0 z-50 border-b border-borderDark bg-bgDark/90 backdrop-blur-md">
+    <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+      <div class="flex items-center gap-3">
+        <span class="rounded-full border border-accentCyan/50 bg-gradient-to-r from-accentCyan/25 to-accentViolet/25 px-3 py-0.5 font-mono text-xs font-bold tracking-wider text-white">
+          BONUS 6
+        </span>
+        <span class="text-sm font-bold text-white sm:text-base">
+          一个网络包的奇幻漂流
+        </span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 sm:gap-4">
+        <nav class="hidden items-center gap-3 text-xs font-medium text-gray-400 md:flex">
+          <a href="#sec-b6-1" class="transition hover:text-accentCyan">B6.1 6步漂流</a>
+          <a href="#sec-b6-2" class="transition hover:text-accentCyan">B6.2 NAPI抗风暴</a>
+          <a href="#sec-b6-3" class="transition hover:text-accentCyan">B6.3 sk_buff拆包</a>
+          <a href="#sec-b6-4" class="transition hover:text-accentCyan">B6.4 收包诊断</a>
+          <a href="#sec-b6-5" class="transition hover:text-accentCyan">B6.5 实战测验</a>
+        </nav>
+        <div id="header-mission-pill" class="flex items-center gap-1.5 rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold transition-all duration-300">
+          <span id="header-mission-dot" class="h-2 w-2 rounded-full bg-accentGold"></span>
+          <span id="header-mission-text">实验任务: 0 / 3</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ===================================================================== -->
+  <!-- 2. 首屏概览区 (Hero Section)                                           -->
+  <!-- ===================================================================== -->
+  <section class="relative overflow-hidden border-b border-borderDark bg-gradient-to-b from-[#111927] via-bgDark to-bgDark">
+    <div class="pointer-events-none absolute -left-24 -top-24 h-80 w-80 rounded-full bg-accentCyan/15 blur-3xl"></div>
+    <div class="pointer-events-none absolute -right-24 top-10 h-80 w-80 rounded-full bg-accentViolet/15 blur-3xl"></div>
+
+    <div class="relative mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16">
+      <div class="mb-4 inline-flex items-center gap-2 rounded-full border border-borderDark bg-cardDark/80 px-3.5 py-1.5 font-mono text-xs text-accentCyan">
+        <span class="pulse-dot h-2 w-2 rounded-full bg-accentCyan"></span>
+        <span>HOW LINUX WORKS · BONUS 6 · 补全原书网络留白</span>
+      </div>
+
+      <h1 class="mb-4 text-3xl font-extrabold tracking-tight text-white sm:text-4xl lg:text-5xl">
+        一个网络包的奇幻漂流
+        <span class="mt-2 block bg-gradient-to-r from-accentCyan via-accentViolet to-accentEmerald bg-clip-text text-xl font-bold text-transparent sm:text-2xl lg:text-3xl">
+          —— 从网卡 DMA、NAPI 软中断到 epoll 唤醒
+        </span>
+      </h1>
+      <p class="mb-8 max-w-3xl text-sm leading-relaxed text-gray-300 sm:text-base">
+        补全《How Linux Works》原书网络留白：一个 TCP 数据段随以太网帧抵达网卡后，<strong>网卡 DMA</strong> 把帧写入内存。接下来，<strong>接收中断</strong>如何触发 <strong>NAPI 批量收包</strong>？协议栈如何处理 <span class="font-mono text-accentViolet">sk_buff</span>，让等待在 <span class="font-mono text-accentCyan">epoll_wait()</span> 的应用读到数据？
+      </p>
+
+      <!-- 4 张 KPI 黄金胶囊卡片 -->
+      <div class="mb-8 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="glow-emerald rounded-xl border border-accentEmerald/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentEmerald">Hardware DMA</div>
+          <div class="text-lg font-bold text-white">DMA 零 CPU 搬运</div>
+          <p class="mt-1 text-xs text-gray-400">驱动备好接收缓冲区，网卡通过 DMA 写入帧数据，省去 CPU 逐字节搬运</p>
+        </div>
+        <div class="glow-gold rounded-xl border border-accentGold/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentGold">NAPI Anti-Livelock</div>
+          <div class="text-lg font-bold text-white">NAPI 批量轮询防活锁</div>
+          <p class="mt-1 text-xs text-gray-400">网卡中断通知驱动有包到达，随后 NAPI 批量轮询接收队列</p>
+        </div>
+        <div class="glow-violet rounded-xl border border-accentViolet/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentViolet">Pointer Parsing</div>
+          <div class="text-lg font-bold text-white">sk_buff 如何剥头</div>
+          <p class="mt-1 text-xs text-gray-400">在线性缓冲区示例中，skb-&gt;data 逐层跨过以太网、IP 和 TCP 头，载荷始终留在原处。</p>
+        </div>
+        <div class="glow-coral rounded-xl border border-accentCoral/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentCoral">3 Network Symptoms</div>
+          <div class="text-lg font-bold text-white">三种网络故障现象</div>
+          <p class="mt-1 text-xs text-gray-400">网卡来不及收包、连接等待 accept()、应用读慢导致 TCP 零窗口</p>
+        </div>
+      </div>
+
+      <!-- 5 步快速导航条 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark/90 p-3">
+        <div class="mb-2 flex items-center justify-between px-1">
+          <span class="font-mono text-xs text-gray-400">本讲探索路线（点击直达对应互动实验室）</span>
+          <span class="font-mono text-xs text-accentCyan">4 个高分屏画布 · 3 项自动通关任务</span>
+        </div>
+        <div class="grid grid-cols-2 gap-2 sm:grid-cols-5">
+          <a href="#sec-b6-1" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCyan/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCyan/15 font-mono font-bold text-accentCyan">1</span>
+            <span class="truncate text-gray-200 group-hover:text-white">6 步奇幻漂流</span>
+          </a>
+          <a href="#sec-b6-2" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentGold/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentGold/15 font-mono font-bold text-accentGold">2</span>
+            <span class="truncate text-gray-200 group-hover:text-white">中断风暴 vs NAPI</span>
+          </a>
+          <a href="#sec-b6-3" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentViolet/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentViolet/15 font-mono font-bold text-accentViolet">3</span>
+            <span class="truncate text-gray-200 group-hover:text-white">sk_buff 拆包</span>
+          </a>
+          <a href="#sec-b6-4" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCoral/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCoral/15 font-mono font-bold text-accentCoral">4</span>
+            <span class="truncate text-gray-200 group-hover:text-white">收包故障诊断</span>
+          </a>
+          <a href="#sec-b6-5" class="col-span-2 group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentEmerald/60 sm:col-span-1">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentEmerald/15 font-mono font-bold text-accentEmerald">5</span>
+            <span class="truncate text-gray-200 group-hover:text-white">CLI 源码与测验</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- 主体互动模块容器                                                        -->
+  <!-- ===================================================================== -->
+  <main class="mx-auto max-w-6xl space-y-10 px-4 py-10 sm:px-6">
+
+    <!-- =================================================================== -->
+    <!-- Module B6.1: 从网线到用户态的 6 步奇幻漂流剧场                         -->
+    <!-- =================================================================== -->
+    <section id="sec-b6-1" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentCyan/15 px-2 py-0.5 font-mono text-xs font-bold text-accentCyan">MODULE B6.1</span>
+          <span class="font-mono text-xs text-gray-400">NIC+DMA → Ring Buffer / HardIRQ / NAPI / 协议栈 / Recv-Q → epoll</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">从网线到用户态的 6 步奇幻漂流剧场</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          以已建立的 TCP 连接为例，追踪一段 HTTP 请求数据从物理网卡到应用程序 <span class="font-mono text-accentCyan">recv()</span> 的全链路。使用下方按钮单步推进或自动播放，观察每一层由谁处理、数据交给谁。
+        </p>
+      </div>
+
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap gap-2">
+            <button id="b61-prev" disabled onclick="stepB61(-1)" class="disabled:cursor-default disabled:opacity-40 rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan">⏮ 上一步</button>
+            <button id="b61-next" onclick="stepB61(1)" class="disabled:cursor-default disabled:opacity-40 rounded-lg border border-accentCyan/50 bg-accentCyan/15 px-3 py-1.5 font-mono text-xs font-bold text-accentCyan transition hover:bg-accentCyan/25">下一步 ⏭</button>
+            <button id="b61-auto-btn" onclick="toggleB61Auto()" class="rounded-lg border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-bold text-accentEmerald transition hover:bg-accentEmerald/25">▶ 自动播放</button>
+            <button onclick="resetB61()" class="rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs text-gray-400 hover:text-white">↺ 重置</button>
+          </div>
+          <span id="b61-step-badge" class="rounded-full border border-accentEmerald/40 bg-accentEmerald/10 px-3 py-1 font-mono text-xs font-bold text-accentEmerald">
+            Step 1 / 6 · 网卡 DMA 写入接收缓冲区
+          </span>
+        </div>
+
+        <!-- Canvas #1 -->
+        <div class="diagram-scroll rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-b61" class="h-[370px]"></canvas>
+        </div>
+
+        <!-- 底部当前步骤核心函数、动作与拆解 -->
+        <div class="mt-4 grid grid-cols-1 gap-3 md:grid-cols-12 font-mono text-xs">
+          <div class="rounded-lg border border-accentViolet/40 bg-cardDark p-3 md:col-span-4">
+            <div class="text-[10.5px] text-gray-400">核心内核函数 / 硬件机制</div>
+            <div id="b61-fn-val" class="mt-1 font-bold text-accentViolet">NIC DMA Controller</div>
+          </div>
+          <div class="rounded-lg border border-accentGold/40 bg-cardDark p-3 md:col-span-3">
+            <div class="text-[10.5px] text-gray-400">本步动作</div>
+            <div id="b61-lat-val" class="mt-1 font-bold text-accentGold">网卡写内存</div>
+          </div>
+          <div class="rounded-lg border border-borderDark bg-cardDark p-3 font-sans text-xs leading-relaxed text-gray-300 md:col-span-5">
+            <span id="b61-desc-val"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module B6.2: 中断风暴 vs NAPI 混合模式实验室                           -->
+    <!-- =================================================================== -->
+    <section id="sec-b6-2" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentGold/15 px-2 py-0.5 font-mono text-xs font-bold text-accentGold">MODULE B6.2</span>
+          <span class="font-mono text-xs text-gray-400">Receive Livelock 接收活锁 · NAPI 混合轮询 · RSS 多队列</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">中断风暴 vs NAPI 混合模式实验室</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          如果每个包都触发一次硬中断，流量过高时，CPU 可能忙于处理中断，应用反而取不到数据。这就是<strong>接收活锁（Receive Livelock）</strong>。拖动滑块对比两种模式，图中数值为教学模拟。
+        </p>
+      </div>
+
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap gap-2">
+            <button id="b62-m-irq" onclick="setB62Mode('irq')" class="rounded-lg border border-accentCoral bg-accentCoral/15 px-3.5 py-2 font-mono text-xs font-bold text-accentCoral transition">
+              ❌ 传统纯硬中断模式（每包 1 次 IRQ）
+            </button>
+            <button id="b62-m-napi" onclick="setB62Mode('napi')" class="rounded-lg border border-borderDark bg-cardDark px-3.5 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentEmerald">
+              ✅ Linux NAPI 混合模式（硬中断触发 + 软中断轮询）
+            </button>
+          </div>
+          <span id="b62-state-pill" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-bold text-accentGold">
+            入包速率：100k PPS
+          </span>
+        </div>
+
+        <!-- 入包速率滑块 -->
+        <div class="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-borderDark bg-cardDark px-3.5 py-2.5">
+          <label for="b62-pps-slider" class="shrink-0 font-mono text-xs text-gray-300">网卡入包速率 (10k ~ 1000k PPS):</label>
+          <input id="b62-pps-slider" type="range" min="10" max="1000" step="10" value="100" oninput="onB62PpsChange()" class="flex-1 cursor-pointer" />
+          <span id="b62-pps-val" class="w-24 text-right font-mono text-xs font-bold text-accentCyan">100k PPS</span>
+        </div>
+
+        <!-- Canvas #2 (左区 CPU 时间片占比条 | 留白 | 右区 PPS vs 有效业务吞吐曲线) -->
+        <div class="diagram-scroll rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-b62" class="h-[310px]"></canvas>
+        </div>
+
+        <!-- RSS 多队列网卡说明卡 -->
+        <div class="mt-4 rounded-xl border border-accentEmerald/35 bg-accentEmerald/5 p-3.5 text-xs leading-relaxed text-gray-300">
+          <strong class="font-mono text-accentEmerald">🚀 进阶护航 · RSS（Receive Side Scaling）多队列网卡：</strong>
+          即便开启 NAPI，如果所有接收工作集中在 CPU 0，单核也可能过载。<strong>RSS</strong> 可按连接的四元组做哈希，将不同连接分散到多个硬件 RX 队列。把队列中断分配到不同 CPU，就能并行收包。
+        </div>
+      </div>
+
+      <!-- 随堂任务 1 -->
+      <div id="mission-1-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">1</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #1：亲历 500k+ PPS 下的接收活锁与 NAPI 救场</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请将入包速率滑块调至 <strong>≥ 500k PPS</strong>，并分别切换观察「<strong>❌ 传统纯硬中断模式</strong>」与「<strong>✅ Linux NAPI 混合模式</strong>」的巨大差异！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m1-step-a" class="text-gray-400">○ ① ≥ 500k PPS 下观察纯硬中断活锁 (%hi 100%)</span>
+              <span id="m1-step-b" class="text-gray-400">○ ② ≥ 500k PPS 下观察 NAPI 高吞吐表现</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-1-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module B6.3: sk_buff 零拷贝拆包显微镜                                  -->
+    <!-- =================================================================== -->
+    <section id="sec-b6-3" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentViolet/15 px-2 py-0.5 font-mono text-xs font-bold text-accentViolet">MODULE B6.3</span>
+          <span class="font-mono text-xs text-gray-400">struct sk_buff · head / data / tail / end · skb_pull() &amp; skb_push()</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">sk_buff 零拷贝拆包显微镜</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          本例把一个包放在线性缓冲区里：以太网头 14B，IPv4 和 TCP 头各 20B（均无选项）。剥头时，<span class="font-mono text-accentGold">data</span> 移到下一层的开头；反向压头时，它移回去腾出写头空间。这些操作都无需搬动载荷。
+        </p>
+      </div>
+
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <!-- 交互按钮栏 -->
+        <div class="mb-4 flex flex-wrap gap-2">
+          <button onclick="setSkbStage(0)" id="b63-s0" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-1.5 font-mono text-xs font-bold transition">
+            ↺ 重置初始收包态
+          </button>
+          <button onclick="setSkbStage(1)" id="b63-s1" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentGold">
+            L2 剥以太网头 (skb_pull 14B)
+          </button>
+          <button onclick="setSkbStage(2)" id="b63-s2" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentViolet">
+            L3 剥 IP 头 (skb_pull 20B)
+          </button>
+          <button onclick="setSkbStage(3)" id="b63-s3" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentEmerald">
+            L4 剥 TCP 头 (skb_pull 20B)
+          </button>
+          <button onclick="runSkbPush()" id="b63-push" class="rounded-lg border border-accentCyan/60 bg-accentCyan/15 px-3 py-1.5 font-mono text-xs font-bold text-accentCyan transition hover:bg-accentCyan/25 active:scale-95">
+            ⏪ 反向发包压头演示 (skb_push)
+          </button>
+        </div>
+
+        <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <!-- Canvas #3 -->
+          <div class="diagram-scroll rounded-xl border border-borderDark bg-termDark lg:col-span-9">
+            <canvas id="canvas-b63" class="h-[290px]"></canvas>
+          </div>
+
+          <!-- 右侧实时指针读数面板 -->
+          <div class="flex flex-col justify-between gap-2.5 font-mono text-xs lg:col-span-3">
+            <div class="rounded-xl border border-accentGold/40 bg-cardDark p-3">
+              <div class="text-[10.5px] text-gray-400">skb-&gt;data 偏移量</div>
+              <div id="b63-val-offset" class="mt-1 text-lg font-extrabold text-accentGold">+16 B (ETH 起始)</div>
+            </div>
+            <div class="rounded-xl border border-accentCyan/40 bg-cardDark p-3">
+              <div class="text-[10.5px] text-gray-400">当前数据长度 skb-&gt;len</div>
+              <div id="b63-val-len" class="mt-1 text-lg font-extrabold text-accentCyan">62 Bytes</div>
+            </div>
+            <div class="rounded-xl border border-accentEmerald/50 bg-accentEmerald/10 p-3">
+              <div class="text-[10.5px] text-gray-300">拆头 / 压头搬动的载荷</div>
+              <div class="mt-1 text-lg font-extrabold text-accentEmerald">0 Bytes!</div>
+            </div>
+          </div>
+        </div>
+
+        <div id="b63-desc-bar" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300">
+          初始收包态：data 指针指向 ETH 14B 头部起始处（headroom 16B 为预留空间）。依次点击 L2→L3→L4 剥头，观察 data 指针平滑右移而内存块纹丝不动！
+        </div>
+      </div>
+
+      <!-- 随堂任务 2 -->
+      <div id="mission-2-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">2</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #2：零拷贝剥离三层协议头并体验反向压头</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请依次完成 <strong>L2 → L3 → L4 剥头</strong>抵达 HTTP Payload，再点击一次「<strong>⏪ 反向发包压头演示 (skb_push)</strong>」！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m2-step-a" class="text-gray-400">○ ① 依次剥离 L2/L3/L4 抵达 HTTP Payload</span>
+              <span id="m2-step-b" class="text-gray-400">○ ② 体验一次反向 skb_push 压头</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-2-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module B6.4: 网络故障诊断                                  -->
+    <!-- =================================================================== -->
+    <section id="sec-b6-4" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentCoral/15 px-2 py-0.5 font-mono text-xs font-bold text-accentCoral">MODULE B6.4</span>
+          <span class="font-mono text-xs text-gray-400">Network Diagnostics · RX Ring / Accept Queue / TCP Zero Window</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">网络故障诊断</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          同样是请求变慢，原因可能在网卡、监听队列或应用读取环节。点击三个模拟场景，观察各自的现象和诊断线索。
+        </p>
+      </div>
+
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap gap-2">
+            <button id="b64-sc-ring" onclick="setB64Scenario('ring')" class="rounded-lg border border-accentCoral bg-accentCoral/15 px-3 py-2 font-mono text-xs font-bold text-accentCoral transition">
+              1. Ring Buffer 溢出丢包
+            </button>
+            <button id="b64-sc-syn" onclick="setB64Scenario('syn')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentGold">
+              2. 等待 accept() 的连接积压
+            </button>
+            <button id="b64-sc-zwin" onclick="setB64Scenario('zwin')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentViolet">
+              3. 应用读太慢触发 TCP Zero Window
+            </button>
+          </div>
+          <span id="b64-counter-pill" class="rounded-full border border-accentCoral/50 bg-accentCoral/15 px-3 py-1 font-mono text-xs font-bold text-accentCoral">
+            示例 rx_missed_errors: +0
+          </span>
+        </div>
+
+        <!-- Canvas #4 -->
+        <div class="diagram-scroll rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-b64" class="h-[310px]"></canvas>
+        </div>
+
+        <!-- 诊断命令与生产解法卡 -->
+        <div id="b64-diag-panel" class="mt-4 grid grid-cols-1 gap-3 md:grid-cols-12"></div>
+      </div>
+
+      <!-- 随堂任务 3 -->
+      <div id="mission-3-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">3</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #3：辨认三种网络故障现象</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请分别点击体验 3 个模拟场景：<strong>Ring Buffer 溢出</strong>、<strong>全连接队列溢出</strong>与 <strong>TCP Zero Window</strong>！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m3-step-a" class="text-gray-400">○ ① Ring Buffer 溢出</span>
+              <span id="m3-step-b" class="text-gray-400">○ ② 全连接队列溢出</span>
+              <span id="m3-step-c" class="text-gray-400">○ ③ TCP Zero Window</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-3-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/3)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module B6.5: 章末实战 CLI、源码库、5 题互动测验与 12 条总结矩阵         -->
+    <!-- =================================================================== -->
+    <section id="sec-b6-5" class="scroll-mt-20 space-y-6 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div>
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentEmerald/15 px-2 py-0.5 font-mono text-xs font-bold text-accentEmerald">MODULE B6.5</span>
+          <span class="font-mono text-xs text-gray-400">CLI 排障 · 3 份代码示例 · 5 题测验 · 12 条总结矩阵</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">离线排障终端、完整源码库与随堂测验</h2>
+      </div>
+
+      <!-- Part A: 离线排障 CLI 模拟终端 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part A · 离线 Linux 网络协议栈排障终端（点击命令查看模拟输出）</h3>
+          <span class="font-mono text-xs text-gray-500">root@how-linux-works:~/bonus6#</span>
+        </div>
+        <div class="mb-3 flex flex-wrap gap-2">
+          <button onclick="runCliCmd('ethtool')" class="rounded-lg border border-accentCoral/50 bg-accentCoral/10 px-3 py-1.5 font-mono text-xs text-accentCoral transition hover:bg-accentCoral/20">
+            $ ethtool -S eth0 | grep -E "drop|miss"
+          </button>
+          <button onclick="runCliCmd('softnet')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentViolet transition hover:border-accentViolet">
+            $ head -n 3 /proc/net/softnet_stat
+          </button>
+          <button onclick="runCliCmd('ss_lnt')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentCyan transition hover:border-accentCyan">
+            $ ss -lnt
+          </button>
+          <button onclick="runCliCmd('nstat')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentGold transition hover:border-accentGold">
+            $ nstat -asz "TcpExtListen*"
+          </button>
+        </div>
+        <div class="rounded-xl border border-borderDark bg-termDark p-4 font-mono text-xs leading-relaxed">
+          <pre id="cli-output" class="overflow-x-auto whitespace-pre-wrap text-gray-200"></pre>
+          <div id="cli-explain" class="mt-3 border-t border-borderDark/80 pt-2.5 text-accentGold"></div>
+        </div>
+      </div>
+
+      <!-- Part B: 多标签源码库 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part B · NAPI 伪代码、epoll 服务端与网络排障脚本库（3 份）</h3>
+          <button id="copy-code-btn" onclick="copyCurrentCode()" class="rounded-lg border border-accentCyan/40 bg-accentCyan/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/20">
+            📋 一键复制代码
+          </button>
+        </div>
+
+        <div class="flex flex-wrap rounded-t-lg border-b border-borderDark bg-termDark/70">
+          <button onclick="switchCodeTab('napi_c')" id="code-tab-napi_c" class="code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition">
+            napi_poll_pseudo.c
+          </button>
+          <button onclick="switchCodeTab('epoll_c')" id="code-tab-epoll_c" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            epoll_recv_server.c
+          </button>
+          <button onclick="switchCodeTab('diag_sh')" id="code-tab-diag_sh" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            net_drop_diag.sh
+          </button>
+        </div>
+        <div class="overflow-x-auto rounded-b-lg border border-t-0 border-borderDark bg-termDark p-4">
+          <pre class="font-mono text-xs leading-relaxed text-gray-200"><code id="code-display"></code></pre>
+        </div>
+      </div>
+
+      <!-- Part C: 5 题即时判分互动测验 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4 sm:p-5">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part C · 5 题随堂互动测验</h3>
+            <p class="text-xs text-gray-400">涵盖 DMA、NAPI 防活锁、sk_buff 指针、SYN/Accept 双队列与 TCP 零窗口</p>
+          </div>
+          <div id="quiz-score-badge" class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-3.5 py-1 font-mono text-xs font-bold text-accentCyan">
+            得分: 0 / 5
+          </div>
+        </div>
+        <div id="quiz-container" class="space-y-4"></div>
+      </div>
+
+      <!-- Part D: 12 条核心要点总结矩阵 -->
+      <div>
+        <h3 class="mb-3 text-sm font-bold text-white">Part D · Bonus 6 核心要点速查矩阵（12 条）</h3>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">01 · DMA 写入接收缓冲区</div>
+            <p class="text-xs text-gray-400">驱动在 RX 描述符环中登记缓冲区，网卡用 DMA 写入帧数据。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">02 · HardIRQ 只做极速上半部</div>
+            <p class="text-xs text-gray-400">在本例的硬中断处理中，驱动屏蔽该接收队列的中断，并调度 NAPI。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">03 · NAPI 混合模式防接收活锁</div>
+            <p class="text-xs text-gray-400">NAPI 按预算批量收包。预算用满就继续轮询，队列清空并完成轮询后再恢复收包中断。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">04 · RSS 多队列打散单核瓶颈</div>
+            <p class="text-xs text-gray-400">RSS 可按四元组哈希分散不同连接。把各队列中断分配给不同 CPU，即可并行收包。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">05 · sk_buff 如何剥头</div>
+            <p class="text-xs text-gray-400">本例的线性缓冲区中，skb_pull() 让 data 跨过当前协议头，同时缩短 skb-&gt;len。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">06 · headroom 预留给发包压头</div>
+            <p class="text-xs text-gray-400">前方有足够的可写空间时，skb_push() 将 data 左移，协议栈可在腾出的空间里填写新头。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">07 · sk_data_ready 唤醒 epoll</div>
+            <p class="text-xs text-gray-400">数据包入队 Socket Recv-Q 后触发回调将 fd 挂入 epoll 就绪队列，唤醒用户态进程 recv()。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">08 · Ring Buffer 溢出排查</div>
+            <p class="text-xs text-gray-400">比较两次 ethtool -S 结果。若遗漏帧计数持续增加，可进一步检查网卡队列的处理速度。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">09 · SYN Queue 与握手</div>
+            <p class="text-xs text-gray-400">半连接队列跟踪尚在握手的请求。握手成功后，连接可以进入全连接队列，等待应用 accept()。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">10 · Accept Queue 与 somaxconn</div>
+            <p class="text-xs text-gray-400">应用的 listen(backlog) 受 somaxconn 限制。用 ss -lnt 查看等待 accept() 的连接数和队列上限。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">11 · 应用读慢与 TCP 零窗口</div>
+            <p class="text-xs text-gray-400">接收缓冲空间耗尽时，TCP 可通告零窗口，让对端暂停发送新的常规数据。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">12 · 网络排障四板斧</div>
+            <p class="text-xs text-gray-400">ethtool -S 看网卡计数，softnet_stat 看各 CPU 的收包统计，ss -lnt 看监听队列，nstat 看协议栈累计计数。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- 页脚 (Footer)                                                         -->
+  <!-- ===================================================================== -->
+  <footer class="border-t border-borderDark bg-panelDark/50 py-8 text-center">
+    <div class="mx-auto max-w-6xl px-4">
+      <div class="font-mono text-xs font-semibold text-accentCyan">
+        《How Linux Works》可视化互动课程 Bonus 6 · 3Blue1Brown 工程美学标准
+      </div>
+      <p class="mt-1.5 text-xs text-gray-500">
+        加餐 6：一个网络包的奇幻漂流 —— 从网卡 DMA、NAPI 软中断到 epoll 唤醒 · 离线单文件零依赖构建
+      </p>
+    </div>
+  </footer>
+
+  <!-- ===================================================================== -->
+  <!-- 核心交互与高分屏 Retina Canvas 引擎脚本                                 -->
+  <!-- ===================================================================== -->
+  <script>
+    // =========================================================================
+    // 0. 通用工具函数：High-DPI Canvas 初始化 & 自定义圆角矩形 & 箭头
+    // =========================================================================
+    function setupCanvas(canvas) {
+      if (!canvas) return null;
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      const width = rect.width || 600;
+      const height = rect.height || 300;
+      const pixelWidth = Math.round(width * dpr);
+      const pixelHeight = Math.round(height * dpr);
+      if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+      if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      return { ctx, width, height };
+    }
+
+    function drawRoundedRect(ctx, x, y, w, h, r) {
+      const radius = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.lineTo(x + w - radius, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+      ctx.lineTo(x + w, y + h - radius);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+      ctx.lineTo(x + radius, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+      ctx.lineTo(x, y + radius);
+      ctx.quadraticCurveTo(x, y, x + radius, y);
+      ctx.closePath();
+    }
+
+    function drawArrow(ctx, x1, y1, x2, y2, color, lw) {
+      const headLen = 8;
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = lw || 1.8;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
+      ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // =========================================================================
+    // 全局 3 项随堂任务状态管理
+    // =========================================================================
+    const missions = {
+      m1Irq500: false,
+      m1Napi500: false,
+      m1Done: false,
+      m2L2: false,
+      m2L3: false,
+      m2L4: false,
+      m2Push: false,
+      m2Done: false,
+      m3Ring: false,
+      m3Syn: false,
+      m3Zwin: false,
+      m3Done: false
+    };
+
+    function updateMissionUI() {
+      // Mission 1
+      if (missions.m1Irq500) {
+        const el = document.getElementById('m1-step-a');
+        el.textContent = '✅ ① 已在 ≥ 500k PPS 下观察纯硬中断活锁';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m1Napi500) {
+        const el = document.getElementById('m1-step-b');
+        el.textContent = '✅ ② 已在 ≥ 500k PPS 下观察 NAPI 高吞吐表现';
+        el.className = 'text-accentEmerald';
+      }
+      const m1Cnt = (missions.m1Irq500 ? 1 : 0) + (missions.m1Napi500 ? 1 : 0);
+      const b1 = document.getElementById('mission-1-badge');
+      const c1 = document.getElementById('mission-1-card');
+      if (m1Cnt === 2) {
+        missions.m1Done = true;
+        b1.textContent = '✅ 任务 1 通关';
+        b1.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c1.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b1.textContent = '进行中 (' + m1Cnt + '/2)';
+      }
+
+      // Mission 2
+      const pullDone = missions.m2L2 && missions.m2L3 && missions.m2L4;
+      if (pullDone) {
+        const el = document.getElementById('m2-step-a');
+        el.textContent = '✅ ① 已完成 L2→L3→L4 剥头抵达 HTTP Payload';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m2Push) {
+        const el = document.getElementById('m2-step-b');
+        el.textContent = '✅ ② 已体验反向 skb_push 压头';
+        el.className = 'text-accentEmerald';
+      }
+      const m2Cnt = (pullDone ? 1 : 0) + (missions.m2Push ? 1 : 0);
+      const b2 = document.getElementById('mission-2-badge');
+      const c2 = document.getElementById('mission-2-card');
+      if (m2Cnt === 2) {
+        missions.m2Done = true;
+        b2.textContent = '✅ 任务 2 通关';
+        b2.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c2.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b2.textContent = '进行中 (' + m2Cnt + '/2)';
+      }
+
+      // Mission 3
+      if (missions.m3Ring) {
+        const el = document.getElementById('m3-step-a');
+        el.textContent = '✅ ① Ring Buffer 溢出';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m3Syn) {
+        const el = document.getElementById('m3-step-b');
+        el.textContent = '✅ ② 全连接队列溢出';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m3Zwin) {
+        const el = document.getElementById('m3-step-c');
+        el.textContent = '✅ ③ TCP Zero Window';
+        el.className = 'text-accentEmerald';
+      }
+      const m3Cnt = (missions.m3Ring ? 1 : 0) + (missions.m3Syn ? 1 : 0) + (missions.m3Zwin ? 1 : 0);
+      const b3 = document.getElementById('mission-3-badge');
+      const c3 = document.getElementById('mission-3-card');
+      if (m3Cnt === 3) {
+        missions.m3Done = true;
+        b3.textContent = '✅ 任务 3 通关';
+        b3.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c3.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b3.textContent = '进行中 (' + m3Cnt + '/3)';
+      }
+
+      // Header Pill
+      const total = (missions.m1Done ? 1 : 0) + (missions.m2Done ? 1 : 0) + (missions.m3Done ? 1 : 0);
+      const pill = document.getElementById('header-mission-pill');
+      const dot = document.getElementById('header-mission-dot');
+      const txt = document.getElementById('header-mission-text');
+      txt.textContent = '实验任务: ' + total + ' / 3';
+      if (total === 3) {
+        pill.className = 'flex items-center gap-1.5 rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald glow-emerald transition-all duration-300';
+        dot.className = 'h-2 w-2 rounded-full bg-accentEmerald';
+      }
+    }
+
+    // =========================================================================
+    // MODULE B6.1: 从网线到用户态的 6 步奇幻漂流剧场 (Canvas #1)
+    // =========================================================================
+    let b61Step = 1; // 1..6
+    let b61Timer = null;
+    let b61Phase = 0;
+
+    const b61Meta = {
+      1: {
+        badge: 'Step 1 / 6 · 网卡 DMA 写入接收缓冲区',
+        fn: 'NIC DMA → 接收缓冲区',
+        lat: '网卡写内存',
+        desc: '驱动预先备好接收缓冲区。网卡沿 RX 描述符环找到缓冲区，通过 DMA 将帧数据写入内存，并更新描述符状态。'
+      },
+      2: {
+        badge: 'Step 2 / 6 · 触发硬中断 HardIRQ',
+        fn: 'igb_msix_ring() → __napi_schedule()',
+        lat: '通知驱动',
+        desc: '本例中，网卡通过 MSI-X 通知 CPU。驱动在硬中断处理中屏蔽该队列后续的收包中断，并调度 NAPI 轮询。'
+      },
+      3: {
+        badge: 'Step 3 / 6 · NAPI poll() 批量捞包',
+        fn: 'net_rx_action() → napi_poll()',
+        lat: '按预算批量收包',
+        desc: '在常见的软中断路径上，NAPI 调用驱动的 poll() 批量收包，可在中断返回时运行，也可由 ksoftirqd 接手。用满本轮预算就留待下一轮继续，队列清空并完成轮询后才恢复收包中断。'
+      },
+      4: {
+        badge: 'Step 4 / 6 · 协议栈 L2→L3→L4 拆包与四元组查找',
+        fn: 'ip_rcv() → tcp_v4_rcv() → __inet_lookup_skb()',
+        lat: '解析协议头',
+        desc: '以太网、IP 与 TCP 各层依次解析协议头，移动 skb 的 data 指针即可略过已处理的头部。TCP 根据源和目标的 IP 与端口找到这条连接的 socket。'
+      },
+      5: {
+        badge: 'Step 5 / 6 · 数据包入队 Socket Recv-Q 接收缓冲区',
+        fn: 'tcp_queue_rcv() → sk_receive_queue',
+        lat: '数据可读',
+        desc: '按序到达的 TCP 数据进入该 socket 的接收队列。对已建立的连接，ss 显示的 Recv-Q 表示应用尚未读取的字节数。'
+      },
+      6: {
+        badge: 'Step 6 / 6 · sk_data_ready 唤醒 epoll_wait() 与 recv()',
+        fn: 'ep_poll_callback() → epoll_wait() → recv()',
+        lat: '应用读取字节流',
+        desc: '本例中，应用已用 epoll 监听这个 socket。数据可读时，内核通知等待者。epoll_wait() 返回就绪事件，应用再用 recv() 把可读字节复制到自己的缓冲区。'
+      }
+    };
+
+    function setB61Step(s) {
+      b61Step = s;
+      b61Phase = 0;
+      document.getElementById('b61-prev').disabled = s === 1;
+      document.getElementById('b61-next').disabled = s === 6;
+      const m = b61Meta[s];
+      document.getElementById('b61-step-badge').textContent = m.badge;
+      document.getElementById('b61-fn-val').textContent = m.fn;
+      document.getElementById('b61-lat-val').textContent = m.lat;
+      document.getElementById('b61-desc-val').textContent = m.desc;
+      drawCanvasB61();
+    }
+
+    function stopB61Auto() {
+      clearInterval(b61Timer);
+      b61Timer = null;
+      document.getElementById('b61-auto-btn').textContent = '▶ 自动播放';
+    }
+
+    function stepB61(delta) {
+      stopB61Auto();
+      setB61Step(Math.max(1, Math.min(6, b61Step + delta)));
+    }
+
+    function resetB61() {
+      stopB61Auto();
+      setB61Step(1);
+    }
+
+    function toggleB61Auto() {
+      if (b61Timer !== null) {
+        stopB61Auto();
+        return;
+      }
+      if (b61Step === 6) setB61Step(1);
+      document.getElementById('b61-auto-btn').textContent = '⏸ 停止播放';
+      b61Timer = setInterval(function () {
+        setB61Step(b61Step + 1);
+        if (b61Step === 6) stopB61Auto();
+      }, 1700);
+    }
+
+    function drawCanvasB61() {
+      const canvas = document.getElementById('canvas-b61');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const padX = 16, boxW = w - padX * 2;
+      // 三层清晰留白：上 用户态 (y=12..100) | 中 内核态 (y=114..254) | 下 硬件层 (y=268..356)
+      function drawBand(y, bh, lbl, stroke, bg) {
+        drawRoundedRect(ctx, padX, y, boxW, bh, 8);
+        ctx.fillStyle = bg; ctx.fill();
+        ctx.strokeStyle = stroke; ctx.lineWidth = 1.2; ctx.stroke();
+        ctx.fillStyle = stroke; ctx.font = '700 10px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+        ctx.fillText(lbl, padX + 10, y + 16);
+      }
+
+      drawBand(12,  88,  'USER SPACE (用户态应用程序)', 'rgba(88,196,221,0.55)', 'rgba(88,196,221,0.06)');
+      drawBand(114, 140, 'KERNEL SPACE (Linux 内核网络子系统)', 'rgba(192,132,252,0.55)', 'rgba(192,132,252,0.06)');
+      drawBand(268, 88,  'HARDWARE LAYER (物理网卡 NIC + DMA)', 'rgba(74,222,128,0.55)', 'rgba(74,222,128,0.05)');
+
+      // 定义 6 个核心节点坐标
+      const nW = Math.min(boxW * 0.21, 148);
+      const nicNode   = { x: padX + boxW * 0.16, y: 318, w: nW, h: 46, title: 'NIC 物理网卡', sub: 'DMA 写内存', step: 1, c: '#4ade80' };
+      const ringNode  = { x: padX + boxW * 0.16, y: 204, w: nW, h: 48, title: 'RX 接收缓冲区', sub: '描述符环指向缓冲区', step: 1, c: '#f0b429' };
+      const irqNode   = { x: padX + boxW * 0.39, y: 204, w: nW, h: 48, title: 'HardIRQ → NAPI', sub: '驱动 poll()', step: 2, c: '#f0b429' };
+      const stackNode = { x: padX + boxW * 0.62, y: 204, w: nW, h: 48, title: 'TCP/IP 协议栈', sub: 'L2→L3→L4 sk_buff', step: 4, c: '#c084fc' };
+      const recvNode  = { x: padX + boxW * 0.84, y: 204, w: nW, h: 48, title: 'Socket Recv-Q', sub: '接收缓冲区', step: 5, c: '#58c4dd' };
+      const appNode   = { x: padX + boxW * 0.84, y: 62,  w: nW * 1.12, h: 48, title: 'epoll_wait + recv', sub: '业务 Buffer 收包', step: 6, c: '#58c4dd' };
+
+      const nodes = [nicNode, ringNode, irqNode, stackNode, recvNode, appNode];
+
+      // 静态连接箭头
+      drawArrow(ctx, nicNode.x, nicNode.y - 25, ringNode.x, ringNode.y + 26, b61Step >= 1 ? '#4ade80' : '#334663', 2.2);
+      drawArrow(ctx, ringNode.x + nW / 2 + 2, ringNode.y, irqNode.x - nW / 2 - 4, irqNode.y, b61Step >= 2 ? '#f0b429' : '#334663', 2.2);
+      drawArrow(ctx, irqNode.x + nW / 2 + 2, irqNode.y, stackNode.x - nW / 2 - 4, stackNode.y, b61Step >= 4 ? '#c084fc' : '#334663', 2.2);
+      drawArrow(ctx, stackNode.x + nW / 2 + 2, stackNode.y, recvNode.x - nW / 2 - 4, recvNode.y, b61Step >= 5 ? '#58c4dd' : '#334663', 2.2);
+      drawArrow(ctx, recvNode.x, recvNode.y - 26, appNode.x, appNode.y + 26, b61Step >= 6 ? '#4ade80' : '#334663', 2.4);
+
+      // 绘制各节点
+      nodes.forEach(function (n, idx) {
+        const isCurrent =
+          (b61Step === 1 && (idx === 0 || idx === 1)) ||
+          ((b61Step === 2 || b61Step === 3) && idx === 2) ||
+          (b61Step === 4 && idx === 3) ||
+          (b61Step === 5 && idx === 4) ||
+          (b61Step === 6 && idx === 5);
+
+        drawRoundedRect(ctx, n.x - n.w / 2, n.y - n.h / 2, n.w, n.h, 7);
+        ctx.fillStyle = isCurrent ? 'rgba(20, 27, 38, 0.98)' : '#0f1622';
+        ctx.fill();
+        ctx.strokeStyle = isCurrent ? n.c : '#233044';
+        ctx.lineWidth = isCurrent ? 2.5 : 1.2;
+        ctx.stroke();
+
+        ctx.fillStyle = isCurrent ? '#ffffff' : '#9ca3af';
+        ctx.font = (isCurrent ? '700 ' : '600 ') + '10.5px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(n.title, n.x, n.y - 4);
+        ctx.fillStyle = isCurrent ? n.c : '#64748b';
+        ctx.font = '600 9px Inter, sans-serif';
+        ctx.fillText(n.sub, n.x, n.y + 13);
+      });
+
+      // 当前激活步骤的动态发光粒子
+      const t = (b61Phase % 100) / 100;
+      let px = nicNode.x, py = nicNode.y, pc = '#4ade80';
+      if (b61Step === 1) {
+        px = nicNode.x; py = nicNode.y - 24 + (ringNode.y + 24 - (nicNode.y - 24)) * t; pc = '#4ade80';
+      } else if (b61Step === 2 || b61Step === 3) {
+        px = ringNode.x + nW / 2 + (irqNode.x - nW / 2 - (ringNode.x + nW / 2)) * t; py = ringNode.y; pc = '#f0b429';
+      } else if (b61Step === 4) {
+        px = irqNode.x + nW / 2 + (stackNode.x - nW / 2 - (irqNode.x + nW / 2)) * t; py = stackNode.y; pc = '#c084fc';
+      } else if (b61Step === 5) {
+        px = stackNode.x + nW / 2 + (recvNode.x - nW / 2 - (stackNode.x + nW / 2)) * t; py = recvNode.y; pc = '#58c4dd';
+      } else {
+        px = recvNode.x; py = recvNode.y - 24 + (appNode.y + 24 - (recvNode.y - 24)) * t; pc = '#4ade80';
+      }
+      ctx.save();
+      ctx.beginPath(); ctx.arc(px, py, 6.5, 0, Math.PI * 2);
+      ctx.fillStyle = pc; ctx.shadowColor = pc; ctx.shadowBlur = 14; ctx.fill();
+      ctx.restore();
+    }
+
+    // =========================================================================
+    // MODULE B6.2: 中断风暴 vs NAPI 混合模式实验室 (Canvas #2)
+    // =========================================================================
+    let b62Mode = 'irq'; // 'irq' | 'napi'
+    let b62Pps = 100;    // 10..1000 (k PPS)
+
+    function setB62Mode(mode) {
+      b62Mode = mode;
+      const bIrq = document.getElementById('b62-m-irq');
+      const bNapi = document.getElementById('b62-m-napi');
+      if (mode === 'irq') {
+        bIrq.className = 'rounded-lg border border-accentCoral bg-accentCoral/15 px-3.5 py-2 font-mono text-xs font-bold text-accentCoral transition';
+        bNapi.className = 'rounded-lg border border-borderDark bg-cardDark px-3.5 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentEmerald';
+      } else {
+        bIrq.className = 'rounded-lg border border-borderDark bg-cardDark px-3.5 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCoral';
+        bNapi.className = 'rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3.5 py-2 font-mono text-xs font-bold text-accentEmerald transition';
+      }
+      checkB62Mission();
+      drawCanvasB62();
+    }
+
+    function onB62PpsChange() {
+      b62Pps = parseInt(document.getElementById('b62-pps-slider').value, 10);
+      document.getElementById('b62-pps-val').textContent = b62Pps + 'k PPS';
+      document.getElementById('b62-state-pill').textContent = '入包速率：' + b62Pps + 'k PPS';
+      checkB62Mission();
+      drawCanvasB62();
+    }
+
+    function checkB62Mission() {
+      if (b62Pps >= 500) {
+        if (b62Mode === 'irq') missions.m1Irq500 = true;
+        if (b62Mode === 'napi') missions.m1Napi500 = true;
+        updateMissionUI();
+      }
+    }
+
+    function calcB62Metrics(mode, pps) {
+      if (mode === 'irq') {
+        const hi = Math.min(100, Math.round((pps / 220) * 100));
+        const si = Math.max(0, Math.min(100 - hi, Math.round(pps * 0.08)));
+        const remaining = 100 - hi - si;
+        // 示意模型：业务吞吐同时受入包量和剩余 CPU 时间限制。
+        const tp = Math.min(pps, remaining * 8);
+        return { hi, si, remaining, tp };
+      } else {
+        const hi = Math.min(6, Math.max(1, Math.round(pps * 0.005)));
+        const si = Math.min(48, Math.round((pps / 1000) * 46));
+        const remaining = 100 - hi - si;
+        const tp = Math.min(860, Math.round(pps * 0.88));
+        return { hi, si, remaining, tp };
+      }
+    }
+
+    function drawCanvasB62() {
+      const canvas = document.getElementById('canvas-b62');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      // 左区 5%~44% CPU 时间片占比条 | 留白 44%~52% | 右区 52%~96% PPS vs 有效业务吞吐曲线
+      const lX = w * 0.05, lW = w * 0.39;
+      const rX = w * 0.54, rW = w * 0.42;
+      const topY = 42, botY = h - 40, plotH = botY - topY;
+
+      const cur = calcB62Metrics(b62Mode, b62Pps);
+
+      // ---- 1. 左区：CPU 时间片占比条 (%hi / %si / %user) ----
+      ctx.fillStyle = '#e2e8f0'; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+      ctx.fillText('① CPU 时间片占比 (' + (b62Mode === 'irq' ? '纯硬中断' : 'NAPI 混合') + ')', lX, 22);
+
+      const bars = [
+        { lbl: '%hi (硬中断)', val: cur.hi, c: '#ff6b6b' },
+        { lbl: '%si (软中断)', val: cur.si, c: '#c084fc' },
+        { lbl: '其余（业务与空闲）', val: cur.remaining, c: '#4ade80' }
+      ];
+      bars.forEach(function (b, i) {
+        const y = 56 + i * 68;
+        ctx.fillStyle = '#cbd5e1'; ctx.font = '600 10.5px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+        ctx.fillText(b.lbl, lX, y);
+        ctx.fillStyle = b.c; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'right';
+        ctx.fillText(b.val + '%', lX + lW, y);
+
+        drawRoundedRect(ctx, lX, y + 8, lW, 26, 5);
+        ctx.fillStyle = '#0f1622'; ctx.fill(); ctx.strokeStyle = '#233044'; ctx.stroke();
+
+        const fw = Math.max(b.val > 0 ? 6 : 0, (b.val / 100) * (lW - 4));
+        if (fw > 0) {
+          drawRoundedRect(ctx, lX + 2, y + 10, fw, 22, 4);
+          ctx.fillStyle = b.c; ctx.fill();
+        }
+      });
+
+      if (b62Mode === 'irq' && cur.tp === 0) {
+        drawRoundedRect(ctx, lX, botY - 26, lW, 34, 6);
+        ctx.fillStyle = 'rgba(255,107,107,0.22)'; ctx.fill(); ctx.strokeStyle = '#ff6b6b'; ctx.lineWidth = 1.6; ctx.stroke();
+        ctx.fillStyle = '#ff6b6b'; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('💥 Receive Livelock 接收活锁！业务归零', lX + lW / 2, botY - 5);
+      }
+
+      // 中间分隔竖线
+      ctx.save(); ctx.strokeStyle = '#233044'; ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(w * 0.48, 18); ctx.lineTo(w * 0.48, h - 18); ctx.stroke(); ctx.restore();
+
+      // ---- 2. 右区：PPS vs 有效业务吞吐曲线 ----
+      ctx.fillStyle = '#58c4dd'; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+      ctx.fillText('② 入包 PPS vs 有效业务吞吐 (k PPS)', rX, 22);
+
+      for (let i = 0; i <= 4; i++) {
+        const y = botY - (i / 4) * plotH;
+        ctx.strokeStyle = '#1f2b3d'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(rX, y); ctx.lineTo(rX + rW, y); ctx.stroke();
+        ctx.fillStyle = '#64748b'; ctx.font = '9.5px "JetBrains Mono", monospace'; ctx.textAlign = 'right';
+        ctx.fillText((i * 250) + 'k', rX - 6, y + 3);
+      }
+
+      const xOf = function (p) { return rX + ((p - 10) / 990) * rW; };
+      const yOf = function (v) { return botY - (Math.min(v, 1000) / 1000) * plotH; };
+
+      // 画出 NAPI (翠绿) 与 纯硬中断 (珊瑚红) 两条曲线
+      ['napi', 'irq'].forEach(function (m) {
+        ctx.beginPath();
+        ctx.strokeStyle = m === 'napi' ? '#4ade80' : '#ff6b6b';
+        ctx.lineWidth = (m === b62Mode) ? 2.8 : 1.5;
+        if (m !== b62Mode) ctx.setLineDash([4, 4]);
+        for (let p = 10; p <= 1000; p += 10) {
+          const val = calcB62Metrics(m, p).tp;
+          const x = xOf(p), y = yOf(val);
+          if (p === 10) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+      });
+
+      // 当前滑块竖线与高亮圆点
+      const cx = xOf(b62Pps), cy = yOf(cur.tp);
+      ctx.save(); ctx.strokeStyle = 'rgba(240,180,41,0.75)'; ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(cx, topY); ctx.lineTo(cx, botY); ctx.stroke(); ctx.restore();
+
+      ctx.beginPath(); ctx.arc(cx, cy, 5.5, 0, Math.PI * 2);
+      ctx.fillStyle = b62Mode === 'napi' ? '#4ade80' : '#ff6b6b'; ctx.fill();
+      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.8; ctx.stroke();
+
+      ctx.fillStyle = '#f0b429'; ctx.font = '700 10.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText('吞吐: ' + cur.tp + 'k PPS', Math.min(rX + rW - 46, Math.max(rX + 46, cx)), Math.max(topY + 14, cy - 12));
+
+      ctx.fillStyle = '#9ca3af'; ctx.font = '9.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      [10, 250, 500, 750, 1000].forEach(function (p) {
+        ctx.textAlign = p === 10 ? 'left' : p === 1000 ? 'right' : 'center';
+        ctx.fillText(p + 'k', xOf(p), h - 14);
+      });
+    }
+
+    // =========================================================================
+    // MODULE B6.3: sk_buff 零拷贝拆包显微镜 (Canvas #3)
+    // =========================================================================
+    // 线性内存布局 (总长 100 单位示意):
+    // headroom: 0..16 (16B) | ETH: 16..30 (14B) | IP: 30..50 (20B) | TCP: 50..70 (20B) | HTTP: 70..78 (8B) | tailroom: 78..100 (22B)
+    let skbTargetDataPos = 16;
+    let skbCurDataPos = 16;
+    let skbStage = 0; // 0=ETH, 1=IP, 2=TCP, 3=HTTP
+
+    function setSkbStage(st, pushing = false) {
+      if (!pushing && st !== 0 && st !== skbStage + 1) return;
+      skbStage = st;
+      const offsets = [16, 30, 50, 70];
+      const names = ['+16 B (ETH 起始)', '+30 B (IP 起始)', '+50 B (TCP 起始)', '+70 B (HTTP 载荷)'];
+      const lens = [62, 48, 28, 8];
+      const descs = [
+        '初始收包态：data 指向 ETH 14B 头部起始处，skb->len = 62 Bytes。',
+        'L2 剥以太网头：skb_pull(skb, 14) 将 data 右移 14B，指向 IP 头。',
+        'L3 剥 IP 头：skb_pull(skb, 20) 将 data 右移 20B，指向 TCP 头。',
+        '✅ L4 剥 TCP 头：skb_pull(skb, 20) 将 data 右移 20B，指向 8B 的 HTTP 数据「GET /api」。三次剥头都没有搬动载荷。'
+      ];
+
+      skbTargetDataPos = offsets[st];
+      document.getElementById('b63-val-offset').textContent = names[st];
+      document.getElementById('b63-val-len').textContent = lens[st] + ' Bytes';
+      const headers = ['以太网头（14B）', 'IP 头（20B）', 'TCP 头（20B）'];
+      document.getElementById('b63-desc-bar').textContent = pushing
+        ? '反向压头：skb_push() 将 data 左移，为' + headers[st] + '腾出空间。协议栈可在此填头，原有载荷保持原位。'
+        : descs[st];
+      document.getElementById('b63-push').disabled = st === 0;
+
+      [0, 1, 2, 3].forEach(function (i) {
+        const b = document.getElementById('b63-s' + i);
+        b.disabled = i !== 0 && i !== st + 1;
+        if (i === st) b.className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-1.5 font-mono text-xs font-bold transition';
+        else b.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan';
+      });
+
+      if (!pushing && st === 1) missions.m2L2 = true;
+      if (!pushing && st === 2) missions.m2L3 = true;
+      if (!pushing && st === 3) missions.m2L4 = true;
+      updateMissionUI();
+      drawCanvasB63();
+    }
+
+    function runSkbPush() {
+      if (skbStage === 0) return;
+      if (skbStage === 3) missions.m2Push = true;
+      setSkbStage(skbStage - 1, true);
+    }
+
+    function drawCanvasB63() {
+      const canvas = document.getElementById('canvas-b63');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 24, padR = 24, barW = Math.max(w - padL - padR, 220);
+      const barY = 112, barH = 66;
+      const xOf = function (pos) { return padL + (pos / 100) * barW; };
+
+      ctx.fillStyle = '#c084fc'; ctx.font = '700 11.5px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+      ctx.fillText('本例的线性数据区：head 到 data 为 headroom', padL, 24);
+
+      const segs = [
+        { s: 0,  e: 16, lbl: '预留', sub: '16B', c: '#475569', bg: '#0f1622' },
+        { s: 16, e: 30, lbl: 'ETH',      sub: '14B', c: '#f0b429', bg: 'rgba(240,180,41,0.22)' },
+        { s: 30, e: 50, lbl: 'IP',       sub: '20B', c: '#c084fc', bg: 'rgba(192,132,252,0.22)' },
+        { s: 50, e: 70, lbl: 'TCP',      sub: '20B', c: '#58c4dd', bg: 'rgba(88,196,221,0.22)' },
+        { s: 70, e: 78, lbl: 'HTTP',     sub: 'GET', c: '#4ade80', bg: 'rgba(74,222,128,0.28)' },
+        { s: 78, e: 100,lbl: 'tailroom', sub: '22B', c: '#475569', bg: '#0f1622' }
+      ];
+
+      segs.forEach(function (sg) {
+        const x = xOf(sg.s), sw = xOf(sg.e) - x;
+        const peeled = (sg.e <= skbCurDataPos && sg.s >= 16);
+        drawRoundedRect(ctx, x + 1, barY, sw - 2, barH, 5);
+        ctx.fillStyle = peeled ? 'rgba(15,22,34,0.65)' : sg.bg;
+        ctx.fill();
+        ctx.strokeStyle = peeled ? '#334155' : sg.c;
+        ctx.lineWidth = peeled ? 1 : 1.8;
+        ctx.stroke();
+
+        ctx.fillStyle = peeled ? '#64748b' : '#ffffff';
+        ctx.font = '700 10.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText(sg.lbl, x + sw / 2, barY + 28);
+        ctx.fillStyle = peeled ? '#475569' : sg.c;
+        ctx.font = '600 9.5px "JetBrains Mono", monospace';
+        ctx.fillText(sg.sub, x + sw / 2, barY + 48);
+      });
+
+      // 绘制 4 根核心指针：上方 head (0) & data (动态)，下方 tail (78) & end (100)
+      function drawPtr(pos, isTop, lbl, c) {
+        const x = xOf(pos);
+        if (isTop) {
+          drawArrow(ctx, x, barY - 38, x, barY - 4, c, 2.4);
+          ctx.fillStyle = c; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+          ctx.fillText(lbl, x, barY - 46);
+        } else {
+          drawArrow(ctx, x, barY + barH + 38, x, barY + barH + 4, c, 2.2);
+          ctx.fillStyle = c; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+          ctx.fillText(lbl, x, barY + barH + 54);
+        }
+      }
+
+      drawPtr(0, true, 'head', '#9ca3af');
+      drawPtr(skbCurDataPos, true, '★ data', '#f0b429');
+      drawPtr(78, false, 'tail', '#4ade80');
+      drawPtr(100, false, 'end', '#9ca3af');
+
+      // 高亮当前有效数据区间 [data .. tail]
+      const dx = xOf(skbCurDataPos), tx = xOf(78);
+      ctx.save();
+      ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(dx, barY + barH + 14); ctx.lineTo(tx, barY + barH + 14); ctx.stroke();
+      ctx.fillStyle = '#4ade80'; ctx.font = '700 10px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText('skb->len 有效区间', (dx + tx) / 2, barY + barH + 28);
+      ctx.restore();
+    }
+
+    // =========================================================================
+    // MODULE B6.4: 网络故障诊断 (Canvas #4)
+    // =========================================================================
+    let b64Scenario = 'ring'; // 'ring' | 'syn' | 'zwin'
+    let b64Tick = 0;
+    let b64Drops = 0;
+
+    const b64Info = {
+      ring: {
+        cmd: 'ethtool -S eth0 | grep -E "rx_missed|rx_dropped"',
+        fix: '连续采样网卡计数，结合队列负载检查收包处理能否跟上。',
+        why: '收包突发时，驱动回收和补充缓冲区的速度跟不上，网卡可能因缺少可用缓冲区而漏收帧。'
+      },
+      syn: {
+        cmd: 'ss -lnt &amp;&amp; nstat -asz TcpExtListenOverflows',
+        fix: '检查服务是否及时调用 accept()，并对照监听队列上限和连接到达速度。',
+        why: '本例中，应用来不及取走已经完成握手的连接。全连接队列积满后，新的连接尝试可能需要重试。'
+      },
+      zwin: {
+        cmd: 'ss -ntm 查看已建立连接的 Recv-Q 和缓冲区；抓包确认 Win=0',
+        fix: '查看应用是否及时调用 recv()，观察读走数据后接收窗口是否重新打开。',
+        why: '已建立连接的 Recv-Q 表示未读字节数。接收端没有足够空间时可通告零窗口，用流量控制暂缓对端的新数据。'
+      }
+    };
+
+    function setB64Scenario(sc, recordVisit = true) {
+      b64Scenario = sc;
+      b64Drops = 0;
+      ['ring', 'syn', 'zwin'].forEach(function (k) {
+        const b = document.getElementById('b64-sc-' + k);
+        b.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition';
+      });
+      if (sc === 'ring') {
+        document.getElementById('b64-sc-ring').className = 'rounded-lg border border-accentCoral bg-accentCoral/15 px-3 py-2 font-mono text-xs font-bold text-accentCoral transition';
+        if (recordVisit) missions.m3Ring = true;
+      } else if (sc === 'syn') {
+        document.getElementById('b64-sc-syn').className = 'rounded-lg border border-accentGold bg-accentGold/15 px-3 py-2 font-mono text-xs font-bold text-accentGold transition';
+        missions.m3Syn = true;
+      } else {
+        document.getElementById('b64-sc-zwin').className = 'rounded-lg border border-accentViolet bg-accentViolet/20 px-3 py-2 font-mono text-xs font-bold text-accentViolet transition';
+        missions.m3Zwin = true;
+      }
+
+      const pill = document.getElementById('b64-counter-pill');
+      pill.className = 'rounded-full border px-3 py-1 font-mono text-xs font-bold ' + {
+        ring: 'border-accentCoral/50 bg-accentCoral/15 text-accentCoral',
+        syn: 'border-accentGold/50 bg-accentGold/15 text-accentGold',
+        zwin: 'border-accentViolet/50 bg-accentViolet/15 text-accentViolet'
+      }[sc];
+      const d = b64Info[sc];
+      document.getElementById('b64-diag-panel').innerHTML =
+        '<div class="rounded-lg border border-accentCoral/40 bg-cardDark p-3.5 md:col-span-4 font-mono text-xs"><div class="text-[10.5px] text-gray-400">核心排障命令</div><div class="mt-1 font-bold text-accentCoral">' + d.cmd + '</div></div>' +
+        '<div class="rounded-lg border border-accentEmerald/40 bg-cardDark p-3.5 md:col-span-4 font-mono text-xs"><div class="text-[10.5px] text-gray-400">排查方向</div><div class="mt-1 font-bold text-accentEmerald">' + d.fix + '</div></div>' +
+        '<div class="rounded-lg border border-borderDark bg-cardDark p-3.5 md:col-span-4 text-xs leading-relaxed text-gray-300"><strong class="text-white">场景说明：</strong>' + d.why + '</div>';
+
+      updateMissionUI();
+      drawCanvasB64();
+    }
+
+    function drawCanvasB64() {
+      const canvas = document.getElementById('canvas-b64');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const p = (b64Tick % 60) / 60;
+      const pill = document.getElementById('b64-counter-pill');
+
+      if (b64Scenario === 'ring') {
+        pill.textContent = '示例 rx_missed_errors: +' + b64Drops;
+        ctx.fillStyle = '#ff6b6b'; ctx.font = '700 12px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('场景 1：Ring Buffer (rx_ring) 100% 满溢 → 硬件直接丢包！', w / 2, 24);
+
+        const qX = w * 0.22, qW = w * 0.56, qY = 92, qH = 74;
+        drawRoundedRect(ctx, qX, qY, qW, qH, 8);
+        ctx.fillStyle = 'rgba(255,107,107,0.28)'; ctx.fill();
+        ctx.strokeStyle = '#ff6b6b'; ctx.lineWidth = 2.4; ctx.stroke();
+
+        // 8 个满槽位
+        const sw = (qW - 22) / 8;
+        for (let i = 0; i < 8; i++) {
+          drawRoundedRect(ctx, qX + 6 + i * (sw + 1.5), qY + 12, sw - 2, 50, 4);
+          ctx.fillStyle = '#ff6b6b'; ctx.fill();
+          ctx.fillStyle = '#0d1117'; ctx.font = '700 9.5px "JetBrains Mono", monospace';
+          ctx.fillText('FULL', qX + 6 + i * (sw + 1.5) + sw / 2 - 1, qY + 41);
+        }
+
+        // 入包箭头与弹出红色丢包粒子
+        drawArrow(ctx, w * 0.05, qY + 37, qX - 6, qY + 37, '#58c4dd', 2.4);
+        ctx.fillStyle = '#58c4dd'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+        ctx.fillText('突发 800k PPS', w * 0.12, qY + 22);
+
+        const dropX = qX + 20 + p * 80;
+        const dropY = qY + qH + 10 + p * 85;
+        ctx.save(); ctx.beginPath(); ctx.arc(dropX, dropY, 7, 0, Math.PI * 2);
+        ctx.fillStyle = '#ff6b6b'; ctx.shadowColor = '#ff6b6b'; ctx.shadowBlur = 12; ctx.fill(); ctx.restore();
+        ctx.fillStyle = '#ff6b6b'; ctx.font = '700 11px "JetBrains Mono", monospace';
+        ctx.fillText('💥 DROP! rx_missed_errors++', dropX + 95, dropY + 4);
+      } else if (b64Scenario === 'syn') {
+        pill.textContent = '示例 ListenOverflows: +' + b64Drops;
+        ctx.fillStyle = '#f0b429'; ctx.font = '700 12px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('场景 2：TCP 三次握手双队列（SYN Queue 半连接 + Accept Queue 全连接）', w / 2, 24);
+
+        const bW = Math.min(w * 0.36, 260);
+        const lX = w * 0.10, rX = w - lX - bW, by = 78, bh = 132;
+
+        // 左：SYN Queue (半连接队列)
+        drawRoundedRect(ctx, lX, by, bW, bh, 10);
+        ctx.fillStyle = 'rgba(240,180,41,0.16)'; ctx.fill();
+        ctx.strokeStyle = '#f0b429'; ctx.lineWidth = 2; ctx.stroke();
+        ctx.fillStyle = '#f0b429'; ctx.font = '700 11.5px "JetBrains Mono", monospace';
+        ctx.fillText('SYN Queue (半连接队列)', lX + bW / 2, by + 28);
+        ctx.fillStyle = '#ffffff'; ctx.font = '600 10.5px "JetBrains Mono", monospace';
+        ctx.fillText('SYN_RECV：等待握手完成', lX + bW / 2, by + 64);
+        ctx.fillStyle = '#fde68a'; ctx.font = '10px Inter, sans-serif';
+        ctx.fillText('受 tcp_max_syn_backlog 限制', lX + bW / 2, by + 98);
+
+        // 右：Accept Queue (全连接队列)
+        drawRoundedRect(ctx, rX, by, bW, bh, 10);
+        ctx.fillStyle = 'rgba(255,107,107,0.22)'; ctx.fill();
+        ctx.strokeStyle = '#ff6b6b'; ctx.lineWidth = 2.2; ctx.stroke();
+        ctx.fillStyle = '#ff6b6b'; ctx.font = '700 11.5px "JetBrains Mono", monospace';
+        ctx.fillText('Accept Queue (全连接队列)', rX + bW / 2, by + 28);
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+        ctx.fillText('队列已满，等待 accept()', rX + bW / 2, by + 64);
+        ctx.fillStyle = '#fecaca'; ctx.font = '10px Inter, sans-serif';
+        ctx.fillText('min(backlog, somaxconn)', rX + bW / 2, by + 98);
+
+        drawArrow(ctx, lX + bW + 4, by + 66, rX - 4, by + 66, '#f0b429', 2.4);
+        ctx.fillStyle = '#4ade80'; ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.fillText('3次握手完成 →', w / 2, by + 54);
+
+        ctx.fillStyle = '#ff6b6b'; ctx.font = '700 11px "JetBrains Mono", monospace';
+        ctx.fillText('💥 业务 accept() 消费太慢 → ListenOverflows / ListenDrops 飙升！', w / 2, h - 32);
+      } else {
+        pill.textContent = '示例零窗口通告: +' + b64Drops;
+        ctx.fillStyle = '#c084fc'; ctx.font = '700 12px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('场景 3：应用读太慢 → 接收空间耗尽 → 通告零窗口 (Win=0)', w / 2, 24);
+
+        const lX = w * 0.06, lW = w * 0.24;
+        const mX = w * 0.38, mW = w * 0.24;
+        const rX = w * 0.70, rW = w * 0.24;
+        const by = 78, bh = 136;
+
+        // 左：远端发送端
+        drawRoundedRect(ctx, lX, by, lW, bh, 9);
+        ctx.fillStyle = '#141b26'; ctx.fill(); ctx.strokeStyle = '#f0b429'; ctx.lineWidth = 1.8; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 11.5px "JetBrains Mono", monospace';
+        ctx.fillText('远端发送端', lX + lW / 2, by + 40);
+        ctx.fillStyle = '#f0b429'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+        ctx.fillText('暂停发送新数据', lX + lW / 2, by + 78);
+        ctx.fillStyle = '#9ca3af'; ctx.font = '10px Inter, sans-serif';
+        ctx.fillText('仍可发送窗口探测', lX + lW / 2, by + 108);
+
+        // 中：Socket 未读数据积压
+        drawRoundedRect(ctx, mX, by, mW, bh, 9);
+        ctx.fillStyle = 'rgba(255,107,107,0.28)'; ctx.fill(); ctx.strokeStyle = '#ff6b6b'; ctx.lineWidth = 2.4; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 11.5px "JetBrains Mono", monospace';
+        ctx.fillText('Socket Recv-Q', mX + mW / 2, by + 42);
+        ctx.fillStyle = '#ff6b6b'; ctx.font = '700 14px "JetBrains Mono", monospace';
+        ctx.fillText('未读数据积压', mX + mW / 2, by + 82);
+        ctx.fillStyle = '#fecaca'; ctx.font = '10px "JetBrains Mono", monospace';
+        ctx.fillText('剩余窗口 Win = 0', mX + mW / 2, by + 112);
+
+        // 右：卡慢应用
+        drawRoundedRect(ctx, rX, by, rW, bh, 9);
+        ctx.fillStyle = '#141b26'; ctx.fill(); ctx.strokeStyle = '#64748b'; ctx.stroke();
+        ctx.fillStyle = '#cbd5e1'; ctx.font = '700 11.5px "JetBrains Mono", monospace';
+        ctx.fillText('业务应用进程', rX + rW / 2, by + 42);
+        ctx.fillStyle = '#ff6b6b'; ctx.font = '600 10.5px Inter, sans-serif';
+        ctx.fillText('🐢 忙于慢查询/GC', rX + rW / 2, by + 78);
+        ctx.fillStyle = '#9ca3af';
+        ctx.fillText('迟迟不调 recv()', rX + rW / 2, by + 108);
+
+        // 反向 Win=0 红色通告箭头
+        const wx = mX - (mX - (lX + lW)) * p;
+        drawArrow(ctx, mX - 4, by + 68, lX + lW + 4, by + 68, '#ff6b6b', 2.6);
+        ctx.save(); ctx.beginPath(); ctx.arc(wx, by + 68, 6, 0, Math.PI * 2);
+        ctx.fillStyle = '#ff6b6b'; ctx.shadowColor = '#ff6b6b'; ctx.shadowBlur = 12; ctx.fill(); ctx.restore();
+        ctx.fillStyle = '#ff6b6b'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+        ctx.fillText('← ACK (Win=0)', (lX + lW + mX) / 2, by + 52);
+      }
+    }
+
+    // =========================================================================
+    // MODULE B6.5 Part A: 离线排障 CLI 模拟终端
+    // =========================================================================
+    const cliPresets = {
+      ethtool: {
+        out: [
+          '$ ethtool -S eth0 | grep -E "drop|miss"',
+          '     rx_missed_errors: 48219      <-- 该驱动记录的累计漏收帧数',
+          '     rx_dropped: 1204',
+          '     tx_dropped: 0'
+        ].join('\n'),
+        exp: '💡 解读：网卡计数是累计值，字段随驱动而异。间隔几秒再读一次，若漏收帧数增加，可检查接收缓冲区和驱动处理速度。'
+      },
+      softnet: {
+        out: [
+          '$ head -n 3 /proc/net/softnet_stat',
+          '001a4f20 000001c4 00000812 00000000 ...   # CPU 0: 第2列(dropped)=0x1c4, 第3列(time_squeeze)=0x812!',
+          '0000210a 00000000 00000000 00000000 ...   # CPU 1: 累计处理量较少',
+          '00001890 00000000 00000000 00000000 ...   # CPU 2: 累计处理量较少'
+        ].join('\n'),
+        exp: '💡 解读：各行是各 CPU 的累计值，以十六进制显示。第 2 列记录输入积压队列丢包，第 3 列记录收包处理用尽包数或时间预算的次数。比较两次采样的增量才能判断当前负载。'
+      },
+      ss_lnt: {
+        out: [
+          '$ ss -lnt',
+          'State    Recv-Q  Send-Q   Local Address:Port   Peer Address:Port',
+          'LISTEN   129     128      0.0.0.0:80           0.0.0.0:*     <-- Recv-Q(129) > Send-Q(128) 当前有连接积压'
+        ].join('\n'),
+        exp: '💡 解读：对于 LISTEN 状态的 Socket，Send-Q 表示全连接队列上限（128），Recv-Q 表示当前排队等待 accept() 的连接数，本例提示监听队列已积满。'
+      },
+      nstat: {
+        out: [
+          '$ nstat -asz "TcpExtListen*"',
+          '#kernel',
+          'TcpExtListenOverflows           3412               0.0',
+          'TcpExtListenDrops               3412               0.0'
+        ].join('\n'),
+        exp: '💡 解读：这里是当前网络命名空间的累计计数。若 ListenOverflows 持续增长，再用 ss -lnt 查找长期积满的监听队列，检查相应服务的 accept() 速度。'
+      }
+    };
+
+    function runCliCmd(key) {
+      const d = cliPresets[key];
+      document.getElementById('cli-output').textContent = d.out;
+      document.getElementById('cli-explain').textContent = d.exp;
+    }
+
+    // =========================================================================
+    // MODULE B6.5 Part B: 安全代码库（字符串数组 + .textContent）
+    // =========================================================================
+    const codeRepo = {
+      napi_c: [
+        '/* napi_poll_pseudo.c - Linux NAPI 混合收包机制核心伪代码（硬中断上半部 + 软中断轮询） */',
+        '',
+        '/* 1. 硬件中断处理程序 (HardIRQ 上半部)：极速屏蔽中断并挂起软中断 */',
+        'irqreturn_t nic_hardirq_handler(int irq, void *dev_id) {',
+        '    struct nic_ring *rx_ring = (struct nic_ring *)dev_id;',
+        '',
+        '    if (napi_schedule_prep(&rx_ring->napi)) {',
+        '        disable_nic_rx_irq(rx_ring);    /* 屏蔽本队列的收包中断 */',
+        '        __napi_schedule(&rx_ring->napi);',
+        '    }',
+        '    return IRQ_HANDLED;',
+        '}',
+        '',
+        '/* 2. 软中断 NAPI 轮询回调 (SoftIRQ 下半部)：批量捞包，最多处理 budget 个 RX 包 */',
+        'int nic_napi_poll(struct napi_struct *napi, int budget) {',
+        '    struct nic_ring *rx_ring = container_of(napi, struct nic_ring, napi);',
+        '    int work_done = 0;',
+        '    while (work_done < budget && rx_ring_has_packet(napi)) {',
+        '        struct sk_buff *skb = build_skb_from_ring(napi);',
+        '        napi_gro_receive(napi, skb);    /* 通过 GRO 路径交给网络栈 */',
+        '        work_done++;',
+        '    }',
+        '    if (work_done < budget && napi_complete_done(napi, work_done)) {',
+        '        enable_nic_rx_irq(rx_ring);     /* 完成轮询后恢复队列中断 */',
+        '    }',
+        '    return work_done;                   /* 用满预算则保留轮询调度 */',
+        '}'
+      ].join('\n'),
+      epoll_c: [
+        "/* Linux: cc -O2 -o epoll_srv epoll_recv_server.c",
+        " * 运行 ./epoll_srv，在另一个终端执行 printf hello | nc -w 1 127.0.0.1 8080。 */",
+        "#define _GNU_SOURCE",
+        "#include <sys/epoll.h>",
+        "#include <sys/socket.h>",
+        "#include <netinet/in.h>",
+        "#include <errno.h>",
+        "#include <unistd.h>",
+        "#include <stdio.h>",
+        "#include <stdlib.h>",
+        "",
+        "static void die(const char *name) {",
+        "    perror(name);",
+        "    exit(EXIT_FAILURE);",
+        "}",
+        "",
+        "int main(void) {",
+        "    int srv = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);",
+        "    if (srv < 0) die(\"socket\");",
+        "    int opt = 1;",
+        "    if (setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) < 0)",
+        "        die(\"setsockopt\");",
+        "    struct sockaddr_in addr = {",
+        "        .sin_family = AF_INET, .sin_port = htons(8080),",
+        "        .sin_addr.s_addr = htonl(INADDR_LOOPBACK)",
+        "    };",
+        "    if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) < 0) die(\"bind\");",
+        "    if (listen(srv, 128) < 0) die(\"listen\");",
+        "",
+        "    int epfd = epoll_create1(0);",
+        "    if (epfd < 0) die(\"epoll_create1\");",
+        "    struct epoll_event ev = { .events = EPOLLIN, .data.fd = srv };",
+        "    if (epoll_ctl(epfd, EPOLL_CTL_ADD, srv, &ev) < 0) die(\"epoll_ctl\");",
+        "    struct epoll_event ready[64];",
+        "    puts(\"Listening on 127.0.0.1:8080\");",
+        "    for (;;) {",
+        "        int n = epoll_wait(epfd, ready, 64, -1);",
+        "        if (n < 0) {",
+        "            if (errno == EINTR) continue;",
+        "            die(\"epoll_wait\");",
+        "        }",
+        "        for (int i = 0; i < n; i++) {",
+        "            int fd = ready[i].data.fd;",
+        "            if (fd == srv) { /* 监听套接字可读：有连接可接收 */",
+        "                int cli = accept4(srv, NULL, NULL, SOCK_NONBLOCK);",
+        "                if (cli < 0) {",
+        "                    if (errno == EAGAIN || errno == EINTR || errno == ECONNABORTED) continue;",
+        "                    die(\"accept4\");",
+        "                }",
+        "                ev.data.fd = cli;",
+        "                if (epoll_ctl(epfd, EPOLL_CTL_ADD, cli, &ev) < 0) {",
+        "                    perror(\"epoll_ctl client\");",
+        "                    close(cli);",
+        "                }",
+        "            } else { /* 已连接套接字可读：读取数据或处理对端关闭 */",
+        "                char buf[4096];",
+        "                ssize_t r = recv(fd, buf, sizeof(buf), 0);",
+        "                if (r > 0) {",
+        "                    printf(\"收到 %zd 字节\\n\", r);",
+        "                    continue;",
+        "                }",
+        "                if (r < 0 && (errno == EAGAIN || errno == EINTR)) continue;",
+        "                if (r < 0) perror(\"recv\");",
+        "                close(fd);",
+        "            }",
+        "        }",
+        "    }",
+        "}"
+      ].join('\n'),
+      diag_sh: [
+        "#!/bin/sh",
+        "# 在 Linux 上运行：sh net_drop_diag.sh 网卡名。间隔采样可观察计数增量。",
+        "nic=\"${1:-eth0}\"",
+        "echo \"1. 网卡累计计数（字段由驱动提供）\"",
+        "if ! command -v ethtool >/dev/null; then",
+        "    echo \"缺少 ethtool，跳过网卡驱动统计。\"",
+        "elif stats=$(ethtool -S \"$nic\"); then",
+        "    printf '%s\\n' \"$stats\" | awk 'tolower($0) ~ /drop|miss|err|fifo/ {print; found=1} END {if (!found) print \"未找到匹配的统计项\"}'",
+        "else",
+        "    echo \"无法读取网卡统计，请确认网卡名、ethtool 和权限。\"",
+        "fi",
+        "",
+        "echo \"2. 每 CPU 收包统计（前 8 行，十六进制）\"",
+        "awk 'NR <= 8 {print \"processed=\" $1, \"dropped=\" $2, \"time_squeeze=\" $3}' /proc/net/softnet_stat",
+        "",
+        "echo \"3. 等待 accept() 的连接数及队列上限\"",
+        "if command -v ss >/dev/null; then",
+        "    ss -lnt",
+        "else",
+        "    echo \"缺少 ss（iproute2），跳过监听队列。\"",
+        "fi",
+        "",
+        "echo \"4. 当前网络命名空间累计监听计数\"",
+        "if command -v nstat >/dev/null; then",
+        "    nstat -asz TcpExtListenOverflows TcpExtListenDrops",
+        "else",
+        "    echo \"缺少 nstat（iproute2），跳过监听计数。\"",
+        "fi"
+      ].join('\n')
+    };
+
+    let currentCodeKey = 'napi_c';
+
+    function switchCodeTab(key) {
+      currentCodeKey = key;
+      ['napi_c', 'epoll_c', 'diag_sh'].forEach(function (k) {
+        const el = document.getElementById('code-tab-' + k);
+        if (k === key) el.className = 'code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition';
+        else el.className = 'px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200';
+      });
+      document.getElementById('code-display').textContent = codeRepo[key];
+    }
+
+    let copyResetTimer;
+
+    function copyCurrentCode() {
+      const text = codeRepo[currentCodeKey];
+      const btn = document.getElementById('copy-code-btn');
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        if (!document.execCommand('copy')) throw new Error('Copy unavailable');
+        btn.textContent = '✅ 已复制到剪贴板';
+        btn.className = 'rounded-lg border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-semibold text-accentEmerald transition';
+      } catch (e) {
+        btn.textContent = '⚠️ 请手动选择复制';
+        btn.className = 'rounded-lg border border-accentGold/50 bg-accentGold/15 px-3 py-1.5 font-mono text-xs font-semibold text-accentGold transition';
+      }
+      document.body.removeChild(ta);
+      btn.focus({ preventScroll: true });
+      clearTimeout(copyResetTimer);
+      copyResetTimer = setTimeout(function () {
+        btn.textContent = '📋 一键复制代码';
+        btn.className = 'rounded-lg border border-accentCyan/40 bg-accentCyan/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/20';
+      }, 2000);
+    }
+
+    // =========================================================================
+    // MODULE B6.5 Part C: 5 题即时判分互动测验
+    // =========================================================================
+    const quizData = [
+      {
+        q: '1. 当物理网卡从网线收到一个以太网数据帧后，是谁负责把它搬运到主内存中的接收缓冲区的？',
+        options: [
+          'A. 用户态应用程序通过 recv() 亲自搬运',
+          'B. 网卡的 DMA 引擎将帧数据写入驱动准备好的接收缓冲区',
+          'C. 内核调度器暂停所有进程后由 CPU 逐字节复制',
+          'D. BIOS 固件通过串口写入'
+        ],
+        ans: 1,
+        exp: '驱动准备好 RX 描述符和缓冲区之后，网卡通过 DMA 将帧数据写进缓冲区，省去 CPU 搬运这些字节。'
+      },
+      {
+        q: '2. Linux NAPI（New API）混合模式如何缓解高 PPS 流量下的“接收活锁（Receive Livelock）”问题？',
+        options: [
+          'A. 永久禁用网卡的所有中断，改为用户态死循环轮询',
+          'B. 接收中断触发后，驱动屏蔽该队列的收包中断，调度 NAPI 批量轮询，处理完再恢复中断',
+          'C. 每收到 1 个包就立刻重启一次网卡驱动',
+          'D. 强制丢弃超过 100k PPS 的所有数据包'
+        ],
+        ans: 1,
+        exp: 'NAPI 结合了低流量时硬中断的低延迟与高流量时软中断批量轮询的高吞吐，避免了每包一次硬中断把 CPU 100% 锁死。'
+      },
+      {
+        q: '3. 本例的以太网头、IPv4 头和 TCP 头都在线性缓冲区中。逐层剥头时，sk_buff 如何避免搬动载荷？',
+        options: [
+          'A. 把数据包压缩成 1 字节存进 CPU 寄存器',
+          'B. 用 skb_pull() 让 skb->data 跨过当前协议头，并相应缩短 skb->len，载荷保留在原处',
+          'C. 直接丢弃所有协议头并重新向对端请求纯 HTTP 载荷',
+          'D. 使用 Swap 分区暂存协议头'
+        ],
+        ans: 1,
+        exp: '本例中，skb_pull() 右移 data 并缩短 skb->len；有足够可写 headroom 时，skb_push() 左移 data 并增加 skb->len。这两步都不用搬动载荷。'
+      },
+      {
+        q: '4. 【线上排障】执行 ss -lnt 看到某 80 端口 LISTEN 状态的 Recv-Q=129、Send-Q=128，且 nstat 显示 TcpExtListenOverflows 持续上涨，应优先排查哪个环节？',
+        options: [
+          'A. 物理网线松动了，需要更换网线',
+          'B. 全连接队列积压，应检查该服务是否及时调用 accept() 以及 backlog 是否适合当前负载',
+          'C. CPU L1 缓存容量不足',
+          'D. 这是正常现象，说明网站流量非常健康'
+        ],
+        ans: 1,
+        exp: 'LISTEN 的 Recv-Q 是等待 accept() 的连接数，Send-Q 是队列上限。该端口已经积满，结合全局溢出计数的增量，值得优先检查。'
+      },
+      {
+        q: '5. 当应用程序因慢查询或长时间 GC 迟迟不调用 recv()，导致 TCP 接收端没有空间接收新数据时，可以向发送端通告什么？',
+        options: [
+          'A. 通告 TCP Zero Window (Win=0)，让发送端暂停发送常规新数据',
+          'B. 自动把多余的数据写进 /tmp/tcp_overflow.log',
+          'C. 立即向应用程序发送 SIGKILL (9) 强杀进程',
+          'D. 自动把网卡升级为 40 Gbps'
+        ],
+        ans: 0,
+        exp: '零窗口是 TCP 的流量控制信号。发送端可以探测窗口，待接收端读走数据、重新通告可用空间后继续发送。'
+      }
+    ];
+
+    const quizAnswered = {};
+
+    function renderQuiz() {
+      const container = document.getElementById('quiz-container');
+      container.innerHTML = '';
+      quizData.forEach(function (item, qIdx) {
+        const card = document.createElement('div');
+        card.className = 'rounded-xl border border-borderDark bg-cardDark p-4';
+
+        const qTitle = document.createElement('div');
+        qTitle.className = 'mb-3 text-sm font-semibold text-white';
+        qTitle.textContent = item.q;
+        card.appendChild(qTitle);
+
+        const optsWrap = document.createElement('div');
+        optsWrap.className = 'space-y-2';
+
+        const fb = document.createElement('div');
+        fb.className = 'mt-3 hidden rounded-lg border p-3 text-xs leading-relaxed';
+
+        item.options.forEach(function (optText, oIdx) {
+          const btn = document.createElement('button');
+          btn.className = 'w-full rounded-lg border border-borderDark bg-panelDark px-3.5 py-2.5 text-left text-xs text-gray-300 transition hover:border-accentCyan/60 hover:text-white';
+          btn.textContent = optText;
+          btn.onclick = function () {
+            if (quizAnswered[qIdx] !== undefined) return;
+            quizAnswered[qIdx] = (oIdx === item.ans);
+
+            const siblings = optsWrap.querySelectorAll('button');
+            siblings.forEach(function (b, bi) {
+              b.disabled = true;
+              if (bi === item.ans) {
+                b.className = 'w-full rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentEmerald';
+              } else if (bi === oIdx && oIdx !== item.ans) {
+                b.className = 'w-full rounded-lg border border-accentCoral bg-accentCoral/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentCoral';
+              } else {
+                b.className = 'w-full rounded-lg border border-borderDark/60 bg-panelDark/50 px-3.5 py-2.5 text-left text-xs text-gray-500';
+              }
+            });
+
+            fb.classList.remove('hidden');
+            if (oIdx === item.ans) {
+              fb.className = 'mt-3 rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-3 text-xs leading-relaxed text-emerald-200';
+              fb.textContent = '✅ 回答正确！' + item.exp;
+            } else {
+              fb.className = 'mt-3 rounded-lg border border-accentCoral/40 bg-accentCoral/10 p-3 text-xs leading-relaxed text-red-200';
+              fb.textContent = '❌ 回答有误。解析：' + item.exp;
+            }
+
+            const score = Object.values(quizAnswered).filter(Boolean).length;
+            const scoreBadge = document.getElementById('quiz-score-badge');
+            scoreBadge.textContent = '得分: ' + score + ' / ' + quizData.length;
+            if (score === quizData.length) {
+              scoreBadge.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3.5 py-1 font-mono text-xs font-bold text-accentEmerald';
+            }
+          };
+          optsWrap.appendChild(btn);
+        });
+
+        card.appendChild(optsWrap);
+        card.appendChild(fb);
+        container.appendChild(card);
+      });
+    }
+
+    // =========================================================================
+    // 主动画循环与 DOMContentLoaded 全量初始化
+    // =========================================================================
+    function animateLoop() {
+      b61Phase = (b61Phase + 1.4) % 100;
+      drawCanvasB61();
+
+      // sk_buff data 指针平滑插值动画
+      if (Math.abs(skbCurDataPos - skbTargetDataPos) > 0.2) {
+        skbCurDataPos += (skbTargetDataPos - skbCurDataPos) * 0.18;
+        drawCanvasB63();
+      } else if (skbCurDataPos !== skbTargetDataPos) {
+        skbCurDataPos = skbTargetDataPos;
+        drawCanvasB63();
+      }
+
+      // B6.4 丢包粒子与计数推进
+      b64Tick++;
+      if (b64Tick % 30 === 0) {
+        b64Drops += (b64Scenario === 'ring' ? 17 : (b64Scenario === 'syn' ? 9 : 4));
+      }
+      drawCanvasB64();
+
+      requestAnimationFrame(animateLoop);
+    }
+
+    function redrawAllCanvases() {
+      drawCanvasB61();
+      drawCanvasB62();
+      drawCanvasB63();
+      drawCanvasB64();
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+      setB61Step(1);
+      setB62Mode('irq');
+      setSkbStage(0);
+      setB64Scenario('ring', false);
+      runCliCmd('ethtool');
+      switchCodeTab('napi_c');
+      renderQuiz();
+      updateMissionUI();
+      redrawAllCanvases();
+      requestAnimationFrame(animateLoop);
+
+      window.addEventListener('resize', function () {
+        redrawAllCanvases();
+      });
+    });
+  </script>
+</body>
+</html>

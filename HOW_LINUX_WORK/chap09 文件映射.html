@@ -1,0 +1,1936 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>L09：文件映射、请求分页与写时复制 | How Linux Works 可视化互动课程</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            bgDark: '#0d1117',
+            cardDark: '#141b26',
+            panelDark: '#0f1622',
+            termDark: '#070a0f',
+            borderDark: '#233044',
+            accentCyan: '#58c4dd',
+            accentGold: '#f0b429',
+            accentEmerald: '#4ade80',
+            accentCoral: '#ff6b6b',
+            accentViolet: '#c084fc'
+          },
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+            mono: ['JetBrains Mono', 'Fira Code', 'Consolas', 'ui-monospace', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      background-color: #0d1117;
+      color: #c9d1d9;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    }
+    /* 自定义暗黑细滚动条 */
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0d1117;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #233044;
+      border-radius: 4px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #334663;
+    }
+    .glow-cyan { box-shadow: 0 0 18px rgba(88, 196, 221, 0.16); }
+    .glow-gold { box-shadow: 0 0 18px rgba(240, 180, 41, 0.16); }
+    .glow-emerald { box-shadow: 0 0 18px rgba(74, 222, 128, 0.18); }
+    .glow-violet { box-shadow: 0 0 18px rgba(192, 132, 252, 0.16); }
+    .glow-coral { box-shadow: 0 0 18px rgba(255, 107, 107, 0.18); }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.25); }
+    }
+    .pulse-dot {
+      animation: pulseDot 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+    }
+    #canvas-9-1, #canvas-9-3 { min-width: 760px; }
+    #canvas-9-2a, #canvas-9-2b { min-width: 460px; }
+    .tab-btn-active {
+      background-color: rgba(88, 196, 221, 0.16);
+      border-color: #58c4dd;
+      color: #58c4dd;
+    }
+    .code-tab-active {
+      background-color: #141b26;
+      color: #58c4dd;
+      border-bottom: 2px solid #58c4dd;
+    }
+    input[type="range"] {
+      accent-color: #58c4dd;
+    }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-accentCyan/30 selection:text-white">
+
+  <!-- ===================================================================== -->
+  <!-- 1. 吸顶导航栏 (Sticky Header)                                          -->
+  <!-- ===================================================================== -->
+  <header class="sticky top-0 z-50 border-b border-borderDark bg-bgDark/90 backdrop-blur-md">
+    <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+      <div class="flex items-center gap-3">
+        <span class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-2.5 py-0.5 font-mono text-xs font-bold tracking-wider text-accentCyan">
+          L09
+        </span>
+        <span class="text-sm font-bold text-white sm:text-base">
+          文件映射、请求分页与写时复制
+        </span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 sm:gap-4">
+        <nav class="hidden items-center gap-3 text-xs font-medium text-gray-400 md:flex">
+          <a href="#sec-9-1" class="transition hover:text-accentCyan">9.1 文件映射</a>
+          <a href="#sec-9-2" class="transition hover:text-accentCyan">9.2 请求分页</a>
+          <a href="#sec-9-3" class="transition hover:text-accentCyan">9.3 写时复制</a>
+          <a href="#sec-9-4" class="transition hover:text-accentCyan">9.4 实战与测验</a>
+        </nav>
+        <div id="header-mission-pill" class="flex items-center gap-1.5 rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold transition-all duration-300">
+          <span id="header-mission-dot" class="h-2 w-2 rounded-full bg-accentGold"></span>
+          <span id="header-mission-text">实验任务: 0 / 3</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ===================================================================== -->
+  <!-- 2. 首屏概览区 (Hero Section)                                           -->
+  <!-- ===================================================================== -->
+  <section class="relative overflow-hidden border-b border-borderDark bg-gradient-to-b from-[#111927] via-bgDark to-bgDark">
+    <div class="pointer-events-none absolute -left-24 -top-24 h-80 w-80 rounded-full bg-accentCyan/10 blur-3xl"></div>
+    <div class="pointer-events-none absolute -right-24 top-10 h-80 w-80 rounded-full bg-accentViolet/10 blur-3xl"></div>
+
+    <div class="relative mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16">
+      <div class="mb-4 inline-flex items-center gap-2 rounded-full border border-borderDark bg-cardDark/80 px-3.5 py-1.5 font-mono text-xs text-accentCyan">
+        <span class="pulse-dot h-2 w-2 rounded-full bg-accentCyan"></span>
+        <span>第三篇 · 内存管理机制 · 原书 5.11~5.14 节</span>
+      </div>
+
+      <h1 class="mb-4 text-3xl font-extrabold tracking-tight text-white sm:text-4xl lg:text-5xl">
+        文件映射、请求分页与写时复制
+        <span class="mt-2 block bg-gradient-to-r from-accentCyan via-accentGold to-accentEmerald bg-clip-text text-xl font-bold text-transparent sm:text-2xl lg:text-3xl">
+          —— 虚拟内存的三大“延迟与共享”黑科技
+        </span>
+      </h1>
+      <p class="mb-8 max-w-3xl text-sm leading-relaxed text-gray-300 sm:text-base">
+        这四张图展示三种内存机制：通过共享映射修改文件，首次写入时按需分配匿名页，以及 fork() 后父子进程先共享私有数据页、写入时再分开。
+      </p>
+
+      <!-- 4 张 KPI 黄金胶囊卡片 -->
+      <div class="mb-8 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="glow-cyan rounded-xl border border-accentCyan/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentCyan">Zero-Write File I/O</div>
+          <div class="text-lg font-bold text-white">mmap(MAP_SHARED)</div>
+          <p class="mt-1 text-xs text-gray-400">像读写内存一样改写磁盘文件，直接 memcpy 覆写映射区即可，无需 write()</p>
+        </div>
+        <div class="glow-gold rounded-xl border border-accentGold/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentGold">Lazy Allocation</div>
+          <div class="text-lg font-bold text-white">△ 请求分页 (Demand Paging)</div>
+          <p class="mt-1 text-xs text-gray-400">本例先申请 100 MiB 匿名内存，再逐页写入，RSS 随写入增长</p>
+        </div>
+        <div class="glow-emerald rounded-xl border border-accentEmerald/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentEmerald">Ultra-Fast Fork</div>
+          <div class="text-lg font-bold text-white">fork() + 写时复制 (CoW)</div>
+          <p class="mt-1 text-xs text-gray-400">父子进程起初共享私有数据页，首次写入仍被共享的页时，内核为写入方复制该页。</p>
+        </div>
+        <div class="glow-coral rounded-xl border border-accentCoral/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentCoral">Two Exhaustion Modes</div>
+          <div class="text-lg font-bold text-white">虚拟 vs 物理内存不足</div>
+          <p class="mt-1 text-xs text-gray-400">虚拟地址空间不足可使申请失败，实际写入时也可能面临内存压力</p>
+        </div>
+      </div>
+
+      <!-- 5 步快速导航条 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark/90 p-3">
+        <div class="mb-2 flex items-center justify-between px-1">
+          <span class="font-mono text-xs text-gray-400">本讲探索路线（点击直达对应实验模块）</span>
+          <span class="font-mono text-xs text-accentCyan">4 个高分屏画布 · 3 项自动通关任务</span>
+        </div>
+        <div class="grid grid-cols-2 gap-2 sm:grid-cols-5">
+          <a href="#sec-9-1" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCyan/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCyan/15 font-mono font-bold text-accentCyan">1</span>
+            <span class="truncate text-gray-200 group-hover:text-white">9.1 文件映射</span>
+          </a>
+          <a href="#sec-9-2" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentGold/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentGold/15 font-mono font-bold text-accentGold">2</span>
+            <span class="truncate text-gray-200 group-hover:text-white">9.2 请求分页</span>
+          </a>
+          <a href="#sec-9-3" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentEmerald/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentEmerald/15 font-mono font-bold text-accentEmerald">3</span>
+            <span class="truncate text-gray-200 group-hover:text-white">9.3 写时复制</span>
+          </a>
+          <a href="#sec-9-4" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentViolet/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentViolet/15 font-mono font-bold text-accentViolet">4</span>
+            <span class="truncate text-gray-200 group-hover:text-white">9.4 CLI 与源码</span>
+          </a>
+          <a href="#sec-9-4-quiz" class="col-span-2 group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCoral/60 sm:col-span-1">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCoral/15 font-mono font-bold text-accentCoral">5</span>
+            <span class="truncate text-gray-200 group-hover:text-white">9.4 测验与总结</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- 主体实验模块容器                                                        -->
+  <!-- ===================================================================== -->
+  <main class="mx-auto max-w-6xl space-y-10 px-4 py-10 sm:px-6">
+
+    <!-- =================================================================== -->
+    <!-- Module 9.1: 文件映射（File Mapping 与 filemap.c）                      -->
+    <!-- =================================================================== -->
+    <section id="sec-9-1" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentCyan/15 px-2 py-0.5 font-mono text-xs font-bold text-accentCyan">MODULE 9.1</span>
+          <span class="font-mono text-xs text-gray-400">原书 5.12 节 · 图 5-28 &amp; 图 5-29 · filemap.c</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">文件映射（File Mapping 与 filemap.c）</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          进程访问文件并非只能用 <span class="font-mono text-gray-300">read() / write() / lseek()</span>。通过 <span class="font-mono text-accentCyan">mmap(MAP_SHARED)</span>，进程得到一段与文件关联的虚拟地址，可以像修改数组一样改写文件内容。
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Retina Canvas 交互剧场 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap gap-2">
+            <button id="m91-step-1" onclick="setM91Step(1)" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-1.5 font-mono text-xs font-semibold transition">
+              Step 1: open()
+            </button>
+            <button id="m91-step-2" onclick="setM91Step(2)" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan">
+              Step 2: mmap() 与首次读取
+            </button>
+            <button id="m91-step-3" onclick="setM91Step(3)" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentGold">
+              Step 3: memcpy("HELLO")
+            </button>
+            <button id="m91-step-4" onclick="setM91Step(4)" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentEmerald">
+              Step 4: 内核回写磁盘
+            </button>
+          </div>
+          <button id="m91-auto-btn" onclick="toggleM91Auto()" class="rounded-lg border border-accentEmerald/60 bg-accentEmerald/15 px-3.5 py-1.5 font-mono text-xs font-bold text-accentEmerald transition hover:bg-accentEmerald/25">
+            ▶ 自动播放
+          </button>
+        </div>
+
+        <!-- Canvas #1 (3 清晰分区：左 4%-31%，中 38%-64%，右 71%-96%) -->
+        <div class="overflow-x-auto min-w-0 rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-9-1" class="h-[310px]"></canvas>
+        </div>
+
+        <div id="m91-step-desc" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300"></div>
+
+        <!-- 并排对比卡：传统 read/write/lseek vs mmap 文件映射 -->
+        <div class="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+          <div class="rounded-xl border border-borderDark bg-cardDark p-3.5">
+            <div class="mb-1.5 flex items-center justify-between">
+              <span class="font-mono text-xs font-bold text-gray-300">传统文件访问：read() / write() / lseek()</span>
+              <span class="rounded bg-gray-700/60 px-2 py-0.5 font-mono text-[10px] text-gray-300">显式系统调用</span>
+            </div>
+            <p class="text-xs leading-relaxed text-gray-400">
+              每次读写都需要显式发起系统调用，在内核缓冲区与用户态 buffer 之间来回拷贝数据，随机跳转还需频繁调用 <span class="font-mono text-white">lseek()</span> 移动文件偏移指针。
+            </p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/40 bg-accentCyan/5 p-3.5">
+            <div class="mb-1.5 flex items-center justify-between">
+              <span class="font-mono text-xs font-bold text-accentCyan">mmap() 文件映射（filemap.c）</span>
+              <span class="rounded bg-accentCyan/15 px-2 py-0.5 font-mono text-[10px] text-accentCyan">内存即文件</span>
+            </div>
+            <p class="text-xs leading-relaxed text-gray-300">
+              建立映射后，直接用指针和 <span class="font-mono text-accentGold">memcpy()</span> 读写虚拟地址即可操作文件！修改文件数据无需 <span class="font-mono text-white">write()</span> 或 <span class="font-mono text-white">fprintf()</span>，修改先反映在页缓存中，内核随后可将脏页写回磁盘。
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Part B: 随堂实验任务 1 (/proc/pid/maps 标志位检视) -->
+      <div id="mission-1-card" class="rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-3">
+            <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">1</span>
+            <div>
+              <div class="text-sm font-bold text-white">随堂实验任务 1：验证 mmap 文件映射</div>
+              <p class="text-xs text-gray-300">完成上方 4 步动画（到达 Step 4），并解读下方 <span class="font-mono text-accentCyan">/proc/pid/maps</span> 中的 <span class="font-mono font-bold text-accentGold">rw-s</span> 标志含义：</p>
+            </div>
+          </div>
+          <span id="mission-1-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+            进行中 (0/2)
+          </span>
+        </div>
+
+        <div class="mb-3 overflow-x-auto rounded-lg border border-borderDark bg-termDark p-3 font-mono text-xs text-emerald-200">
+          7fc8cd24d000-7fc8cd24e000 <span class="rounded bg-accentGold/20 px-1.5 py-0.5 font-bold text-accentGold">rw-s</span> 00000000 00:16 142745640 /home/sat/.../testfile
+        </div>
+
+        <div class="grid grid-cols-1 gap-2 sm:grid-cols-3" id="m91-flag-opts">
+          <button onclick="checkM91Flag('wrong1', this)" class="m91-flag-btn rounded-lg border border-borderDark bg-cardDark p-2.5 text-left text-xs text-gray-300 transition hover:border-accentCyan">
+            A. 只读私有映射，修改不会影响磁盘上的 testfile
+          </button>
+          <button onclick="checkM91Flag('correct', this)" class="m91-flag-btn rounded-lg border border-borderDark bg-cardDark p-2.5 text-left text-xs text-gray-300 transition hover:border-accentCyan">
+            B. rw-s 代表可读可写且 MAP_SHARED 共享映射，修改会回写文件
+          </button>
+          <button onclick="checkM91Flag('wrong2', this)" class="m91-flag-btn rounded-lg border border-borderDark bg-cardDark p-2.5 text-left text-xs text-gray-300 transition hover:border-accentCyan">
+            C. 可执行代码段映射，必须通过 write() 系统调用才能修改
+          </button>
+        </div>
+
+        <div class="mt-3 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
+          <div class="flex flex-wrap gap-3">
+            <span id="m1-step-a" class="text-gray-400">○ 步骤 A：完成 4 步动画到达 Step 4 回写磁盘</span>
+            <span id="m1-step-b" class="text-gray-400">○ 步骤 B：选出 rw-s 标志的正确含义</span>
+          </div>
+          <span id="m91-flag-fb" class="text-gray-400"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 9.2: 请求分页（Demand Paging 与 demand-paging.c）               -->
+    <!-- =================================================================== -->
+    <section id="sec-9-2" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentGold/15 px-2 py-0.5 font-mono text-xs font-bold text-accentGold">MODULE 9.2</span>
+          <span class="font-mono text-xs text-gray-400">原书 5.13 节 · 图 5-30 ~ 5-36 · demand-paging.c</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">请求分页（Demand Paging 与 demand-paging.c）</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          本例申请 100 MiB 匿名内存，先获得一段虚拟地址，RSS 几乎不变。第一次写到尚未驻留的页时，内核处理软缺页，提供可写物理页。图中的 △ 表示已申请但尚未写入的区域。
+        </p>
+      </div>
+
+      <!-- Part A: 双 High-DPI Retina Canvas 实验室 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <!-- 交互控制栏 -->
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap gap-2">
+            <button id="m92-btn-alloc" onclick="runM92Malloc()" class="rounded-lg border border-accentCyan/60 bg-accentCyan/15 px-3.5 py-2 font-mono text-xs font-bold text-accentCyan transition hover:bg-accentCyan/25 active:scale-95">
+              1. 调用 malloc(100 MiB)
+            </button>
+            <button id="m92-btn-auto" onclick="toggleM92AutoTouch()" class="rounded-lg border border-accentEmerald/60 bg-accentEmerald/15 px-3.5 py-2 font-mono text-xs font-bold text-accentEmerald transition hover:bg-accentEmerald/25 active:scale-95">
+              ▶ 自动回放写入
+            </button>
+            <button id="m92-retouch" onclick="reTouchM92()" class="rounded-lg border border-accentViolet/50 bg-accentViolet/10 px-3 py-2 font-mono text-xs font-semibold text-accentViolet transition hover:bg-accentViolet/20 active:scale-95">
+              🔁 再次访问已映射页
+            </button>
+            <button onclick="resetM92()" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs text-gray-400 transition hover:text-white">
+              ↺ 重置
+            </button>
+          </div>
+          <div id="m92-sar-pill" class="rounded-full border border-borderDark bg-termDark px-3 py-1 font-mono text-xs text-gray-300">
+            全机 sar -B 采样示例：fault/s = 0.00 | majflt/s = 0.00
+          </div>
+        </div>
+
+        <!-- 写入进度滑块 -->
+        <div class="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-borderDark bg-cardDark px-3.5 py-2.5">
+          <label for="m92-touch-slider" class="shrink-0 font-mono text-xs text-gray-300">2. 写入进度（拖动回放采样）:</label>
+          <input id="m92-touch-slider" type="range" min="0" max="100" step="10" value="0" oninput="setM92Touched(this.value)" class="flex-1 cursor-pointer" />
+          <span id="m92-touch-val" class="w-28 text-right font-mono text-xs font-bold text-accentEmerald">未申请 (0 MiB)</span>
+        </div>
+
+        <!-- 双高分屏画布并排/响应式 -->
+        <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <div class="overflow-x-auto min-w-0 rounded-xl border border-borderDark bg-termDark lg:col-span-6">
+            <div class="border-b border-borderDark/70 px-3.5 py-2 font-mono text-xs font-bold text-white">
+              ① 区域示意（每格 20 MiB，△ 表示已申请、尚未写入）
+            </div>
+            <canvas id="canvas-9-2a" class="h-[295px]"></canvas>
+          </div>
+
+          <div class="overflow-x-auto min-w-0 rounded-xl border border-borderDark bg-termDark lg:col-span-6">
+            <div class="border-b border-borderDark/70 px-3.5 py-2 font-mono text-xs font-bold text-white">
+              ② vsz-rss.sh 采样趋势示意：VSZ (青) vs RSS (绿)
+            </div>
+            <canvas id="canvas-9-2b" class="h-[295px]"></canvas>
+          </div>
+        </div>
+
+        <!-- 实时指标胶囊 -->
+        <div class="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          <div class="rounded-lg border border-accentCyan/30 bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">VSZ (虚拟内存量)</div>
+            <div id="m92-kpi-vsz" class="mt-0.5 font-mono text-base font-bold text-accentCyan">4.3 MiB</div>
+          </div>
+          <div class="rounded-lg border border-accentEmerald/30 bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">RSS (实占物理内存)</div>
+            <div id="m92-kpi-rss" class="mt-0.5 font-mono text-base font-bold text-accentEmerald">0.6 MiB</div>
+          </div>
+          <div class="rounded-lg border border-accentGold/30 bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">min_flt (软性缺页)</div>
+            <div id="m92-kpi-minflt" class="mt-0.5 font-mono text-base font-bold text-accentGold">82 次</div>
+          </div>
+          <div class="rounded-lg border border-accentViolet/30 bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">maj_flt (硬性缺页)</div>
+            <div class="mt-0.5 font-mono text-base font-bold text-accentViolet">0 次</div>
+          </div>
+        </div>
+        <div id="m92-retouch-note" class="mt-2.5 hidden rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-2.5 font-mono text-xs text-emerald-200"></div>
+      </div>
+
+      <!-- Part B: 故障注入诊所（虚拟内存不足 vs 物理内存不足，图 5-35 & 5-36） -->
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part B · 故障注入诊所：虚拟内存不足 vs 物理内存不足（图 5-35 &amp; 5-36）</h3>
+            <p class="text-xs text-gray-400">对比两种情况：申请时找不到合适的虚拟地址区间，或写入时缺少可分配的物理页。</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button id="m92-f-virt" onclick="injectM92Fault('virt')" class="rounded-lg border border-accentGold/60 bg-accentGold/15 px-3 py-2 font-mono text-xs font-bold text-accentGold transition hover:bg-accentGold/25 active:scale-95">
+              ⚡ 注入：虚拟地址空间不足
+            </button>
+            <button id="m92-f-phys" onclick="injectM92Fault('phys')" class="rounded-lg border border-accentCoral/60 bg-accentCoral/15 px-3 py-2 font-mono text-xs font-bold text-accentCoral transition hover:bg-accentCoral/25 active:scale-95">
+              ⚡ 注入：物理内存不足 (OOM 延迟爆发)
+            </button>
+          </div>
+        </div>
+
+        <div id="m92-fault-panel" class="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <div class="rounded-lg border border-borderDark bg-cardDark p-3.5 text-xs text-gray-400 md:col-span-2">
+            点击上方任意一个「⚡ 注入」按钮，直观对比虚拟地址空间耗尽与物理 RAM 耗尽的本质区别。
+          </div>
+        </div>
+      </div>
+
+      <!-- 随堂任务 2 -->
+      <div id="mission-2-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">2</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 2：验证请求分页延迟分配与两类内存不足</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请点击 <strong>malloc(100 MiB)</strong> → 将写入进度推至 <strong>100 MiB</strong> 观察 RSS 阶梯爬升 → 在诊所中触发至少 <strong>1 次</strong>内存不足故障对比！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m2-step-a" class="text-gray-400">○ ① 调用 malloc(100 MiB) 观察 VSZ 暴涨</span>
+              <span id="m2-step-b" class="text-gray-400">○ ② 写入至 100 MiB 触发软缺页</span>
+              <span id="m2-step-c" class="text-gray-400">○ ③ 触发 1 次虚拟/物理内存不足诊所</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-2-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/3)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 9.3: 写时复制（Copy on Write 与 cow.c）                         -->
+    <!-- =================================================================== -->
+    <section id="sec-9-3" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentEmerald/15 px-2 py-0.5 font-mono text-xs font-bold text-accentEmerald">MODULE 9.3</span>
+          <span class="font-mono text-xs text-gray-400">原书 5.14 节 · 图 5-37 &amp; 图 5-38 · cow.c</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">写时复制（Copy on Write 与 cow.c）</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          fork() 创建子进程时，已驻留的私有可写数据页起初由父子共享，双方页表中的这些页受写保护。下图用两个示意页跟踪一次子进程写入，后面的 100 MiB 实验再观察写完整个缓冲区的效果。
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Retina Canvas 剧场 (3 分区：父页表 | 子页表 | 物理内存) -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap gap-2">
+            <button id="m93-step-1" onclick="setM93Step(1)" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-1.5 font-mono text-xs font-semibold transition">
+              Step 1: 父进程准备两页数据
+            </button>
+            <button id="m93-step-2" onclick="setM93Step(2)" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentGold">
+              Step 2: 调用 fork() (共享+写保护×)
+            </button>
+            <button id="m93-step-3" onclick="setM93Step(3)" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentEmerald">
+              Step 3: 父子只读共享
+            </button>
+            <button id="m93-step-4" onclick="setM93Step(4)" class="rounded-lg border border-accentCoral/50 bg-accentCoral/10 px-3 py-1.5 font-mono text-xs font-bold text-accentCoral transition hover:bg-accentCoral/20">
+              ⚡ Step 4: 子进程写入解除共享
+            </button>
+          </div>
+          <button id="m93-auto-btn" onclick="toggleM93Auto()" class="rounded-lg border border-accentEmerald/60 bg-accentEmerald/15 px-3.5 py-1.5 font-mono text-xs font-bold text-accentEmerald transition hover:bg-accentEmerald/25">
+            ▶ 自动播放
+          </button>
+        </div>
+
+        <!-- Canvas #3 (3 清晰分区：左 3%-29%，中 35%-61%，右 69%-97%) -->
+        <div class="overflow-x-auto min-w-0 rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-9-3" class="h-[340px]"></canvas>
+        </div>
+
+        <div id="m93-step-desc" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300"></div>
+      </div>
+
+      <!-- Part B: 互动诊所 —— RSS 重复计算陷阱诊断器 -->
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part B · RSS 重复计算陷阱诊断器（原书 5.14 节 cow.c 数据区示意）</h3>
+            <p class="text-xs text-gray-400">为什么把 <span class="font-mono text-white">ps</span> 中所有进程的 RSS 加起来，经常比整台机器实际消耗的物理内存还要大？</p>
+          </div>
+          <button id="m93-rss-toggle" onclick="toggleM93RssView()" class="rounded-lg border border-accentGold/60 bg-accentGold/15 px-3.5 py-2 font-mono text-xs font-bold text-accentGold transition hover:bg-accentGold/25 active:scale-95">
+            🔄 切换观测：写入前（共享陷阱）vs 写入后（解除共享）
+          </button>
+        </div>
+
+        <div class="grid grid-cols-1 gap-3 md:grid-cols-4">
+          <div class="rounded-lg border border-accentCyan/30 bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">数据区计入父进程 RSS</div>
+            <div class="mt-1 font-mono text-lg font-bold text-accentCyan">100 MiB</div>
+          </div>
+          <div class="rounded-lg border border-accentCyan/30 bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">数据区计入子进程 RSS</div>
+            <div class="mt-1 font-mono text-lg font-bold text-accentCyan">100 MiB</div>
+          </div>
+          <div id="m93-naive-card" class="rounded-lg border border-accentCoral/50 bg-accentCoral/10 p-3">
+            <div class="font-mono text-[11px] text-gray-300">天真相加 (父+子 RSS)</div>
+            <div id="m93-naive-val" class="mt-1 font-mono text-lg font-bold text-accentCoral">200 MiB ⚠️ 重复计算!</div>
+          </div>
+          <div id="m93-actual-card" class="rounded-lg border border-accentEmerald/50 bg-accentEmerald/10 p-3">
+            <div class="font-mono text-[11px] text-gray-300">数据区实际占用（去重）</div>
+            <div id="m93-actual-val" class="mt-1 font-mono text-lg font-bold text-accentEmerald">100 MiB (共享中)</div>
+          </div>
+        </div>
+
+        <div id="m93-rss-note" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 text-xs leading-relaxed text-gray-300"></div>
+
+        <div class="mt-2.5 rounded-lg border border-accentCoral/40 bg-accentCoral/5 p-2.5 text-xs text-red-200">
+          <strong class="font-mono text-accentCoral">⚠️ CoW 隐藏 OOM 风险：</strong>即便 <span class="font-mono text-white">fork()</span> 调用成功了，在后续父子进程写入并触发缺页复制的那一瞬间，如果回收等手段仍无法满足分配，系统可能触发 OOM。
+        </div>
+      </div>
+
+      <!-- 随堂任务 3 -->
+      <div id="mission-3-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">3</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 3：亲历 CoW 写保护解绑与 RSS 重复计算</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请在上方点击触发 <strong>「⚡ Step 4: 子进程写入解除共享」</strong>，并点击下方 <strong>「🔄 切换观测」</strong> 对比写入前后的 RSS 统计差异！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m3-step-a" class="text-gray-400">○ 步骤 A：触发 Step 4 子进程写保护缺页复制</span>
+              <span id="m3-step-b" class="text-gray-400">○ 步骤 B：切换对比写入前后 RSS 重复计算陷阱</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-3-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 9.4: 章末实战 CLI、完整源码库、5 题测验与 12 条总结矩阵          -->
+    <!-- =================================================================== -->
+    <section id="sec-9-4" class="scroll-mt-20 space-y-6 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div>
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentViolet/15 px-2 py-0.5 font-mono text-xs font-bold text-accentViolet">MODULE 9.4</span>
+          <span class="font-mono text-xs text-gray-400">CLI 实证 · 代码清单 5-3 ~ 5-6 · 5 题测验 · 总结矩阵</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">离线 Linux 实验终端、教学源码与随堂测验</h2>
+      </div>
+
+      <!-- Part A: 离线 CLI 终端模拟器 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part A · 离线 Linux 实验终端（点击命令查看示例输出）</h3>
+          <span class="font-mono text-xs text-gray-500">ubuntu@how-linux-works:~/ch05$</span>
+        </div>
+        <div class="mb-3 flex flex-wrap gap-2">
+          <button onclick="runCliCmd('filemap')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentCyan transition hover:border-accentCyan">
+            $ ./filemap &amp;&amp; cat testfile
+          </button>
+          <button onclick="runCliCmd('vszrss')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentGold transition hover:border-accentGold">
+            $ ./vsz-rss.sh
+          </button>
+          <button onclick="runCliCmd('sarb')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentViolet transition hover:border-accentViolet">
+            $ sar -B 1
+          </button>
+          <button onclick="runCliCmd('cow')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentEmerald transition hover:border-accentEmerald">
+            $ ./cow
+          </button>
+        </div>
+        <div class="rounded-xl border border-borderDark bg-termDark p-4 font-mono text-xs leading-relaxed">
+          <pre id="cli-output" class="overflow-x-auto whitespace-pre text-gray-200"></pre>
+          <div id="cli-explain" class="mt-3 border-t border-borderDark/80 pt-2.5 text-accentGold"></div>
+        </div>
+      </div>
+
+      <!-- Part B: 多标签完整代码库 (原书代码清单 5-3 ~ 5-6) -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part B · 教学示例源码（改编自原书代码清单 5-3 至 5-6）</h3>
+          <button id="copy-code-btn" onclick="copyCurrentCode()" class="rounded-lg border border-accentCyan/40 bg-accentCyan/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/20">
+            📋 一键复制代码
+          </button>
+        </div>
+
+        <div class="flex flex-wrap rounded-t-lg border-b border-borderDark bg-termDark/70">
+          <button onclick="switchCodeTab('filemap_c')" id="code-tab-filemap_c" class="code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition">
+            filemap.c
+          </button>
+          <button onclick="switchCodeTab('demand_c')" id="code-tab-demand_c" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            demand-paging.c
+          </button>
+          <button onclick="switchCodeTab('vszrss_sh')" id="code-tab-vszrss_sh" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            vsz-rss.sh
+          </button>
+          <button onclick="switchCodeTab('cow_c')" id="code-tab-cow_c" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            cow.c
+          </button>
+        </div>
+        <div class="overflow-x-auto rounded-b-lg border border-t-0 border-borderDark bg-termDark p-4">
+          <pre class="font-mono text-xs leading-relaxed text-gray-200"><code id="code-display"></code></pre>
+        </div>
+      </div>
+
+      <!-- Part C: 5 题互动测验 -->
+      <div id="sec-9-4-quiz" class="scroll-mt-24 rounded-xl border border-borderDark bg-panelDark p-4 sm:p-5">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part C · 5 题随堂互动测验</h3>
+            <p class="text-xs text-gray-400">巩固 mmap 文件映射、请求分页读表、重复访问行为、CoW 权限与延迟 OOM 风险</p>
+          </div>
+          <div id="quiz-score-badge" class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-3.5 py-1 font-mono text-xs font-bold text-accentCyan">
+            得分: 0 / 5
+          </div>
+        </div>
+        <div id="quiz-container" class="space-y-4"></div>
+      </div>
+
+      <!-- Part D: 12 条核心要点总结矩阵 -->
+      <div>
+        <h3 class="mb-3 text-sm font-bold text-white">Part D · L09 核心要点速查矩阵（12 条）</h3>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">01 · 文件映射 (MAP_SHARED)</div>
+            <p class="text-xs text-gray-400">mmap() 将文件内容映射进进程虚拟空间，可用 memcpy 等内存操作直接改写文件，无需 write()。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">02 · /proc/pid/maps 的 rw-s</div>
+            <p class="text-xs text-gray-400">本例的 rw-s 表示可读、可写、不可执行的共享映射。修改先对文件读取者可见，之后脏页写回磁盘。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">03 · 申请与驻留</div>
+            <p class="text-xs text-gray-400">图中用 △ 表示已经取得虚拟地址、尚未写入的区域。内核可在首次写入时按需提供物理页。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">04 · 本例分配后的 VSZ 与 RSS</div>
+            <p class="text-xs text-gray-400">本例新申请 100 MiB 时，主要增长的是 VSZ。尚未写入的数据页几乎没有增加 RSS。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">05 · 初次访问触发软缺页中断</div>
+            <p class="text-xs text-gray-400">进程初次写入 △ 页面时触发缺页中断（min_flt 上升），内核分配物理页并更新页表，进程完全无感。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">06 · 再次访问驻留页</div>
+            <p class="text-xs text-gray-400">页面仍驻留、访问权限不变时，重复写入已可写的页面通常无需再次处理缺页。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">07 · 虚拟内存不足 (地址空间耗尽)</div>
+            <p class="text-xs text-gray-400">即使还有空闲物理内存，若进程找不到足够大的连续虚拟地址区间，映射也可能失败。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">08 · 物理内存不足可延迟爆发</div>
+            <p class="text-xs text-gray-400">写入时需要新物理页。若回收等手段仍无法满足分配，系统可能触发 OOM。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">09 · 写时复制 (CoW) 加速 fork()</div>
+            <p class="text-xs text-gray-400">fork() 后，可写私有映射中的已驻留页暂由父子共享，内核用写保护跟踪随后的写入。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">10 · 写入瞬间触发缺页解绑</div>
+            <p class="text-xs text-gray-400">写入仍共享的私有数据页时，内核为写入方复制这一页并更新它的映射。另一方继续使用原页。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">11 · RSS 重复计算陷阱</div>
+            <p class="text-xs text-gray-400">父子共享的物理内存会被双方各自计入 RSS，因此各进程 RSS 简单相加之和往往大于实际物理用量。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">12 · 观测工具黄金组合</div>
+            <p class="text-xs text-gray-400">用 free 看全局物理真实用量，用 ps -eo vsz,rss,min_flt,maj_flt 看进程，用 sar -B 盯缺页速率。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- 页脚 (Footer)                                                         -->
+  <!-- ===================================================================== -->
+  <footer class="border-t border-borderDark bg-panelDark/50 py-8 text-center">
+    <div class="mx-auto max-w-6xl px-4">
+      <div class="font-mono text-xs font-semibold text-accentCyan">
+        《How Linux Works》L09 · 3Blue1Brown 工程美学标准
+      </div>
+      <p class="mt-1.5 text-xs text-gray-500">
+        文件映射、请求分页与写时复制（原书第 5 章 5.11~5.14 节） · 下一讲：L10 Swap 抖动、多级页表与大页
+      </p>
+    </div>
+  </footer>
+
+  <!-- ===================================================================== -->
+  <!-- 核心交互与高分屏 Retina Canvas 引擎脚本                                 -->
+  <!-- ===================================================================== -->
+  <script>
+    // =========================================================================
+    // 0. 通用工具函数：High-DPI Canvas 初始化 & 自定义圆角矩形 & 箭头
+    // =========================================================================
+    function setupCanvas(canvas) {
+      if (!canvas) return null;
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      const width = Math.max(rect.width || 600, 280);
+      const height = rect.height || 300;
+      canvas.width = width * dpr;
+      canvas.height = height * dpr;
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.scale(dpr, dpr);
+      return { ctx, width, height };
+    }
+
+    function drawRoundedRect(ctx, x, y, w, h, r) {
+      const radius = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.lineTo(x + w - radius, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+      ctx.lineTo(x + w, y + h - radius);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+      ctx.lineTo(x + radius, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+      ctx.lineTo(x, y + radius);
+      ctx.quadraticCurveTo(x, y, x + radius, y);
+      ctx.closePath();
+    }
+
+    function drawArrow(ctx, x1, y1, x2, y2, color, lw) {
+      const headLen = 8;
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = lw || 1.8;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
+      ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // =========================================================================
+    // 全局 3 项随堂实验任务状态管理
+    // =========================================================================
+    const missions = {
+      m1Step4: false,
+      m1FlagOk: false,
+      m1Done: false,
+      m2Malloc: false,
+      m2Touch100: false,
+      m2Fault: false,
+      m2Done: false,
+      m3CowStep4: false,
+      m3RssToggled: false,
+      m3Done: false
+    };
+
+    function updateMissionUI() {
+      // Mission 1
+      if (missions.m1Step4) {
+        const el = document.getElementById('m1-step-a');
+        el.textContent = '✅ 步骤 A：已完成 4 步动画到达 Step 4 回写磁盘';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m1FlagOk) {
+        const el = document.getElementById('m1-step-b');
+        el.textContent = '✅ 步骤 B：已选出 rw-s 标志的正确含义';
+        el.className = 'text-accentEmerald';
+      }
+      const m1Cnt = (missions.m1Step4 ? 1 : 0) + (missions.m1FlagOk ? 1 : 0);
+      const b1 = document.getElementById('mission-1-badge');
+      const c1 = document.getElementById('mission-1-card');
+      if (m1Cnt === 2) {
+        missions.m1Done = true;
+        b1.textContent = '✅ 已通关';
+        b1.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c1.className = 'rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b1.textContent = '进行中 (' + m1Cnt + '/2)';
+      }
+
+      // Mission 2
+      if (missions.m2Malloc) {
+        const el = document.getElementById('m2-step-a');
+        el.textContent = '✅ ① 已调用 malloc(100 MiB) 观察 VSZ 暴涨';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m2Touch100) {
+        const el = document.getElementById('m2-step-b');
+        el.textContent = '✅ ② 已写入至 100 MiB 触发软缺页';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m2Fault) {
+        const el = document.getElementById('m2-step-c');
+        el.textContent = '✅ ③ 已体验虚拟/物理内存不足诊所';
+        el.className = 'text-accentEmerald';
+      }
+      const m2Cnt = (missions.m2Malloc ? 1 : 0) + (missions.m2Touch100 ? 1 : 0) + (missions.m2Fault ? 1 : 0);
+      const b2 = document.getElementById('mission-2-badge');
+      const c2 = document.getElementById('mission-2-card');
+      if (m2Cnt === 3) {
+        missions.m2Done = true;
+        b2.textContent = '✅ 已通关';
+        b2.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c2.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b2.textContent = '进行中 (' + m2Cnt + '/3)';
+      }
+
+      // Mission 3
+      if (missions.m3CowStep4) {
+        const el = document.getElementById('m3-step-a');
+        el.textContent = '✅ 步骤 A：已触发 Step 4 子进程写保护缺页复制';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m3RssToggled) {
+        const el = document.getElementById('m3-step-b');
+        el.textContent = '✅ 步骤 B：已切换对比写入前后 RSS 重复计算陷阱';
+        el.className = 'text-accentEmerald';
+      }
+      const m3Cnt = (missions.m3CowStep4 ? 1 : 0) + (missions.m3RssToggled ? 1 : 0);
+      const b3 = document.getElementById('mission-3-badge');
+      const c3 = document.getElementById('mission-3-card');
+      if (m3Cnt === 2) {
+        missions.m3Done = true;
+        b3.textContent = '✅ 已通关';
+        b3.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c3.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b3.textContent = '进行中 (' + m3Cnt + '/2)';
+      }
+
+      // Header progress pill
+      const total = (missions.m1Done ? 1 : 0) + (missions.m2Done ? 1 : 0) + (missions.m3Done ? 1 : 0);
+      const pill = document.getElementById('header-mission-pill');
+      const dot = document.getElementById('header-mission-dot');
+      const txt = document.getElementById('header-mission-text');
+      txt.textContent = '实验任务: ' + total + ' / 3';
+      if (total === 3) {
+        pill.className = 'flex items-center gap-1.5 rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald glow-emerald transition-all duration-300';
+        dot.className = 'h-2 w-2 rounded-full bg-accentEmerald';
+      }
+    }
+
+    // =========================================================================
+    // MODULE 9.1: 文件映射剧场 (Canvas #1) & Mission 1
+    // =========================================================================
+    let m91Step = 1;
+    let m91Timer = null;
+
+    const m91Descs = {
+      1: 'Step 1 [open("testfile", O_RDWR)]：外部存储器上的 testfile 初始内容为 "hello"，尚未映射到进程虚拟地址空间。',
+      2: 'Step 2 [mmap + 首次读取]：映射长度取自文件（hello 加换行，共 6 B）。在本例的 4 KiB 页机器上，maps 显示一个整页的 rw-s 区间。读取时使用页缓存，若数据尚未缓存，再从文件读入。',
+      3: 'Step 3 [memcpy(file_contents, "HELLO", 5)]：进程直接改写虚拟内存（无需 write()！），物理内存中的文件副本变为 "HELLO" 并标记为脏页。',
+      4: 'Step 4 [后台回写]：图示内核将脏页写回文件的时刻。cat 可以在回写完成之前就从页缓存读到 HELLO，所以它验证的是修改已可见。'
+    };
+
+    function setM91Step(s, auto = false) {
+      if (!auto && m91Timer) toggleM91Auto();
+      m91Step = s;
+      [1, 2, 3, 4].forEach(function (i) {
+        const b = document.getElementById('m91-step-' + i);
+        if (i === s) {
+          b.className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-1.5 font-mono text-xs font-semibold transition';
+        } else {
+          b.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan/50';
+        }
+      });
+      document.getElementById('m91-step-desc').textContent = m91Descs[s];
+      if (s === 4) {
+        missions.m1Step4 = true;
+        updateMissionUI();
+      }
+      drawCanvas91();
+    }
+
+    function toggleM91Auto() {
+      const btn = document.getElementById('m91-auto-btn');
+      if (m91Timer) {
+        clearInterval(m91Timer);
+        m91Timer = null;
+        btn.textContent = '▶ 自动播放';
+      } else {
+        if (m91Step === 4) setM91Step(1);
+        btn.textContent = '⏸ 停止播放';
+        m91Timer = setInterval(function () {
+          setM91Step(m91Step + 1, true);
+          if (m91Step === 4) toggleM91Auto();
+        }, 1600);
+      }
+    }
+
+    function checkM91Flag(choice, btnEl) {
+      const all = document.querySelectorAll('.m91-flag-btn');
+      all.forEach(function (b) {
+        b.className = 'm91-flag-btn rounded-lg border border-borderDark bg-cardDark p-2.5 text-left text-xs text-gray-300 transition hover:border-accentCyan';
+      });
+      const fb = document.getElementById('m91-flag-fb');
+      if (choice === 'correct') {
+        btnEl.className = 'm91-flag-btn rounded-lg border border-accentEmerald bg-accentEmerald/15 p-2.5 text-left text-xs font-bold text-accentEmerald transition';
+        fb.textContent = '✅ 回答正确！rw-s 的 s 即 MAP_SHARED。';
+        fb.className = 'text-accentEmerald font-bold';
+        missions.m1FlagOk = true;
+        updateMissionUI();
+      } else {
+        btnEl.className = 'm91-flag-btn rounded-lg border border-accentCoral bg-accentCoral/15 p-2.5 text-left text-xs font-bold text-accentCoral transition';
+        fb.textContent = '❌ 再看看 rw-s 中的 r/w/s 字母含义！';
+        fb.className = 'text-accentCoral font-bold';
+      }
+    }
+
+    function drawCanvas91() {
+      const canvas = document.getElementById('canvas-9-1');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      // 3 个严格留白分区：左 4%-31%，缓冲 31%-38%，中 38%-64%，缓冲 64%-71%，右 71%-96%
+      const lX = w * 0.04, lW = w * 0.27;
+      const mX = w * 0.38, mW = w * 0.26;
+      const rX = w * 0.71, rW = w * 0.25;
+      const boxY = 48, boxH = 226;
+
+      // 标题
+      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#58c4dd';
+      ctx.fillText('进程虚拟地址空间', lX + lW / 2, 26);
+      ctx.fillStyle = '#4ade80';
+      ctx.fillText('物理内存 (页缓存)', mX + mW / 2, 26);
+      ctx.fillStyle = '#f0b429';
+      ctx.fillText('外部存储器 (磁盘)', rX + rW / 2, 26);
+
+      // 1. 左区：进程虚拟地址空间
+      drawRoundedRect(ctx, lX, boxY, lW, boxH, 10);
+      ctx.fillStyle = '#0f1622'; ctx.fill();
+      ctx.strokeStyle = '#58c4dd'; ctx.lineWidth = 1.5; ctx.stroke();
+
+      drawRoundedRect(ctx, lX + 10, boxY + 14, lW - 20, 56, 6);
+      ctx.fillStyle = 'rgba(88,196,221,0.14)'; ctx.fill();
+      ctx.strokeStyle = '#2a435a'; ctx.stroke();
+      ctx.fillStyle = '#cbd5e1'; ctx.font = '600 11px Inter, sans-serif';
+      ctx.fillText('进程原有内存', lX + lW / 2, boxY + 46);
+
+      // 映射区间 (Step >= 2)
+      const mapY = boxY + 96, mapH = 104;
+      drawRoundedRect(ctx, lX + 10, mapY, lW - 20, mapH, 7);
+      if (m91Step >= 2) {
+        ctx.fillStyle = m91Step === 3 ? 'rgba(240,180,41,0.22)' : 'rgba(88,196,221,0.22)';
+        ctx.fill();
+        ctx.strokeStyle = m91Step === 3 ? '#f0b429' : '#58c4dd';
+        ctx.lineWidth = 2; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 11px "JetBrains Mono", monospace';
+        ctx.fillText('file_contents', lX + lW / 2, mapY + 24);
+        ctx.fillStyle = '#58c4dd'; ctx.font = '10px "JetBrains Mono", monospace';
+        ctx.fillText('0x7fc8cd24d000', lX + lW / 2, mapY + 44);
+        ctx.fillStyle = '#f0b429';
+        ctx.fillText('rw-s · 文件 6 B', lX + lW / 2, mapY + 64);
+        ctx.fillStyle = m91Step >= 3 ? '#4ade80' : '#cbd5e1';
+        ctx.font = '700 11.5px "JetBrains Mono", monospace';
+        ctx.fillText(m91Step >= 3 ? 'memcpy → "HELLO"' : '读取 → "hello"', lX + lW / 2, mapY + 86);
+      } else {
+        ctx.strokeStyle = '#233044'; ctx.setLineDash([4, 4]); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillStyle = '#64748b'; ctx.font = '11px Inter, sans-serif';
+        ctx.fillText('尚未 mmap 映射', lX + lW / 2, mapY + 54);
+      }
+
+      // 2. 中区：物理内存 (文件副本)
+      drawRoundedRect(ctx, mX, boxY, mW, boxH, 10);
+      ctx.fillStyle = '#0f1622'; ctx.fill();
+      ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 1.5; ctx.stroke();
+
+      drawRoundedRect(ctx, mX + 10, boxY + 14, mW - 20, 56, 6);
+      ctx.fillStyle = 'rgba(100,116,139,0.18)'; ctx.fill();
+      ctx.fillStyle = '#9ca3af'; ctx.font = '600 11px Inter, sans-serif';
+      ctx.fillText('内核及其他进程', mX + mW / 2, boxY + 46);
+
+      const copyY = boxY + 96, copyH = 104;
+      drawRoundedRect(ctx, mX + 10, copyY, mW - 20, copyH, 7);
+      if (m91Step >= 2) {
+        const isDirty = (m91Step === 3);
+        ctx.fillStyle = isDirty ? 'rgba(240,180,41,0.24)' : 'rgba(74,222,128,0.2)';
+        ctx.fill();
+        ctx.strokeStyle = isDirty ? '#f0b429' : '#4ade80';
+        ctx.lineWidth = 2; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 11.5px Inter, sans-serif';
+        ctx.fillText('testfile 缓存页', mX + mW / 2, copyY + 26);
+        ctx.fillStyle = m91Step >= 3 ? '#f0b429' : '#4ade80';
+        ctx.font = '700 14px "JetBrains Mono", monospace';
+        ctx.fillText(m91Step >= 3 ? '"HELLO"' : '"hello"', mX + mW / 2, copyY + 58);
+        ctx.fillStyle = isDirty ? '#ff6b6b' : '#4ade80';
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.fillText(isDirty ? '● 脏页 (待回写)' : (m91Step === 4 ? '✅ 已同步干净' : '○ 干净页'), mX + mW / 2, copyY + 84);
+      } else {
+        ctx.strokeStyle = '#233044'; ctx.setLineDash([4, 4]); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillStyle = '#64748b'; ctx.font = '11px Inter, sans-serif';
+        ctx.fillText('等待文件载入', mX + mW / 2, copyY + 54);
+      }
+
+      // 3. 右区：外部存储器 (testfile)
+      drawRoundedRect(ctx, rX, boxY + 36, rW, 164, 10);
+      ctx.fillStyle = m91Step === 4 ? 'rgba(74,222,128,0.16)' : '#141b26';
+      ctx.fill();
+      ctx.strokeStyle = m91Step === 4 ? '#4ade80' : '#f0b429';
+      ctx.lineWidth = 1.8; ctx.stroke();
+
+      ctx.fillStyle = '#ffffff'; ctx.font = '700 12px "JetBrains Mono", monospace';
+      ctx.fillText('testfile', rX + rW / 2, boxY + 74);
+      drawRoundedRect(ctx, rX + 16, boxY + 94, rW - 32, 54, 6);
+      ctx.fillStyle = '#070a0f'; ctx.fill();
+      ctx.strokeStyle = m91Step === 4 ? '#4ade80' : '#334663'; ctx.stroke();
+      ctx.fillStyle = m91Step === 4 ? '#4ade80' : '#f0b429';
+      ctx.font = '700 15px "JetBrains Mono", monospace';
+      ctx.fillText(m91Step === 4 ? '"HELLO"' : '"hello"', rX + rW / 2, boxY + 126);
+
+      ctx.fillStyle = '#9ca3af'; ctx.font = '10.5px Inter, sans-serif';
+      ctx.fillText(m91Step === 4 ? '✅ 磁盘内容已更新' : '持久化在磁盘中', rX + rW / 2, boxY + 174);
+
+      // 4. 区间箭头
+      if (m91Step >= 2) {
+        drawArrow(ctx, lX + lW + 4, mapY + mapH / 2, mX - 4, copyY + copyH / 2, m91Step === 3 ? '#f0b429' : '#58c4dd', 2.2);
+        ctx.fillStyle = m91Step === 3 ? '#f0b429' : '#58c4dd';
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.fillText(m91Step === 3 ? '直接覆写' : '页表映射', (lX + lW + mX) / 2, mapY + mapH / 2 - 12);
+      }
+      if (m91Step === 2) {
+        drawArrow(ctx, rX - 4, copyY + copyH / 2, mX + mW + 4, copyY + copyH / 2, '#4ade80', 2.2);
+        ctx.fillStyle = '#4ade80'; ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.fillText('缺缓存时读入', (mX + mW + rX) / 2, copyY + copyH / 2 - 12);
+      } else if (m91Step === 4) {
+        drawArrow(ctx, mX + mW + 4, copyY + copyH / 2, rX - 4, copyY + copyH / 2, '#4ade80', 2.6);
+        ctx.fillStyle = '#4ade80'; ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.fillText('后台回写', (mX + mW + rX) / 2, copyY + copyH / 2 - 12);
+      }
+    }
+
+    // =========================================================================
+    // MODULE 9.2: 请求分页双画布 (Canvas #2A & #2B) + 故障注入诊所
+    // =========================================================================
+    let m92Allocated = false;
+    let m92TouchedMb = 0;
+    let m92AutoTimer = null;
+
+    // ps 的 VSZ、RSS 以 KiB 计。曲线中间点用来示意逐步写入的趋势。
+    const m92RssCurve = [648, 12596, 22836, 33076, 43316, 53556, 63796, 74036, 84276, 94516, 103628].map(kib => kib / 1024);
+    const m92MinFltCurve = [83, 352, 357, 362, 367, 372, 377, 382, 387, 392, 644];
+    const m92VszBefore = 4356 / 1024;
+    const m92VszAfter = 106760 / 1024;
+
+    function stopM92Auto() {
+      clearInterval(m92AutoTimer);
+      m92AutoTimer = null;
+      document.getElementById('m92-btn-auto').textContent = '▶ 自动回放写入';
+    }
+
+    function runM92Malloc() {
+      m92Allocated = true;
+      missions.m2Malloc = true;
+      syncM92UI(false);
+    }
+
+    function showM92Sample(mb) {
+      m92TouchedMb = mb;
+      document.getElementById('m92-touch-slider').value = mb;
+      if (mb === 100) missions.m2Touch100 = true;
+      document.getElementById('m92-retouch-note').classList.add('hidden');
+      syncM92UI(mb > 0);
+    }
+
+    function setM92Touched(val) {
+      if (!m92Allocated) return;
+      stopM92Auto();
+      showM92Sample(Number(val));
+    }
+
+    function toggleM92AutoTouch() {
+      if (!m92Allocated) return;
+      if (m92AutoTimer) {
+        stopM92Auto();
+        return;
+      }
+      if (m92TouchedMb === 100) showM92Sample(0);
+      document.getElementById('m92-btn-auto').textContent = '⏸ 暂停回放';
+      m92AutoTimer = setInterval(function () {
+        showM92Sample(m92TouchedMb + 10);
+        if (m92TouchedMb === 100) stopM92Auto();
+      }, 450);
+    }
+
+    function reTouchM92() {
+      if (!m92Allocated || !m92TouchedMb) return;
+      stopM92Auto();
+      const note = document.getElementById('m92-retouch-note');
+      note.classList.remove('hidden');
+      note.textContent = '本例再次写入已驻留且可写的 ' + m92TouchedMb + ' MiB 区域。此次写入没有新增缺页，进程的 min_flt 保持不变。';
+      syncM92UI(false);
+    }
+
+    function resetM92() {
+      stopM92Auto();
+      m92Allocated = false;
+      showM92Sample(0);
+    }
+
+    function syncM92UI(isTouching) {
+      document.getElementById('m92-btn-alloc').disabled = m92Allocated;
+      document.getElementById('m92-btn-auto').disabled = !m92Allocated;
+      document.getElementById('m92-touch-slider').disabled = !m92Allocated;
+      document.getElementById('m92-retouch').disabled = !m92TouchedMb;
+      const stepIdx = Math.round(m92TouchedMb / 10);
+      const vsz = m92Allocated ? m92VszAfter : m92VszBefore;
+      const rss = m92Allocated ? m92RssCurve[stepIdx] : 0.6;
+      const minflt = m92Allocated ? m92MinFltCurve[stepIdx] : 82;
+
+      document.getElementById('m92-touch-val').textContent = m92Allocated ? ('已写 ' + m92TouchedMb + ' / 100 MiB') : '未申请 (0 MiB)';
+      document.getElementById('m92-kpi-vsz').textContent = vsz.toFixed(1) + ' MiB';
+      document.getElementById('m92-kpi-rss').textContent = rss.toFixed(1) + ' MiB';
+      document.getElementById('m92-kpi-minflt').textContent = minflt + ' 次';
+
+      const sarPill = document.getElementById('m92-sar-pill');
+      if (isTouching && m92TouchedMb > 0) {
+        const rate = m92TouchedMb === 10 ? '338.00' : (m92TouchedMb === 100 ? '293.00' : '31.00');
+        sarPill.textContent = '全机 sar -B 采样示例：fault/s = ' + rate + '  | majflt/s = 0.00';
+        sarPill.className = 'rounded-full border border-accentGold/50 bg-accentGold/15 px-3 py-1 font-mono text-xs font-bold text-accentGold';
+      } else {
+        sarPill.textContent = '全机 sar -B 采样示例：fault/s = 0.00 | majflt/s = 0.00';
+        sarPill.className = 'rounded-full border border-borderDark bg-termDark px-3 py-1 font-mono text-xs text-gray-300';
+      }
+
+      updateMissionUI();
+      drawCanvas92A();
+      drawCanvas92B();
+    }
+
+    function drawCanvas92A() {
+      const canvas = document.getElementById('canvas-9-2a');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      // 3 列：左虚拟页 4%-26%，中页表 33%-65%，右物理页 72%-96%
+      const lX = w * 0.04, lW = w * 0.22;
+      const mX = w * 0.33, mW = w * 0.32;
+      const rX = w * 0.72, rW = w * 0.24;
+
+      ctx.font = '700 10.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#58c4dd'; ctx.fillText('虚拟区域', lX + lW / 2, 20);
+      ctx.fillStyle = '#c084fc'; ctx.fillText('区域状态', mX + mW / 2, 20);
+      ctx.fillStyle = '#4ade80'; ctx.fillText('物理内存', rX + rW / 2, 20);
+
+      // 5 个示意块，每块代表 20 MiB，加上第 6 行未申请 ×
+      const rows = 6;
+
+      const rowH = 36, gap = 7, topY = 32;
+
+      for (let i = 0; i < rows; i++) {
+        const y = topY + i * (rowH + gap);
+        const isUnalloc = (i === 5) || !m92Allocated;
+        const written = isUnalloc ? 0 : Math.min(20, Math.max(0, m92TouchedMb - i * 20));
+        const isMapped = written > 0;
+        const isLazy = !isUnalloc && !isMapped;
+
+        // 左虚拟页
+        drawRoundedRect(ctx, lX, y, lW, rowH, 5);
+        ctx.fillStyle = isUnalloc ? '#0f1622' : (isMapped ? 'rgba(88,196,221,0.24)' : 'rgba(240,180,41,0.16)');
+        ctx.fill();
+        ctx.strokeStyle = isUnalloc ? '#233044' : (isMapped ? '#58c4dd' : '#f0b429');
+        ctx.lineWidth = 1.4; ctx.stroke();
+        ctx.fillStyle = isUnalloc ? '#64748b' : '#ffffff';
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.fillText(i < 5 ? (i * 20 + '~' + (i + 1) * 20 + 'M') : '越界区', lX + lW / 2, y + 22);
+
+        // 中页表项
+        drawRoundedRect(ctx, mX, y, mW, rowH, 5);
+        ctx.fillStyle = isUnalloc ? 'rgba(255,107,107,0.1)' : (isMapped ? 'rgba(74,222,128,0.16)' : 'rgba(240,180,41,0.16)');
+        ctx.fill();
+        ctx.strokeStyle = isUnalloc ? '#ff6b6b' : (isMapped ? '#4ade80' : '#f0b429');
+        ctx.lineWidth = 1.4; ctx.stroke();
+        ctx.fillStyle = isUnalloc ? '#ff6b6b' : (isMapped ? '#4ade80' : '#f0b429');
+        ctx.font = '700 10.5px "JetBrains Mono", monospace';
+        ctx.fillText(
+          isUnalloc ? '× 未分配 (SIGSEGV)' : (isMapped ? '已写 ' + written + '/20 MiB' : '△ 仅虚拟/无物理'),
+          mX + mW / 2,
+          y + 22
+        );
+
+        // 右物理帧
+        drawRoundedRect(ctx, rX, y, rW, rowH, 5);
+        ctx.fillStyle = isMapped ? 'rgba(74,222,128,0.26)' : '#0f1622';
+        ctx.fill();
+        ctx.strokeStyle = isMapped ? '#4ade80' : '#233044';
+        ctx.lineWidth = isMapped ? 1.8 : 1; ctx.stroke();
+        ctx.fillStyle = isMapped ? '#ffffff' : '#475569';
+        ctx.font = '600 10px "JetBrains Mono", monospace';
+        ctx.fillText(isMapped ? '驻留 ' + written + ' MiB' : '未占用', rX + rW / 2, y + 22);
+
+        // 连线
+        if (isMapped) {
+          drawArrow(ctx, lX + lW + 2, y + rowH / 2, mX - 2, y + rowH / 2, '#58c4dd', 1.6);
+          drawArrow(ctx, mX + mW + 2, y + rowH / 2, rX - 2, y + rowH / 2, '#4ade80', 1.8);
+        } else if (isLazy) {
+          drawArrow(ctx, lX + lW + 2, y + rowH / 2, mX - 2, y + rowH / 2, '#f0b429', 1.4);
+        }
+      }
+    }
+
+    function drawCanvas92B() {
+      const canvas = document.getElementById('canvas-9-2b');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 50, padR = 20, padT = 34, padB = 38;
+      const plotW = Math.max(w - padL - padR, 120);
+      const plotH = h - padT - padB;
+      const maxMb = 120;
+
+      // X 轴有 12 个点：0=分配前, 1=malloc后(0MB), 2=10MB ... 11=100MB
+      const xOf = function (idx) { return padL + (idx / 11) * plotW; };
+      const yOf = function (mb) { return padT + plotH - (mb / maxMb) * plotH; };
+
+      // 网格与 Y 轴
+      [0, 30, 60, 90, 120].forEach(function (mb) {
+        const y = yOf(mb);
+        ctx.strokeStyle = '#1f2b3d'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + plotW, y); ctx.stroke();
+        ctx.fillStyle = '#9ca3af'; ctx.font = '10px "JetBrains Mono", monospace'; ctx.textAlign = 'right';
+        ctx.fillText(mb + 'M', padL - 6, y + 3);
+      });
+
+      // X 轴标注
+      [ { i: 0, l: '分配前' }, { i: 1, l: 'malloc' }, { i: 6, l: '50M' }, { i: 11, l: '100M' } ].forEach(function (tk) {
+        ctx.fillStyle = '#9ca3af'; ctx.font = '10px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText(tk.l, xOf(tk.i), padT + plotH + 16);
+      });
+
+      const curIdx = m92Allocated ? (1 + Math.round(m92TouchedMb / 10)) : 0;
+
+      // 绘制 VSZ 曲线 (Cyan)
+      ctx.strokeStyle = '#58c4dd'; ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      for (let i = 0; i <= curIdx; i++) {
+        const v = i === 0 ? m92VszBefore : m92VszAfter;
+        if (i === 0) ctx.moveTo(xOf(i), yOf(v));
+        else ctx.lineTo(xOf(i), yOf(v));
+      }
+      ctx.stroke();
+
+      // 绘制 RSS 曲线 (Emerald)
+      ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      for (let i = 0; i <= curIdx; i++) {
+        const r = i === 0 ? 0.6 : m92RssCurve[i - 1];
+        if (i === 0) ctx.moveTo(xOf(i), yOf(r));
+        else ctx.lineTo(xOf(i), yOf(r));
+      }
+      ctx.stroke();
+
+      // 当前末端高亮圆点
+      const curV = curIdx === 0 ? m92VszBefore : m92VszAfter;
+      const curR = curIdx === 0 ? 0.6 : m92RssCurve[curIdx - 1];
+      [ { y: yOf(curV), c: '#58c4dd' }, { y: yOf(curR), c: '#4ade80' } ].forEach(function (pt) {
+        ctx.beginPath();
+        ctx.arc(xOf(curIdx), pt.y, 4.8, 0, Math.PI * 2);
+        ctx.fillStyle = pt.c; ctx.fill();
+        ctx.strokeStyle = '#0d1117'; ctx.lineWidth = 1.5; ctx.stroke();
+      });
+
+      // 顶部图例
+      ctx.font = '700 10.5px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+      ctx.fillStyle = '#58c4dd'; ctx.fillText('━ VSZ (虚拟内存)', padL, 18);
+      ctx.fillStyle = '#4ade80'; ctx.fillText('━ RSS (实占物理)', padL + 132, 18);
+    }
+
+    // Part B: 虚拟 vs 物理内存不足故障注入
+    function injectM92Fault(type) {
+      if (missions.m2Touch100) missions.m2Fault = true;
+      updateMissionUI();
+      const panel = document.getElementById('m92-fault-panel');
+      if (type === 'virt') {
+        panel.innerHTML =
+          '<div class="rounded-lg border border-accentGold/50 bg-accentGold/10 p-3.5 font-mono text-xs">' +
+          '<div class="mb-1.5 font-bold text-accentGold">⚡ 故障现场：虚拟内存不足（图 5-35）</div>' +
+          '<div class="text-white">虚拟空间 (0~500B)：[已用 200B] [△ 300B] → 100% 耗尽！</div>' +
+          '<div class="mt-1 text-accentEmerald">物理内存 (0~1000B)：尚余 300B 空闲物理 RAM！</div>' +
+          '<div class="mt-1.5 text-accentCoral">结果：再调用 mmap() 直接返回失败 (-1 ENOMEM)！</div>' +
+          '</div>' +
+          '<div class="rounded-lg border border-borderDark bg-cardDark p-3.5 text-xs leading-relaxed text-gray-300">' +
+          '<div class="mb-1 font-bold text-white">虚拟地址空间有限</div>' +
+          '即使 RAM 还有空余，进程也需要足够大的连续虚拟地址区间才能建立映射。32 位进程更容易耗尽地址空间。' +
+          '</div>';
+      } else {
+        panel.innerHTML =
+          '<div class="rounded-lg border border-accentCoral/50 bg-accentCoral/10 p-3.5 font-mono text-xs">' +
+          '<div class="mb-1.5 font-bold text-accentCoral">⚡ 故障现场：物理内存不足（图 5-36 · OOM 延迟爆发）</div>' +
+          '<div class="text-accentCyan">虚拟空间 (0~500B)：尚余 300B 充足虚拟地址！</div>' +
+          '<div class="mt-1 text-accentCoral">物理内存 (0~1000B)：100% 耗尽，0 字节空闲！</div>' +
+          '<div class="mt-1.5 text-accentCoral">结果：malloc() 当时返回成功，写入时需要物理页，回收后仍不足，本例触发 OOM。</div>' +
+          '</div>' +
+          '<div class="rounded-lg border border-borderDark bg-cardDark p-3.5 text-xs leading-relaxed text-gray-300">' +
+          '<div class="mb-1 font-bold text-white">核心警示（原书 5.13 节）</div>' +
+          '获得虚拟地址后，内核仍需为实际写入提供可写页。即使 free 很低，回收缓存等机制也可能满足请求。' +
+          '</div>';
+      }
+    }
+
+    // =========================================================================
+    // MODULE 9.3: 写时复制剧场 (Canvas #3) & RSS 重复计算诊断器
+    // =========================================================================
+    let m93Step = 1;
+    let m93Timer = null;
+    let m93RssAfterWrite = false;
+
+    const m93Descs = {
+      1: 'Step 1：父进程已有两个可写的私有数据页。图中地址为方便读图的示意编号。',
+      2: 'Step 2：fork() 创建子进程。双方页表指向原来的两个物理页，写保护保证后续私有写入能被内核发现。',
+      3: 'Step 3：两个进程读取这些已驻留的数据时，使用同一份物理内容，无需为读取复制页面。',
+      4: 'Step 4：子进程首次写第二页，触发写保护异常。内核复制这一页，更新子进程映射并允许写入。父进程仍指向原页，第一页继续共享。'
+    };
+
+    function setM93Step(s, auto = false) {
+      if (!auto && m93Timer) toggleM93Auto();
+      m93Step = s;
+      [1, 2, 3, 4].forEach(function (i) {
+        const b = document.getElementById('m93-step-' + i);
+        if (i === s) {
+          b.className = (i === 4
+            ? 'rounded-lg border border-accentCoral bg-accentCoral/25 px-3 py-1.5 font-mono text-xs font-bold text-white transition'
+            : 'tab-btn-active rounded-lg border border-accentCyan px-3 py-1.5 font-mono text-xs font-semibold transition');
+        } else {
+          b.className = (i === 4
+            ? 'rounded-lg border border-accentCoral/50 bg-accentCoral/10 px-3 py-1.5 font-mono text-xs font-bold text-accentCoral transition hover:bg-accentCoral/20'
+            : 'rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan/50');
+        }
+      });
+      document.getElementById('m93-step-desc').textContent = m93Descs[s];
+      if (s === 4) {
+        missions.m3CowStep4 = true;
+        updateMissionUI();
+      }
+      drawCanvas93();
+    }
+
+    function toggleM93Auto() {
+      const btn = document.getElementById('m93-auto-btn');
+      if (m93Timer) {
+        clearInterval(m93Timer);
+        m93Timer = null;
+        btn.textContent = '▶ 自动播放';
+      } else {
+        if (m93Step === 4) setM93Step(1);
+        btn.textContent = '⏸ 停止播放';
+        m93Timer = setInterval(function () {
+          setM93Step(m93Step + 1, true);
+          if (m93Step === 4) toggleM93Auto();
+        }, 1700);
+      }
+    }
+
+    function drawCanvas93() {
+      const canvas = document.getElementById('canvas-9-3');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      // 3 清晰分区：左父页表 (3%-29%)，中子页表 (35%-61%)，右物理内存 (69%-97%)
+      const pX = w * 0.03, pW = w * 0.26;
+      const cX = w * 0.35, cW = w * 0.26;
+      const rX = w * 0.69, rW = w * 0.28;
+
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#58c4dd'; ctx.fillText('父进程页表', pX + pW / 2, 22);
+      ctx.fillStyle = '#c084fc'; ctx.fillText('子进程页表', cX + cW / 2, 22);
+      ctx.fillStyle = '#4ade80'; ctx.fillText('物理内存 (500–799)', rX + rW / 2, 22);
+
+      // ---- 1. 父进程页表 ----
+      drawRoundedRect(ctx, pX, 38, pW, 252, 8);
+      ctx.fillStyle = '#141b26'; ctx.fill();
+      ctx.strokeStyle = '#58c4dd'; ctx.lineWidth = 1.5; ctx.stroke();
+
+      const pWrite0 = m93Step === 1 ? '○' : '×';
+      const pWrite1 = pWrite0;
+      const pRows = [
+        { v: '0–99', p: '500–599', wr: pWrite0, y: 66 },
+        { v: '100–199', p: '600–699', wr: pWrite1, y: 152 }
+      ];
+      pRows.forEach(function (r) {
+        drawRoundedRect(ctx, pX + 10, r.y, pW - 20, 62, 6);
+        ctx.fillStyle = r.wr === '×' ? 'rgba(240,180,41,0.14)' : 'rgba(88,196,221,0.16)';
+        ctx.fill();
+        ctx.strokeStyle = r.wr === '×' ? '#f0b429' : '#58c4dd';
+        ctx.lineWidth = 1.5; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+        ctx.fillText(r.v + ' → ' + r.p, pX + pW / 2, r.y + 24);
+        ctx.fillStyle = r.wr === '×' ? '#f0b429' : '#4ade80';
+        ctx.fillText('写权限: ' + r.wr, pX + pW / 2, r.y + 46);
+      });
+      ctx.fillStyle = '#9ca3af'; ctx.font = '10.5px Inter, sans-serif';
+      ctx.fillText(m93Step === 3 ? '只读访问：安全共享' : 'PID: Parent', pX + pW / 2, 260);
+
+      // ---- 2. 子进程页表 (Step >= 2 出现) ----
+      drawRoundedRect(ctx, cX, 38, cW, 252, 8);
+      ctx.fillStyle = m93Step >= 2 ? '#141b26' : 'rgba(15,22,34,0.45)';
+      ctx.fill();
+      ctx.strokeStyle = m93Step >= 2 ? '#c084fc' : '#233044';
+      ctx.lineWidth = 1.5; ctx.stroke();
+
+      if (m93Step >= 2) {
+        const cRows = [
+          { v: '0–99', p: '500–599', wr: '×', y: 66, hi: false },
+          { v: '100–199', p: m93Step === 4 ? '700–799' : '600–699', wr: m93Step === 4 ? '○' : '×', y: 152, hi: m93Step === 4 }
+        ];
+        cRows.forEach(function (r) {
+          drawRoundedRect(ctx, cX + 10, r.y, cW - 20, 62, 6);
+          ctx.fillStyle = r.hi ? 'rgba(255,107,107,0.22)' : (r.wr === '×' ? 'rgba(240,180,41,0.14)' : 'rgba(74,222,128,0.18)');
+          ctx.fill();
+          ctx.strokeStyle = r.hi ? '#ff6b6b' : '#f0b429';
+          ctx.lineWidth = r.hi ? 2.2 : 1.5; ctx.stroke();
+          ctx.fillStyle = '#ffffff'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+          ctx.fillText(r.v + ' → ' + r.p, cX + cW / 2, r.y + 24);
+          ctx.fillStyle = r.wr === '×' ? '#f0b429' : '#4ade80';
+          ctx.fillText('写权限: ' + r.wr, cX + cW / 2, r.y + 46);
+        });
+        ctx.fillStyle = m93Step === 4 ? '#ff6b6b' : '#4ade80';
+        ctx.font = '700 10.5px "JetBrains Mono", monospace';
+        ctx.fillText(m93Step === 4 ? '⚡ 写触发缺页 → 解绑!' : (m93Step === 3 ? '只读访问：0 拷贝' : '私有数据页已共享'), cX + cW / 2, 260);
+      } else {
+        ctx.fillStyle = '#64748b'; ctx.font = '11px Inter, sans-serif';
+        ctx.fillText('尚未调用 fork()', cX + cW / 2, 165);
+      }
+
+      // ---- 3. 物理内存 (500–599, 600–699, 700–799) ----
+      drawRoundedRect(ctx, rX, 38, rW, 252, 8);
+      ctx.fillStyle = '#0f1622'; ctx.fill();
+      ctx.strokeStyle = '#334663'; ctx.lineWidth = 1.5; ctx.stroke();
+
+      const frames = [
+        { y: 54, addr: '500–599', lbl: m93Step === 1 ? '父进程独占' : '父子共享 (只读)', c: m93Step === 1 ? '#58c4dd' : '#f0b429', active: true },
+        { y: 132, addr: '600–699', lbl: m93Step === 1 ? '父进程独占' : (m93Step === 4 ? '父进程保留原页' : '父子共享 (只读)'), c: m93Step === 4 ? '#58c4dd' : (m93Step === 1 ? '#58c4dd' : '#f0b429'), active: true },
+        { y: 210, addr: '700–799', lbl: m93Step === 4 ? '✨ 子进程新拷贝页!' : '空闲物理内存', c: m93Step === 4 ? '#4ade80' : '#334663', active: m93Step === 4 }
+      ];
+      frames.forEach(function (f) {
+        drawRoundedRect(ctx, rX + 10, f.y, rW - 20, 62, 6);
+        ctx.fillStyle = f.active ? (f.c === '#4ade80' ? 'rgba(74,222,128,0.22)' : (f.c === '#f0b429' ? 'rgba(240,180,41,0.16)' : 'rgba(88,196,221,0.2)')) : '#070a0f';
+        ctx.fill();
+        ctx.strokeStyle = f.c; ctx.lineWidth = f.active ? 1.8 : 1; ctx.stroke();
+        ctx.fillStyle = f.active ? '#ffffff' : '#64748b';
+        ctx.font = '700 10.5px "JetBrains Mono", monospace';
+        ctx.fillText('物理 ' + f.addr, rX + rW / 2, f.y + 24);
+        ctx.fillStyle = f.active ? f.c : '#475569';
+        ctx.font = '600 10px Inter, sans-serif';
+        ctx.fillText(f.lbl, rX + rW / 2, f.y + 46);
+      });
+
+      // ---- 4. 连线 ----
+      if (m93Step >= 2) {
+        drawArrow(ctx, cX + cW + 4, 97, rX - 4, 85, '#f0b429', 1.8);
+        if (m93Step === 4) {
+          drawArrow(ctx, cX + cW + 4, 183, rX - 4, 241, '#4ade80', 2.6);
+          ctx.fillStyle = '#ff6b6b'; ctx.font = '700 10px "JetBrains Mono", monospace';
+          ctx.fillText('CoW 拷贝', (cX + cW + rX) / 2, 200);
+        } else {
+          drawArrow(ctx, cX + cW + 4, 183, rX - 4, 163, '#f0b429', 1.8);
+        }
+      }
+
+      // 底部物理内存真实消耗总结条
+      ctx.fillStyle = m93Step === 4 ? '#ff6b6b' : '#4ade80';
+      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(
+        m93Step === 4
+          ? '这两页数据共占用 3 个物理页：第一页共享，第二页各有一份。'
+          : (m93Step === 1 ? '这两页数据占用 2 个物理页。' : '父子共享这 2 个物理页。'),
+        w / 2,
+        h - 14
+      );
+    }
+
+    // Part B: RSS 重复计算陷阱诊断器切换
+    function toggleM93RssView() {
+      m93RssAfterWrite = !m93RssAfterWrite;
+      missions.m3RssToggled = true;
+      updateMissionUI();
+      renderM93RssView();
+    }
+
+    function renderM93RssView() {
+      const nCard = document.getElementById('m93-naive-card');
+      const nVal = document.getElementById('m93-naive-val');
+      const aVal = document.getElementById('m93-actual-val');
+      const note = document.getElementById('m93-rss-note');
+
+      if (!m93RssAfterWrite) {
+        nCard.className = 'rounded-lg border border-accentCoral/50 bg-accentCoral/10 p-3';
+        nVal.textContent = '200 MiB ⚠️ 重复计算!';
+        nVal.className = 'mt-1 font-mono text-lg font-bold text-accentCoral';
+        aVal.textContent = '100 MiB (共享中)';
+        note.textContent = '只看这块 100 MiB 的驻留缓冲区：父子 RSS 各计 100 MiB，但同一批物理页只占一份。此处略去页表和进程其他内存。';
+      } else {
+        nCard.className = 'rounded-lg border border-accentEmerald/50 bg-accentEmerald/10 p-3';
+        nVal.textContent = '200 MiB (已解绑)';
+        nVal.className = 'mt-1 font-mono text-lg font-bold text-accentEmerald';
+        aVal.textContent = '200 MiB (+100 MiB)';
+        note.textContent = '子进程写过缓冲区的每一页后，父子各保留一份 100 MiB 数据。free 观察的是整台机器，实际采样还会受到其他活动影响。';
+      }
+    }
+
+    // =========================================================================
+    // MODULE 9.4 Part A: 离线 CLI 终端模拟器
+    // =========================================================================
+    const cliPresets = {
+      filemap: {
+        out: [
+          '$ echo hello > testfile && ./filemap',
+          '*** succeeded to map file: address = 0x7fc8cd24d000; size = 0x6 ***',
+          '*** memory map after mapping file ***',
+          '7fc8cd24d000-7fc8cd24e000 rw-s 00000000 00:16 142745640 /home/sat/.../testfile',
+          '*** file contents before overwrite mapped region: hello',
+          '*** overwritten mapped region with: HELLO',
+          '$ cat testfile',
+          'HELLO'
+        ].join('\n'),
+        exp: '💡 解读：memcpy() 修改了 testfile 共享映射的前五个字节。cat 读到 HELLO 表明修改已对文件读取者可见。'
+      },
+      vszrss: {
+        out: [
+          '$ ./vsz-rss.sh',
+          '22:18:29: 11455 demand-paging   4356    648  0   82',
+          '22:18:30: 11455 demand-paging 106760    648  0   83   <-- 申请 100 MiB 后，VSZ 增加',
+          '22:18:33: 11455 demand-paging 106760  12596  0  352   <-- 开始逐页写入，RSS 飙升!',
+          '22:18:34: 11455 demand-paging 106760  22836  0  357',
+          '...',
+          '22:18:42: 11455 demand-paging 106760  94516  0  392',
+          '22:18:43: 11455 demand-paging 106760 103628  0  644   <-- 写完 100 MiB，进程 RSS 约 101 MiB'
+        ].join('\n'),
+        exp: '💡 解读：各行右侧 4 列依次为 VSZ(KiB)、RSS(KiB)、maj_flt、min_flt。申请匿名内存后 VSZ 先增加，随后逐页写入时 RSS 和累计软缺页数上升。'
+      },
+      sarb: {
+        out: [
+          '$ sar -B 1',
+          '22:13:08  pgpgin/s  pgpgout/s   fault/s  majflt/s  pgfree/s',
+          '22:13:08      0.00       0.00      0.00      0.00     18.00',
+          '22:13:09      0.00       0.00    338.00      0.00     35.00  <-- 开始访问内存!',
+          '22:13:11      0.00       0.00     30.69      0.00    268.32',
+          '22:13:19      0.00       0.00    293.00      0.00    119.00  <-- 写入结束',
+          '22:13:20      0.00       0.00      0.00      0.00     34.00'
+        ].join('\n'),
+        exp: '💡 解读：sar -B 汇总全机采样。这里 fault/s 上升而 majflt/s 为零，说明采样期间的缺页没有产生需要调页 I/O 的主缺页。单个进程的累计计数可用 ps 查看。'
+      },
+      cow: {
+        out: [
+          '$ ./cow',
+          '*** free memory info before fork ***:',
+          'Mem:  32942008   1967716  21552784   298152   9421508  30031664',
+          '*** child ps info before memory access ***:',
+          '12716 cow  106764  102484  27  0',
+          '*** free memory info before memory access ***:',
+          'Mem:  32942008   1968120  21552380   298152   9421508  30031260  <-- 本次全机 used 增加 404 KiB!',
+          '*** child ps info after memory access ***:',
+          '12716 cow  106764  103432  599  0                               <-- 软缺页猛增!',
+          '*** free memory info after memory access ***:',
+          'Mem:  32942008   2071324  21449176   298152   9421508  29928056  <-- 本次全机 used 增加约 101 MiB!'
+        ].join('\n'),
+        exp: '💡 解读：本次采样中，子进程写完整块缓存后，软缺页计数由 27 增至 599。全机 used 增长约 101 MiB，与形成约 100 MiB 的私有副本相符。'
+      }
+    };
+
+    function runCliCmd(key) {
+      const d = cliPresets[key];
+      document.getElementById('cli-output').textContent = d.out;
+      document.getElementById('cli-explain').textContent = d.exp;
+    }
+
+    // =========================================================================
+    // MODULE 9.4 Part B: 安全代码库（字符串数组 + .textContent）
+    // =========================================================================
+    const codeRepo = {
+      filemap_c: [
+        "/* 先运行 echo hello > testfile，然后 cc -O2 -o filemap filemap.c && ./filemap */",
+        "#include <sys/mman.h>",
+        "#include <sys/stat.h>",
+        "#include <fcntl.h>",
+        "#include <stdint.h>",
+        "#include <stdio.h>",
+        "#include <stdlib.h>",
+        "#include <string.h>",
+        "#include <unistd.h>",
+        "#include <err.h>",
+        "",
+        "static void show_maps(void)",
+        "{",
+        "    FILE *maps = fopen(\"/proc/self/maps\", \"r\");",
+        "    if (!maps) err(EXIT_FAILURE, \"maps\");",
+        "    char line[512];",
+        "    while (fgets(line, sizeof(line), maps)) fputs(line, stdout);",
+        "    if (ferror(maps)) err(EXIT_FAILURE, \"read maps\");",
+        "    fclose(maps);",
+        "}",
+        "",
+        "int main(void)",
+        "{",
+        "    int fd = open(\"testfile\", O_RDWR);",
+        "    if (fd == -1) err(EXIT_FAILURE, \"open testfile\");",
+        "    struct stat st;",
+        "    if (fstat(fd, &st) == -1) err(EXIT_FAILURE, \"fstat\");",
+        "    if (st.st_size < 5 || (uintmax_t)st.st_size > SIZE_MAX)",
+        "        errx(EXIT_FAILURE, \"testfile must have at least 5 bytes and fit in size_t\");",
+        "    size_t length = (size_t)st.st_size;",
+        "    puts(\"*** memory map before mapping file ***\");",
+        "    show_maps();",
+        "",
+        "    char *data = mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);",
+        "    if (data == MAP_FAILED) err(EXIT_FAILURE, \"mmap\");",
+        "    printf(\"*** succeeded to map file: address = %p; size = 0x%zx ***\\n\", (void *)data, length);",
+        "    puts(\"*** memory map after mapping file ***\");",
+        "    show_maps();",
+        "    /* 只访问文件中的前五字节，文件内容不必有字符串结束符。 */",
+        "    printf(\"*** file contents before overwrite mapped region: %.5s\\n\", data);",
+        "    memcpy(data, \"HELLO\", 5);",
+        "    printf(\"*** overwritten mapped region with: %.5s\\n\", data);",
+        "    if (munmap(data, length) == -1) err(EXIT_FAILURE, \"munmap\");",
+        "    if (close(fd) == -1) err(EXIT_FAILURE, \"close\");",
+        "    return EXIT_SUCCESS;",
+        "}"
+      ].join('\n'),
+      demand_c: [
+        "/* cc -O2 -o demand-paging demand-paging.c && ./demand-paging */",
+        "#include <stdio.h>",
+        "#include <stdlib.h>",
+        "#include <unistd.h>",
+        "#include <err.h>",
+        "",
+        "#define MIB (1024u * 1024u)",
+        "",
+        "int main(void)",
+        "{",
+        "    long page_size = sysconf(_SC_PAGESIZE);",
+        "    if (page_size <= 0) errx(EXIT_FAILURE, \"cannot get page size\");",
+        "    puts(\"before allocation, press Enter\"); fflush(stdout);",
+        "    getchar();",
+        "    unsigned char *buffer = malloc(100u * MIB);",
+        "    if (!buffer) err(EXIT_FAILURE, \"malloc\");",
+        "    puts(\"allocated 100 MiB, press Enter to start writing\"); fflush(stdout);",
+        "    getchar();",
+        "",
+        "    /* volatile 使优化编译后的程序仍实际写入每一页。 */",
+        "    volatile unsigned char *p = buffer;",
+        "    size_t offset = 0;",
+        "    for (unsigned step = 1; step <= 10; step++) {",
+        "        size_t end = step * 10u * MIB;",
+        "        for (; offset < end; offset += (size_t)page_size) p[offset] = 0;",
+        "        printf(\"touched %u MiB\\n\", step * 10);",
+        "        fflush(stdout);",
+        "        if (step < 10) sleep(1);",
+        "    }",
+        "    puts(\"press Enter to finish\"); fflush(stdout);",
+        "    getchar();",
+        "    free(buffer);",
+        "    return EXIT_SUCCESS;",
+        "}"
+      ].join('\n'),
+      vszrss_sh: [
+        "#!/bin/bash",
+        "# 先在一个终端运行 ./demand-paging，再在另一个终端运行 bash vsz-rss.sh。",
+        "printf '%s\\n' 'TIME      PID COMMAND       VSZ(KiB) RSS(KiB) maj_flt min_flt'",
+        "while rows=$(ps -C demand-paging -o pid=,comm=,vsz=,rss=,maj_flt=,min_flt=); do",
+        "    printf '%s: %s\\n' \"$(date +%T)\" \"$rows\"",
+        "    sleep 1",
+        "done",
+        "echo 'demand-paging is not running'"
+      ].join('\n'),
+      cow_c: [
+        "/* cc -O2 -o cow cow.c && ./cow */",
+        "#include <sys/wait.h>",
+        "#include <unistd.h>",
+        "#include <stdio.h>",
+        "#include <stdlib.h>",
+        "#include <err.h>",
+        "",
+        "#define BUFFER_SIZE (100u * 1024u * 1024u)",
+        "",
+        "static void snapshot(const char *stage)",
+        "{",
+        "    char cmd[128];",
+        "    printf(\"*** child ps info %s ***:\\n\", stage);",
+        "    fflush(stdout);",
+        "    snprintf(cmd, sizeof(cmd), \"ps -p %ld -o pid,comm,vsz,rss,min_flt,maj_flt\", (long)getpid());",
+        "    if (system(cmd) != 0) errx(EXIT_FAILURE, \"ps failed\");",
+        "    printf(\"*** free memory info %s ***:\\n\", stage);",
+        "    fflush(stdout);",
+        "    if (system(\"free\") != 0) errx(EXIT_FAILURE, \"free failed\");",
+        "}",
+        "",
+        "int main(void)",
+        "{",
+        "    long page_size = sysconf(_SC_PAGESIZE);",
+        "    if (page_size <= 0) errx(EXIT_FAILURE, \"cannot get page size\");",
+        "    unsigned char *buffer = malloc(BUFFER_SIZE);",
+        "    if (!buffer) err(EXIT_FAILURE, \"malloc\");",
+        "    volatile unsigned char *p = buffer;",
+        "    for (size_t i = 0; i < BUFFER_SIZE; i += (size_t)page_size) p[i] = 0;",
+        "    puts(\"*** free memory info before fork ***:\");",
+        "    fflush(stdout);",
+        "    if (system(\"free\") != 0) errx(EXIT_FAILURE, \"free failed\");",
+        "",
+        "    pid_t child = fork();",
+        "    if (child < 0) err(EXIT_FAILURE, \"fork\");",
+        "    if (child == 0) {",
+        "        snapshot(\"before memory access\");",
+        "        /* 父进程继续持有原页，子进程写自己的私有页。 */",
+        "        for (size_t i = 0; i < BUFFER_SIZE; i += (size_t)page_size) p[i] = 1;",
+        "        snapshot(\"after memory access\");",
+        "        return EXIT_SUCCESS;",
+        "    }",
+        "    int status;",
+        "    if (waitpid(child, &status, 0) == -1) err(EXIT_FAILURE, \"waitpid\");",
+        "    free(buffer);",
+        "    return WIFEXITED(status) ? WEXITSTATUS(status) : EXIT_FAILURE;",
+        "}"
+      ].join('\n')
+    };
+
+    let currentCodeKey = 'filemap_c';
+
+    function switchCodeTab(key) {
+      currentCodeKey = key;
+      ['filemap_c', 'demand_c', 'vszrss_sh', 'cow_c'].forEach(function (k) {
+        const el = document.getElementById('code-tab-' + k);
+        if (k === key) el.className = 'code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition';
+        else el.className = 'px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200';
+      });
+      document.getElementById('code-display').textContent = codeRepo[key];
+    }
+
+    let copyTimer;
+    function copyCurrentCode() {
+      const text = codeRepo[currentCodeKey];
+      const btn = document.getElementById('copy-code-btn');
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        if (!document.execCommand('copy')) throw new Error('Copy unavailable');
+        btn.textContent = '✅ 已复制到剪贴板';
+        btn.className = 'rounded-lg border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-semibold text-accentEmerald transition';
+      } catch (e) {
+        btn.textContent = '⚠️ 请手动选择复制';
+      }
+      document.body.removeChild(ta);
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(function () {
+        btn.textContent = '📋 一键复制代码';
+        btn.className = 'rounded-lg border border-accentCyan/40 bg-accentCyan/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/20';
+      }, 2000);
+    }
+
+    // =========================================================================
+    // MODULE 9.4 Part C: 5 题互动测验
+    // =========================================================================
+    const quizData = [
+      {
+        q: '1. filemap.c 用 memcpy() 把共享映射对应的 testfile 从 "hello" 改成了 "HELLO"，核心原因是什么？',
+        options: [
+          'A. memcpy() 底层自动帮我们拼接了 write() 系统调用',
+          'B. 通过 mmap(MAP_SHARED) 将文件内容映射进了虚拟地址空间，直接改写映射内存区域后会由内核随后回写磁盘文件',
+          'C. 因为 testfile 存放在 CPU 寄存器中',
+          'D. 因为 cat testfile 命令读取的是内存而不是磁盘'
+        ],
+        ans: 1,
+        exp: 'mmap(MAP_SHARED) 将文件内容映射到进程虚拟空间，进程按访问内存的方式修改映射区，内核会随后把脏页回写到外部存储器。'
+      },
+      {
+        q: '2. 【读表实战】在 vsz-rss.sh 输出中，某行记录显示 demand-paging 的 VSZ 从 4356 KiB 骤增到 106760 KiB，但 RSS 依然停留在 648 KiB，此时发生了什么？',
+        options: [
+          'A. 系统发生了严重的内存泄漏且物理内存已用尽',
+          'B. 进程刚调用完 malloc(100 MiB) 获得了一段新的匿名虚拟内存，但尚未访问这些页面，因此内核尚未分配物理内存',
+          'C. 进程已经被 OOM Killer 强杀退出',
+          'D. ps 命令把 VSZ 和 RSS 两列印反了'
+        ],
+        ans: 1,
+        exp: '申请后 VSZ 增长约 100 MiB，RSS 在采样时基本不变。随后逐页写入，RSS 会随驻留页增加而上升。'
+      },
+      {
+        q: '3. 在请求分页机制下，当进程“再次访问”已经完成初次写入、仍驻留且可写的页面区域时，会发生什么？',
+        options: [
+          'A. 每次访问都会再次触发一次软缺页中断',
+          'B. 会触发硬性页缺失并重新从磁盘读取',
+          'C. 不会再次引发缺页中断，因为物理内存已在第一次访问时完成分配与页表绑定',
+          'D. 内核会回收该物理页并发送 SIGSEGV'
+        ],
+        ans: 2,
+        exp: '原书 5.13 节明确说明：物理内存已在初次访问时分配并写入页表，再次访问同一内存区域时不会再引发缺页中断。'
+      },
+      {
+        q: '4. 在写时复制（CoW）机制下，fork() 刚完成、子进程尚未写入继承的私有数据页时，父子进程的页表写入权限及 ps RSS 统计有何特点？',
+        options: [
+          'A. 双方写入权限均为 ○，且 RSS 各自只算一半（50 MB）',
+          'B. 双方共享同一物理页且写入权限同时失效（置为 ×）；在 ps 统计中共享内存会被父子双方重复计算进各自 RSS',
+          'C. 只有子进程写入权限为 ×，父进程写入权限保持 ○',
+          'D. fork() 时物理内存已经完整拷贝了两份，所以 RSS 相加正好等于实际消耗'
+        ],
+        ans: 1,
+        exp: 'fork() 后父子共享物理页且双方页表写权限同时置 ×；同时 ps 会把共享页重复计入双方 RSS，导致各进程 RSS 之和大于实际物理内存用量。'
+      },
+      {
+        q: '5. 为什么说即便 malloc()、mmap() 或 fork() 当时返回成功，程序后续运行中仍可能遭遇物理内存不足（OOM）？',
+        options: [
+          'A. 因为 Linux 的返回值经常随机出错',
+          'B. 因为请求分页与写时复制都将物理内存的真实分配延迟到了“写入触发缺页中断”那一刻，若届时回收等手段仍不能满足新页分配，就可能触发 OOM',
+          'C. 因为 malloc() 只能申请虚拟内存，永远不会使用物理内存',
+          'D. 因为只有 32 位 x86 机器才会出现 OOM'
+        ],
+        ans: 1,
+        exp: '无论是请求分页（△ 页面初次写入）还是写时复制（共享页写入解绑），真实物理页都是在后续缺页中断瞬间才分配的，若回收后仍无法满足分配，系统可能触发 OOM。'
+      }
+    ];
+
+    const quizAnswered = {};
+
+    function renderQuiz() {
+      const container = document.getElementById('quiz-container');
+      container.innerHTML = '';
+      quizData.forEach(function (item, qIdx) {
+        const card = document.createElement('div');
+        card.className = 'rounded-xl border border-borderDark bg-cardDark p-4';
+
+        const qTitle = document.createElement('div');
+        qTitle.className = 'mb-3 text-sm font-semibold text-white';
+        qTitle.textContent = item.q;
+        card.appendChild(qTitle);
+
+        const optsWrap = document.createElement('div');
+        optsWrap.className = 'space-y-2';
+
+        const fb = document.createElement('div');
+        fb.className = 'mt-3 hidden rounded-lg border p-3 text-xs leading-relaxed';
+
+        item.options.forEach(function (optText, oIdx) {
+          const btn = document.createElement('button');
+          btn.className = 'w-full rounded-lg border border-borderDark bg-panelDark px-3.5 py-2.5 text-left text-xs text-gray-300 transition hover:border-accentCyan/60 hover:text-white';
+          btn.textContent = optText;
+          btn.onclick = function () {
+            if (quizAnswered[qIdx] !== undefined) return;
+            quizAnswered[qIdx] = (oIdx === item.ans);
+
+            const siblings = optsWrap.querySelectorAll('button');
+            siblings.forEach(function (b, bi) {
+              b.disabled = true;
+              if (bi === item.ans) {
+                b.className = 'w-full rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentEmerald';
+              } else if (bi === oIdx && oIdx !== item.ans) {
+                b.className = 'w-full rounded-lg border border-accentCoral bg-accentCoral/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentCoral';
+              } else {
+                b.className = 'w-full rounded-lg border border-borderDark/60 bg-panelDark/50 px-3.5 py-2.5 text-left text-xs text-gray-500';
+              }
+            });
+
+            fb.classList.remove('hidden');
+            if (oIdx === item.ans) {
+              fb.className = 'mt-3 rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-3 text-xs leading-relaxed text-emerald-200';
+              fb.textContent = '✅ 回答正确！' + item.exp;
+            } else {
+              fb.className = 'mt-3 rounded-lg border border-accentCoral/40 bg-accentCoral/10 p-3 text-xs leading-relaxed text-red-200';
+              fb.textContent = '❌ 回答有误。解析：' + item.exp;
+            }
+
+            const score = Object.values(quizAnswered).filter(Boolean).length;
+            const scoreBadge = document.getElementById('quiz-score-badge');
+            scoreBadge.textContent = '得分: ' + score + ' / ' + quizData.length;
+            if (score === quizData.length) {
+              scoreBadge.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3.5 py-1 font-mono text-xs font-bold text-accentEmerald';
+            }
+          };
+          optsWrap.appendChild(btn);
+        });
+
+        card.appendChild(optsWrap);
+        card.appendChild(fb);
+        container.appendChild(card);
+      });
+    }
+
+    // =========================================================================
+    // DOMContentLoaded 全量初始化与窗口缩放自适应重绘
+    // =========================================================================
+    function redrawAllCanvases() {
+      drawCanvas91();
+      drawCanvas92A();
+      drawCanvas92B();
+      drawCanvas93();
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+      setM91Step(1);
+      syncM92UI(false);
+      setM93Step(1);
+      renderM93RssView();
+      runCliCmd('filemap');
+      switchCodeTab('filemap_c');
+      renderQuiz();
+      redrawAllCanvases();
+
+      window.addEventListener('resize', function () {
+        redrawAllCanvases();
+      });
+    });
+  </script>
+</body>
+</html>

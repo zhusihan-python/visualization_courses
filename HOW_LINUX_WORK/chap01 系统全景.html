@@ -1,0 +1,2326 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>L01：计算机系统全景与特权级隔离 | How Linux Works 可视化互动课程</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            bgDark: '#0d1117',
+            cardDark: '#141b26',
+            panelDark: '#0f1622',
+            termDark: '#070a0f',
+            borderDark: '#233044',
+            accentCyan: '#58c4dd',
+            accentGold: '#f0b429',
+            accentEmerald: '#4ade80',
+            accentCoral: '#ff6b6b',
+            accentViolet: '#c084fc'
+          },
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+            mono: ['JetBrains Mono', 'Fira Code', 'Consolas', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      background-color: #0d1117;
+      color: #c9d1d9;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    }
+    /* 自定义暗黑细滚动条 */
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0d1117;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #233044;
+      border-radius: 4px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #334663;
+    }
+    /* 语义微发光效果 */
+    .glow-cyan { box-shadow: 0 0 18px rgba(88, 196, 221, 0.14); }
+    .glow-gold { box-shadow: 0 0 18px rgba(240, 180, 41, 0.14); }
+    .glow-emerald { box-shadow: 0 0 18px rgba(74, 222, 128, 0.16); }
+    .glow-violet { box-shadow: 0 0 18px rgba(192, 132, 252, 0.14); }
+    .glow-coral { box-shadow: 0 0 18px rgba(255, 107, 107, 0.16); }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.25); }
+    }
+    .pulse-dot {
+      animation: pulseDot 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+    }
+    .tab-btn-active {
+      background-color: rgba(88, 196, 221, 0.16);
+      border-color: #58c4dd;
+      color: #58c4dd;
+    }
+    .code-tab-active {
+      background-color: #141b26;
+      color: #58c4dd;
+      border-bottom: 2px solid #58c4dd;
+    }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-accentCyan/30 selection:text-white">
+
+  <!-- ===================================================================== -->
+  <!-- 1. 吸顶导航栏 (Sticky Header)                                          -->
+  <!-- ===================================================================== -->
+  <header class="sticky top-0 z-50 border-b border-borderDark bg-bgDark/90 backdrop-blur-md">
+    <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+      <!-- 左侧标题徽章 -->
+      <div class="flex items-center gap-3">
+        <span class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-2.5 py-0.5 font-mono text-xs font-semibold tracking-wider text-accentCyan">
+          LESSON 01 / 17
+        </span>
+        <span class="text-sm font-bold text-white sm:text-base">
+          计算机系统全景与特权级隔离
+        </span>
+      </div>
+
+      <!-- 右侧锚点导航 + 随堂任务进度 -->
+      <div class="flex flex-wrap items-center gap-2 sm:gap-4">
+        <nav class="hidden items-center gap-3 text-xs font-medium text-gray-400 md:flex">
+          <a href="#sec-1-1" class="transition hover:text-accentCyan">1.1 系统分层</a>
+          <a href="#sec-1-2" class="transition hover:text-accentCyan">1.2 驱动协调</a>
+          <a href="#sec-1-3" class="transition hover:text-accentCyan">1.3 特权壁垒</a>
+          <a href="#sec-1-4" class="transition hover:text-accentCyan">1.4 内核全景</a>
+          <a href="#sec-1-5" class="transition hover:text-accentCyan">1.5 实战测验</a>
+        </nav>
+        <div id="header-mission-pill" class="flex items-center gap-1.5 rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold transition-all duration-300">
+          <span id="header-mission-dot" class="h-2 w-2 rounded-full bg-accentGold"></span>
+          <span id="header-mission-text">实验任务: 0 / 3</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ===================================================================== -->
+  <!-- 2. 首屏概览区 (Hero Section)                                           -->
+  <!-- ===================================================================== -->
+  <section class="relative overflow-hidden border-b border-borderDark bg-gradient-to-b from-[#111927] via-bgDark to-bgDark">
+    <!-- 径向柔和光斑 -->
+    <div class="pointer-events-none absolute -left-24 -top-24 h-80 w-80 rounded-full bg-accentCyan/10 blur-3xl"></div>
+    <div class="pointer-events-none absolute -right-24 top-10 h-80 w-80 rounded-full bg-accentViolet/10 blur-3xl"></div>
+
+    <div class="relative mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16">
+      <!-- 系列标签 -->
+      <div class="mb-4 inline-flex items-center gap-2 rounded-full border border-borderDark bg-cardDark/80 px-3.5 py-1.5 font-mono text-xs text-accentCyan">
+        <span class="pulse-dot h-2 w-2 rounded-full bg-accentCyan"></span>
+        <span>HOW LINUX WORKS · 第一篇：系统边界与进程基石</span>
+      </div>
+
+      <!-- 主标题与导语 -->
+      <h1 class="mb-4 text-3xl font-extrabold tracking-tight text-white sm:text-4xl lg:text-5xl">
+        计算机系统全景与特权级隔离
+        <span class="mt-2 block bg-gradient-to-r from-accentCyan via-accentViolet to-accentGold bg-clip-text text-xl font-bold text-transparent sm:text-2xl lg:text-3xl">
+          —— 为什么普通进程不能直接碰硬件？
+        </span>
+      </h1>
+      <p class="mb-8 max-w-3xl text-sm leading-relaxed text-gray-300 sm:text-base">
+        教科书常把计算机画成整洁的“五层蛋糕”，但线上排障时各层往往盘根错节。本讲带你从零拆解一次请求的数据流，亲手触发“无 OS 裸奔”下的多进程硬件撞车现场，并穿透 CPU 硬件特权级防线，建立对 Linux 内核与用户态边界的直觉认知。
+      </p>
+
+      <!-- 4 张 KPI 黄金胶囊卡片 -->
+      <div class="mb-8 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="glow-cyan rounded-xl border border-accentCyan/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentCyan">Hardware Isolation</div>
+          <div class="text-lg font-bold text-white">x86 Linux 的两个常用特权级</div>
+          <p class="mt-1 text-xs text-gray-400">用户代码通常在 Ring 3 运行，内核在 Ring 0 处理特权操作</p>
+        </div>
+        <div class="glow-emerald rounded-xl border border-accentEmerald/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentEmerald">Request Data Flow</div>
+          <div class="text-lg font-bold text-white">一次请求的数据流</div>
+          <p class="mt-1 text-xs text-gray-400">网卡接收请求 → CPU 处理 → 发回响应 → 等待下一次请求</p>
+        </div>
+        <div class="glow-gold rounded-xl border border-accentGold/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentGold">System Call</div>
+          <div class="text-lg font-bold text-white">系统调用入口</div>
+          <p class="mt-1 text-xs text-gray-400">进程可通过系统调用向内核请求服务，执行哪些操作由内核决定</p>
+        </div>
+        <div class="glow-violet rounded-xl border border-accentViolet/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentViolet">OS Definition</div>
+          <div class="text-lg font-bold text-white">OS = 内核 + 用户态</div>
+          <p class="mt-1 text-xs text-gray-400">Linux 不仅包含内核，还包含大量用户模式下的标准库（glibc）与系统工具</p>
+        </div>
+      </div>
+
+      <!-- 5 步快速导航条 (Quick Nav Strip) -->
+      <div class="rounded-xl border border-borderDark bg-panelDark/90 p-3">
+        <div class="mb-2 flex items-center justify-between px-1">
+          <span class="font-mono text-xs text-gray-400">本讲探索路线（点击直达实验模块）</span>
+          <span class="font-mono text-xs text-accentCyan">4 个高分屏画布 · 3 项随堂通关任务</span>
+        </div>
+        <div class="grid grid-cols-2 gap-2 sm:grid-cols-5">
+          <a href="#sec-1-1" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCyan/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCyan/15 font-mono font-bold text-accentCyan">1</span>
+            <span class="truncate text-gray-200 group-hover:text-white">分层与请求数据流</span>
+          </a>
+          <a href="#sec-1-2" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCoral/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCoral/15 font-mono font-bold text-accentCoral">2</span>
+            <span class="truncate text-gray-200 group-hover:text-white">无OS冲突vs驱动</span>
+          </a>
+          <a href="#sec-1-3" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentGold/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentGold/15 font-mono font-bold text-accentGold">3</span>
+            <span class="truncate text-gray-200 group-hover:text-white">特权壁垒与越权</span>
+          </a>
+          <a href="#sec-1-4" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentViolet/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentViolet/15 font-mono font-bold text-accentViolet">4</span>
+            <span class="truncate text-gray-200 group-hover:text-white">内核四大子系统</span>
+          </a>
+          <a href="#sec-1-5" class="col-span-2 group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentEmerald/60 sm:col-span-1">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentEmerald/15 font-mono font-bold text-accentEmerald">5</span>
+            <span class="truncate text-gray-200 group-hover:text-white">CLI·源码·测验</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- 主内容容器                                                             -->
+  <!-- ===================================================================== -->
+  <main class="mx-auto max-w-6xl space-y-10 px-4 py-10 sm:px-6">
+
+    <!-- =================================================================== -->
+    <!-- Module 1.1: 理想分层 vs 现实纠缠 & 一次请求的数据流                     -->
+    <!-- =================================================================== -->
+    <section id="sec-1-1" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5 flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div class="mb-1 flex items-center gap-2">
+            <span class="rounded-md bg-accentCyan/15 px-2 py-0.5 font-mono text-xs font-bold text-accentCyan">MODULE 1.1</span>
+            <span class="font-mono text-xs text-gray-400">原书前言 + 第 1 章开篇</span>
+          </div>
+          <h2 class="text-xl font-bold text-white sm:text-2xl">理想分层 vs 现实纠缠 &amp; 一次请求的数据流</h2>
+          <p class="mt-1 text-sm text-gray-400">
+            为什么只懂应用层代码，在线上性能抖动或 OOM 崩溃面前依然束手无策？切换视图，看清真实系统的跨层耦合与请求在硬件间的流向。
+          </p>
+        </div>
+      </div>
+
+      <!-- Part A: 高分屏交互画布 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap gap-2">
+            <button id="m11-btn-ideal" onclick="setM11Mode('ideal')" class="tab-btn-active rounded-lg border border-borderDark px-3 py-2 text-xs font-semibold transition">
+              📐 漂亮模型（图 0-1）
+            </button>
+            <button id="m11-btn-reality" onclick="setM11Mode('reality')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentCyan/50">
+              🕸️ 现实情况（图 0-2）
+            </button>
+            <button id="m11-btn-hwloop" onclick="setM11Mode('hwloop')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentEmerald/50">
+              ⚙️ 一次请求的数据流（图 1-1）
+            </button>
+          </div>
+          <span id="m11-mode-hint" class="font-mono text-xs text-gray-400">点击层级按钮或画布节点查看详情</span>
+        </div>
+
+        <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <!-- Canvas 区域 -->
+          <div class="lg:col-span-8">
+            <div class="overflow-hidden rounded-xl border border-borderDark bg-termDark">
+              <canvas id="canvas-1-1" class="h-[340px] cursor-pointer"></canvas>
+            </div>
+            <!-- 层级快捷点击条（适配移动端触控） -->
+            <div id="m11-layer-selector" class="mt-3 flex flex-wrap gap-2">
+              <button onclick="selectM11Layer(0)" data-layer="0" class="m11-layer-pill rounded-md border border-accentCyan/50 bg-accentCyan/15 px-2.5 py-1.5 font-mono text-xs text-accentCyan transition">用户程序</button>
+              <button onclick="selectM11Layer(1)" data-layer="1" class="m11-layer-pill rounded-md border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs text-gray-300 transition hover:border-accentCyan/40">第三方库</button>
+              <button onclick="selectM11Layer(2)" data-layer="2" class="m11-layer-pill rounded-md border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs text-gray-300 transition hover:border-accentCyan/40">OS提供的库</button>
+              <button onclick="selectM11Layer(3)" data-layer="3" class="m11-layer-pill rounded-md border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs text-gray-300 transition hover:border-accentViolet/40">内核 (Kernel)</button>
+              <button onclick="selectM11Layer(4)" data-layer="4" class="m11-layer-pill rounded-md border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs text-gray-300 transition hover:border-accentEmerald/40">硬件设备</button>
+            </div>
+          </div>
+
+          <!-- 右侧实时解析面板 -->
+          <div class="flex flex-col justify-between rounded-xl border border-borderDark bg-cardDark p-4 lg:col-span-4">
+            <div>
+              <div class="mb-2 flex items-center justify-between">
+                <span id="m11-info-badge" class="rounded bg-accentCyan/15 px-2 py-0.5 font-mono text-xs font-semibold text-accentCyan">LAYER INSPECTOR</span>
+                <span id="m11-info-step" class="font-mono text-xs text-gray-500">1 / 5</span>
+              </div>
+              <h3 id="m11-info-title" class="mb-2 text-base font-bold text-white">用户程序（Application）</h3>
+              <p id="m11-info-desc" class="mb-3 text-xs leading-relaxed text-gray-300">
+                在理想模型中，应用程序开发者只需调用第三方库或 OS 提供的库，无需关心底层细节。
+              </p>
+              <div class="rounded-lg border border-borderDark bg-panelDark p-3">
+                <div class="mb-1 font-mono text-[11px] font-semibold text-accentGold">🔍 真实线上跨层案例</div>
+                <p id="m11-info-case" class="text-xs leading-relaxed text-gray-400">
+                  当你的 Python/Go 服务突然响应飙高时，根因可能是 CPU 高速缓存抖动、Page Cache 脏页回写阻塞，或内核 OOM Killer 强杀进程——跨层知识让你冷静排障。
+                </p>
+              </div>
+            </div>
+            <div class="mt-4 border-t border-borderDark pt-3 font-mono text-[11px] text-gray-400">
+              <span class="text-accentCyan">武内觉观点：</span>理解硬件与 OS 特性，才能写出高性能软件并设定合理的系统指标。
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Part B: 三类程序对比卡片 + 单/多进程微图示 -->
+      <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:col-span-8">
+          <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+            <div class="mb-1.5 flex items-center justify-between">
+              <span class="font-semibold text-white">应用程序</span>
+              <span class="rounded bg-accentCyan/15 px-1.5 py-0.5 font-mono text-[10px] text-accentCyan">APP</span>
+            </div>
+            <p class="text-xs leading-relaxed text-gray-400">
+              直接面向用户提供帮助的程序，如办公软件、浏览器、移动端 App 与业务后端服务。
+            </p>
+          </div>
+          <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+            <div class="mb-1.5 flex items-center justify-between">
+              <span class="font-semibold text-white">中间件</span>
+              <span class="rounded bg-accentGold/15 px-1.5 py-0.5 font-mono text-[10px] text-accentGold">MIDDLEWARE</span>
+            </div>
+            <p class="text-xs leading-relaxed text-gray-400">
+              抽离通用能力辅助应用程序运行的程序，如 Nginx Web 服务器、PostgreSQL / MySQL 数据库系统。
+            </p>
+          </div>
+          <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+            <div class="mb-1.5 flex items-center justify-between">
+              <span class="font-semibold text-white">操作系统 (OS)</span>
+              <span class="rounded bg-accentViolet/15 px-1.5 py-0.5 font-mono text-[10px] text-accentViolet">LINUX</span>
+            </div>
+            <p class="text-xs leading-relaxed text-gray-400">
+              直接控制硬件设备，同时为应用程序与中间件提供隔离、调度与运行环境的底层基石。
+            </p>
+          </div>
+        </div>
+
+        <!-- 单进程 vs 多进程微图示 -->
+        <div class="rounded-xl border border-borderDark bg-panelDark p-4 lg:col-span-4">
+          <div class="mb-2 flex items-center justify-between">
+            <span class="text-xs font-bold text-white">程序以“进程”为单位运行（图 1-3）</span>
+            <span class="font-mono text-[10px] text-accentEmerald">PROCESS</span>
+          </div>
+          <div class="grid grid-cols-2 gap-2.5 text-center font-mono text-[11px]">
+            <div class="rounded-lg border border-borderDark bg-cardDark p-2.5">
+              <div class="mb-1.5 text-gray-400">单进程程序</div>
+              <div class="mx-auto w-20 rounded border border-accentCyan/50 bg-accentCyan/10 py-1.5 text-accentCyan">进程</div>
+            </div>
+            <div class="rounded-lg border border-borderDark bg-cardDark p-2.5">
+              <div class="mb-1.5 text-gray-400">多进程程序</div>
+              <div class="flex items-center justify-center gap-1.5">
+                <div class="rounded border border-accentCyan/50 bg-accentCyan/10 px-2 py-1.5 text-accentCyan">P0</div>
+                <span class="text-accentGold">⇄</span>
+                <div class="rounded border border-accentCyan/50 bg-accentCyan/10 px-2 py-1.5 text-accentCyan">P1</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 1.2: 无 OS 冲突现场 vs 设备驱动统一接口                       -->
+    <!-- =================================================================== -->
+    <section id="sec-1-2" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentCoral/15 px-2 py-0.5 font-mono text-xs font-bold text-accentCoral">MODULE 1.2</span>
+          <span class="font-mono text-xs text-gray-400">Bad vs. Good · 原书图 1-4 ~ 1-6</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">无 OS 并发冲突现场 vs 设备驱动统一接口</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          假设三个程序共用一组设备命令寄存器。点击发起并发 I/O，观察无人协调时命令如何相互覆盖，再切换到模拟的单队列驱动，观察请求如何依次提交。
+        </p>
+      </div>
+
+      <!-- Part A: 双模式动画画布 -->
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap gap-2">
+            <button id="m12-btn-noos" onclick="setM12Mode('noos')" class="rounded-lg border border-accentCoral bg-accentCoral/15 px-3 py-2 text-xs font-semibold text-accentCoral transition">
+              ❌ 无 OS 裸奔（并发冲突）
+            </button>
+            <button id="m12-btn-driver" onclick="setM12Mode('driver')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentEmerald/50">
+              ✅ 驱动协调（单队列示例）
+            </button>
+          </div>
+          <button onclick="fireM12IO()" class="rounded-lg bg-accentCyan px-4 py-2 font-mono text-xs font-bold text-bgDark shadow transition hover:bg-cyan-300 active:scale-95">
+            ▶ 并发发起 3 进程 I/O
+          </button>
+        </div>
+
+        <div class="overflow-hidden rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-1-2" class="h-[320px]"></canvas>
+        </div>
+
+        <!-- 底部三痛点 vs 统一抽象对比 -->
+        <div class="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+          <div class="rounded-lg border border-accentCoral/30 bg-accentCoral/5 p-3.5">
+            <div class="mb-1.5 font-mono text-xs font-bold text-accentCoral">❌ 无 OS 裸奔三大痛点</div>
+            <ul class="space-y-1 text-xs text-gray-300">
+              <li>• 开发者需要了解目标设备的寄存器与协议</li>
+              <li>• 每个进程重复造轮子，软件开发与维护成本极高</li>
+              <li>• 多个程序未经协调向同一组寄存器写入命令，后一个可能覆盖前一个</li>
+            </ul>
+          </div>
+          <div class="rounded-lg border border-accentEmerald/30 bg-accentEmerald/5 p-3.5">
+            <div class="mb-1.5 font-mono text-xs font-bold text-accentEmerald">✅ Linux 设备驱动 + 统一抽象接口</div>
+            <ul class="space-y-1 text-xs text-gray-300">
+              <li>• <strong>通用处理层</strong>：将 I/O、外部存储器、网络适配器抽象为统一接口</li>
+              <li>• <strong>专属驱动层</strong>：抹平设备 A~F 的硬件差异，换硬盘无需改应用代码</li>
+              <li>• <strong>请求协调</strong>：本例逐个提交命令。多队列设备可以并行处理 I/O；多个进程更新同一文件位置时，仍需在应用层协调</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <!-- Part B: 随堂实验任务 #1 -->
+      <div id="mission-1-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">1</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #1：亲历硬件撞车与驱动仲裁</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请先在「❌ 无 OS 裸奔」模式下点击发起并发 I/O 触发 1 次冲突，再切换至「✅ 驱动协调」模式观察 3 个请求依次提交。
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m1-step-a" class="text-gray-400">○ 步骤 A：触发无 OS 冲突</span>
+              <span id="m1-step-b" class="text-gray-400">○ 步骤 B：观察单队列提交</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-1-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 1.3: CPU 特权级壁垒与越权故障注入诊所                         -->
+    <!-- =================================================================== -->
+    <section id="sec-1-3" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentGold/15 px-2 py-0.5 font-mono text-xs font-bold text-accentGold">MODULE 1.3</span>
+          <span class="font-mono text-xs text-gray-400">Fault Injection · 原书图 1-7 &amp; 2-1</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">CPU 特权级壁垒与越权故障注入诊所</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          如果某个进程因为 Bug 或黑客攻击，执意绕过驱动程序直接写磁盘怎么办？软件约定靠不住，Linux 必须借助 <strong>CPU 硬件特权级</strong> 筑起不可逾越的防线。
+        </p>
+      </div>
+
+      <!-- Part A: 特权级剖面剧场 -->
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center gap-2.5">
+          <button onclick="triggerM13('syscall')" class="rounded-lg border border-accentEmerald/60 bg-accentEmerald/15 px-3.5 py-2 text-xs font-bold text-accentEmerald transition hover:bg-accentEmerald/25 active:scale-95">
+            ✅ 合法系统调用：write()
+          </button>
+          <button onclick="triggerM13('bypass')" class="rounded-lg border border-accentCoral/60 bg-accentCoral/15 px-3.5 py-2 text-xs font-bold text-accentCoral transition hover:bg-accentCoral/25 active:scale-95">
+            🐛 故障注入：绕过驱动直访硬件
+          </button>
+          <button onclick="triggerM13('escalate')" class="rounded-lg border border-accentGold/60 bg-accentGold/15 px-3.5 py-2 text-xs font-bold text-accentGold transition hover:bg-accentGold/25 active:scale-95">
+            ⚡ 故障注入：在用户态执行 HLT
+          </button>
+        </div>
+
+        <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <div class="overflow-hidden rounded-xl border border-borderDark bg-termDark lg:col-span-8">
+            <canvas id="canvas-1-3" class="h-[360px]"></canvas>
+          </div>
+
+          <!-- 右侧硬件诊断日志面板 -->
+          <div class="flex flex-col justify-between rounded-xl border border-borderDark bg-cardDark p-4 lg:col-span-4">
+            <div>
+              <div class="mb-2 flex items-center justify-between">
+                <span class="font-mono text-xs font-bold text-accentViolet">HARDWARE TRAP MONITOR</span>
+                <span id="m13-status-pill" class="rounded bg-accentCyan/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-accentCyan">RING 3 · IDLE</span>
+              </div>
+              <div id="m13-log-box" class="mb-3 rounded-lg border border-borderDark bg-termDark p-3 font-mono text-xs leading-relaxed text-gray-300">
+                <div class="text-gray-500">// 等待测试指令发射...</div>
+                <div class="mt-1 text-accentCyan">提示：点击上方 3 个按钮，观察 CPU 硬件如何放行合法系统调用、并瞬间拦截越权行为。</div>
+              </div>
+              <div class="space-y-2 text-xs text-gray-300">
+                <div class="rounded-lg border border-borderDark bg-panelDark p-2.5">
+                  <span class="font-bold text-accentGold">铁律：</span>
+                  系统调用、异常和中断都可以把控制权交给内核。入口由内核配置，用户代码无法自行取得内核权限。
+                </div>
+                <div class="rounded-lg border border-accentViolet/30 bg-accentViolet/10 p-2.5">
+                  <span class="font-bold text-accentViolet">概念纠偏：</span>
+                  <strong>OS ≠ 内核</strong>。Linux 操作系统是由「内核模式运行的内核」与「大量用户模式下运行的库（如 glibc）和工具程序（bash/ls/sar）」共同构成的。
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Part B: 随堂实验任务 #2 -->
+      <div id="mission-2-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">2</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #2：验证硬件特权防线</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请分别执行 1 次越权故障注入（未授权端口 I/O 或执行 HLT）观察 CPU 硬件拦截，再执行 1 次合法系统调用完成安全访问。
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m2-step-a" class="text-gray-400">○ 步骤 A：触发 1 次硬件越权拦截</span>
+              <span id="m2-step-b" class="text-gray-400">○ 步骤 B：完成 1 次合法系统调用</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-2-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 1.4: 内核四大子系统全景与需求路由挑战                         -->
+    <!-- =================================================================== -->
+    <section id="sec-1-4" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentViolet/15 px-2 py-0.5 font-mono text-xs font-bold text-accentViolet">MODULE 1.4</span>
+          <span class="font-mono text-xs text-gray-400">原书图 1-8 ~ 1-10 &amp; 启动流程</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">内核四大子系统全景与需求路由挑战</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          除了设备驱动，内核还统筹管理着计算机的 CPU、内存与持久化存储。点击不同子系统，追踪数据流向并预览全课程 17 讲知识地图。
+        </p>
+      </div>
+
+      <!-- Part A: 内核资源管理全景画布 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap gap-2">
+            <button onclick="selectM14Sub('proc')" id="m14-tab-proc" class="tab-btn-active rounded-lg border border-borderDark px-3 py-1.5 text-xs font-semibold transition">
+              🧬 进程管理
+            </button>
+            <button onclick="selectM14Sub('sched')" id="m14-tab-sched" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 text-xs font-semibold text-gray-300 transition hover:border-accentCyan/50">
+              ⏱️ 进程调度器
+            </button>
+            <button onclick="selectM14Sub('mem')" id="m14-tab-mem" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 text-xs font-semibold text-gray-300 transition hover:border-accentEmerald/50">
+              🧠 内存管理系统
+            </button>
+            <button onclick="selectM14Sub('fs')" id="m14-tab-fs" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 text-xs font-semibold text-gray-300 transition hover:border-accentViolet/50">
+              📂 文件系统与驱动
+            </button>
+          </div>
+          <span id="m14-course-tag" class="rounded-full border border-accentViolet/40 bg-accentViolet/10 px-3 py-1 font-mono text-xs text-accentViolet">
+            对应课程：L03 进程诞生
+          </span>
+        </div>
+
+        <div class="overflow-hidden rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-1-4" class="h-[340px]"></canvas>
+        </div>
+
+        <!-- 动态子系统说明条 + 开机启动注记 -->
+        <div class="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
+          <div class="rounded-lg border border-borderDark bg-cardDark p-3 md:col-span-2">
+            <div id="m14-desc-title" class="mb-1 text-xs font-bold text-accentCyan">进程管理系统（Process Management）</div>
+            <p id="m14-desc-body" class="text-xs leading-relaxed text-gray-300">
+              fork() 创建子进程。子进程可调用 execve() 替换程序映像，PID 保持不变。exit_group() 终止整个线程组。通常父进程随后用 wait() 或 waitpid() 取得退出状态，内核回收剩余的进程记录。
+            </p>
+          </div>
+          <div class="rounded-lg border border-accentGold/30 bg-accentGold/5 p-3">
+            <div class="mb-1 font-mono text-[11px] font-bold text-accentGold">🚀 开机启动链（原书注释）</div>
+            <p class="text-[11px] leading-relaxed text-gray-300">
+              通电 → <strong>BIOS/UEFI</strong> 初始化硬件 → <strong>引导程序 (GRUB)</strong> 选择 OS → 从外部存储器将 Linux 内核读入内存启动。
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Part B: 随堂实验任务 #3 (内核职责诊断台) -->
+      <div id="mission-3-card" class="rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-3">
+            <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">3</span>
+            <div>
+              <div class="text-sm font-bold text-white">随堂实验任务 #3：内核职责诊断台</div>
+              <p class="text-xs text-gray-300">为下方 3 个真实系统需求指派正确的内核子系统，全部答对即可点亮通关徽章。</p>
+            </div>
+          </div>
+          <span id="mission-3-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+            进行中 (0/3)
+          </span>
+        </div>
+
+        <div class="grid grid-cols-1 gap-3 md:grid-cols-3" id="m14-diag-container">
+          <!-- 诊断场景 1 -->
+          <div class="rounded-lg border border-borderDark bg-cardDark p-3.5" data-diag="0">
+            <div class="mb-2 text-xs font-semibold text-white">场景 ①：多个计算进程同时抢占单核 CPU，决定谁先跑、跑多久</div>
+            <div class="flex flex-wrap gap-1.5">
+              <button onclick="answerDiag(0, 'sched', this)" class="diag-btn rounded border border-borderDark bg-panelDark px-2.5 py-1.5 text-xs text-gray-300 transition hover:border-accentCyan">进程调度器</button>
+              <button onclick="answerDiag(0, 'mem', this)" class="diag-btn rounded border border-borderDark bg-panelDark px-2.5 py-1.5 text-xs text-gray-300 transition hover:border-accentCyan">内存管理系统</button>
+              <button onclick="answerDiag(0, 'fs', this)" class="diag-btn rounded border border-borderDark bg-panelDark px-2.5 py-1.5 text-xs text-gray-300 transition hover:border-accentCyan">文件系统</button>
+            </div>
+            <div id="diag-fb-0" class="mt-2 min-h-[18px] font-mono text-[11px] text-gray-500">请选择负责组件</div>
+          </div>
+
+          <!-- 诊断场景 2 -->
+          <div class="rounded-lg border border-borderDark bg-cardDark p-3.5" data-diag="1">
+            <div class="mb-2 text-xs font-semibold text-white">场景 ②：为新进程分配空间，并严格防止进程 A 踩坏进程 B 的数据</div>
+            <div class="flex flex-wrap gap-1.5">
+              <button onclick="answerDiag(1, 'sched', this)" class="diag-btn rounded border border-borderDark bg-panelDark px-2.5 py-1.5 text-xs text-gray-300 transition hover:border-accentCyan">进程调度器</button>
+              <button onclick="answerDiag(1, 'mem', this)" class="diag-btn rounded border border-borderDark bg-panelDark px-2.5 py-1.5 text-xs text-gray-300 transition hover:border-accentCyan">内存管理系统</button>
+              <button onclick="answerDiag(1, 'fs', this)" class="diag-btn rounded border border-borderDark bg-panelDark px-2.5 py-1.5 text-xs text-gray-300 transition hover:border-accentCyan">文件系统</button>
+            </div>
+            <div id="diag-fb-1" class="mt-2 min-h-[18px] font-mono text-[11px] text-gray-500">请选择负责组件</div>
+          </div>
+
+          <!-- 诊断场景 3 -->
+          <div class="rounded-lg border border-borderDark bg-cardDark p-3.5" data-diag="2">
+            <div class="mb-2 text-xs font-semibold text-white">场景 ③：让程序用文件名而非原始磁盘扇区号来读写 SSD 中的数据</div>
+            <div class="flex flex-wrap gap-1.5">
+              <button onclick="answerDiag(2, 'sched', this)" class="diag-btn rounded border border-borderDark bg-panelDark px-2.5 py-1.5 text-xs text-gray-300 transition hover:border-accentCyan">进程调度器</button>
+              <button onclick="answerDiag(2, 'mem', this)" class="diag-btn rounded border border-borderDark bg-panelDark px-2.5 py-1.5 text-xs text-gray-300 transition hover:border-accentCyan">内存管理系统</button>
+              <button onclick="answerDiag(2, 'fs', this)" class="diag-btn rounded border border-borderDark bg-panelDark px-2.5 py-1.5 text-xs text-gray-300 transition hover:border-accentCyan">文件系统</button>
+            </div>
+            <div id="diag-fb-2" class="mt-2 min-h-[18px] font-mono text-[11px] text-gray-500">请选择负责组件</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 1.5: 终端排障、源码库、5 题测验与 12 条总结矩阵                -->
+    <!-- =================================================================== -->
+    <section id="sec-1-5" class="scroll-mt-20 space-y-6 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div>
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentEmerald/15 px-2 py-0.5 font-mono text-xs font-bold text-accentEmerald">MODULE 1.5</span>
+          <span class="font-mono text-xs text-gray-400">CLI 演练 · 实证源码 · 知识闭环</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">终端排障演练、实证源码库与随堂测验</h2>
+      </div>
+
+      <!-- Part A: CLI 终端模拟器 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part A · 离线 Linux 探查终端（点击命令立即执行）</h3>
+          <span class="font-mono text-xs text-gray-500">ubuntu@how-linux-works:~$</span>
+        </div>
+        <div class="mb-3 flex flex-wrap gap-2">
+          <button onclick="runCliCmd('uname')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentCyan transition hover:border-accentCyan">
+            $ uname -a &amp;&amp; lscpu
+          </button>
+          <button onclick="runCliCmd('dev')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentEmerald transition hover:border-accentEmerald">
+            $ ls -l /dev/sda /dev/tty
+          </button>
+          <button onclick="runCliCmd('ps')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentViolet transition hover:border-accentViolet">
+            $ ps aux | head -n 6
+          </button>
+          <button onclick="runCliCmd('illegal')" class="rounded-lg border border-accentCoral/50 bg-accentCoral/10 px-3 py-1.5 font-mono text-xs text-accentCoral transition hover:bg-accentCoral/20">
+            $ ./ring_trap_demo
+          </button>
+        </div>
+        <div class="rounded-xl border border-borderDark bg-termDark p-4 font-mono text-xs leading-relaxed">
+          <pre id="cli-output" class="overflow-x-auto whitespace-pre-wrap text-gray-200"></pre>
+          <div id="cli-explain" class="mt-3 border-t border-borderDark/80 pt-2.5 text-accentGold"></div>
+        </div>
+      </div>
+
+      <!-- Part B: 多标签完整代码库 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part B · 实证源码库（可在实体 Linux 机器编译运行）</h3>
+          <button id="copy-code-btn" onclick="copyCurrentCode()" class="rounded-lg border border-accentCyan/40 bg-accentCyan/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/20">
+            📋 一键复制代码
+          </button>
+        </div>
+
+        <!-- Tab 栏 -->
+        <div class="flex flex-wrap border-b border-borderDark bg-termDark/70 rounded-t-lg">
+          <button onclick="switchCodeTab('ring_trap')" id="code-tab-ring_trap" class="code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition">
+            ring_trap_demo.c
+          </button>
+          <button onclick="switchCodeTab('syscall_boundary')" id="code-tab-syscall_boundary" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            syscall_boundary.c
+          </button>
+          <button onclick="switchCodeTab('inspect_os')" id="code-tab-inspect_os" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            inspect_os_layers.sh
+          </button>
+        </div>
+        <div class="overflow-x-auto rounded-b-lg border border-t-0 border-borderDark bg-termDark p-4">
+          <pre class="font-mono text-xs leading-relaxed text-gray-200"><code id="code-display"></code></pre>
+        </div>
+      </div>
+
+      <!-- Part C: 5 题互动测验 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4 sm:p-5">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part C · 5 题随堂互动测验</h3>
+            <p class="text-xs text-gray-400">检验你对系统分层、驱动协调、特权级防线与 OS 组成的掌握程度</p>
+          </div>
+          <div id="quiz-score-badge" class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-3.5 py-1 font-mono text-xs font-bold text-accentCyan">
+            得分: 0 / 5
+          </div>
+        </div>
+        <div id="quiz-container" class="space-y-4"></div>
+      </div>
+
+      <!-- Part D: 12 条核心要点总结矩阵 -->
+      <div>
+        <h3 class="mb-3 text-sm font-bold text-white">Part D · L01 核心要点速查矩阵（12 条）</h3>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">01 · 现实系统是跨层纠缠的</div>
+            <p class="text-xs text-gray-400">抽象分层便于分工，但排查性能瓶颈和崩溃时，应用、库、内核与硬件往往相互牵连。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">02 · 一次请求的数据流</div>
+            <p class="text-xs text-gray-400">以 HTTP 查询为例，网卡接收请求，CPU 读取内存中的数据并计算，再经网卡发回响应。服务随后可以等待下一次请求。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">03 · 程序以进程为单位运行</div>
+            <p class="text-xs text-gray-400">一个程序可由单个或多个进程组成，Linux 等现代 OS 支持同时并发运行多个进程。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">04 · 无 OS 直访硬件的灾难</div>
+            <p class="text-xs text-gray-400">各程序各自编写设备代码会增加维护成本。未经协调操作同一组设备寄存器时，一个程序可能覆盖另一个程序的命令。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">05 · 设备驱动与统一抽象</div>
+            <p class="text-xs text-gray-400">Linux 将同类设备抽象为统一接口（I/O、外存、网络），屏蔽不同厂商硬件差异。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">06 · CPU 硬件特权级隔离</div>
+            <p class="text-xs text-gray-400">x86 CPU 会拦截用户态的 HLT 指令，也会检查进程能否访问指定的 I/O 端口。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">07 · 系统调用与内核入口</div>
+            <p class="text-xs text-gray-400">进程通过系统调用显式请求内核服务。缺页等异常和设备中断也有各自的内核入口。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">08 · OS ≠ 内核</div>
+            <p class="text-xs text-gray-400">Linux 操作系统由运行在内核态的「内核」与大量运行在用户态的库（glibc）和工具组成。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">09 · 内核统筹核心资源</div>
+            <p class="text-xs text-gray-400">进程管理、进程调度器（分配 CPU）、内存管理系统（分配内存）与驱动均运行在内核态。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">10 · 以内存为中心的存储层次</div>
+            <p class="text-xs text-gray-400">数据在 CPU 寄存器、高速缓存、内存与外部存储器间流转，各层级在容量与速度上权衡互补。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">11 · 文件系统简化外存访问</div>
+            <p class="text-xs text-gray-400">用户进程通常经由文件系统（而非直接操作外存驱动）读写数据，避免手动管理磁盘偏移。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">12 · 系统启动与断电持久化</div>
+            <p class="text-xs text-gray-400">BIOS/UEFI 初始化硬件 → 引导程序选择 OS → 从外存加载内核；关机前需将内存数据写回外存。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- 页脚 (Footer)                                                         -->
+  <!-- ===================================================================== -->
+  <footer class="border-t border-borderDark bg-panelDark/50 py-8 text-center">
+    <div class="mx-auto max-w-6xl px-4">
+      <div class="font-mono text-xs font-semibold text-accentCyan">
+        HOW LINUX WORKS 可视化互动课程 · LESSON 01 / 17
+      </div>
+      <p class="mt-1.5 text-xs text-gray-500">
+        基于武内觉《Linux 是怎样工作的》 · 3Blue1Brown 暗黑数理工程美学标准构建 · 下一讲：L02 系统调用、strace 与 glibc 包装
+      </p>
+    </div>
+  </footer>
+
+  <!-- ===================================================================== -->
+  <!-- 核心交互与高分屏 Canvas 引擎脚本                                       -->
+  <!-- ===================================================================== -->
+  <script>
+    // =========================================================================
+    // 0. 通用工具函数：High-DPI Canvas 初始化 & 兼容圆角矩形
+    // =========================================================================
+    function setupCanvas(canvas) {
+      if (!canvas) return null;
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      const width = Math.max(rect.width || 600, 280);
+      const height = rect.height || 320;
+      canvas.width = width * dpr;
+      canvas.height = height * dpr;
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.scale(dpr, dpr);
+      return { ctx, width, height };
+    }
+
+    function drawRoundedRect(ctx, x, y, w, h, r) {
+      const radius = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.lineTo(x + w - radius, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+      ctx.lineTo(x + w, y + h - radius);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+      ctx.lineTo(x + radius, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+      ctx.lineTo(x, y + radius);
+      ctx.quadraticCurveTo(x, y, x + radius, y);
+      ctx.closePath();
+    }
+
+    function drawArrow(ctx, x1, y1, x2, y2, color, lineWidth) {
+      const headLen = 8;
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = lineWidth || 2;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
+      ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // =========================================================================
+    // 全局随堂任务状态管理 (3 个实验任务)
+    // =========================================================================
+    const missionState = {
+      m1: { noosHit: false, driverSafe: false, done: false },
+      m2: { faultHit: false, syscallOk: false, done: false },
+      m3: { solved: [false, false, false], done: false }
+    };
+
+    function updateMissionUI() {
+      // Mission 1
+      const m1A = document.getElementById('m1-step-a');
+      const m1B = document.getElementById('m1-step-b');
+      if (missionState.m1.noosHit) {
+        m1A.textContent = '✅ 步骤 A：已触发无 OS 冲突';
+        m1A.className = 'text-accentEmerald';
+      }
+      if (missionState.m1.driverSafe) {
+        m1B.textContent = '✅ 步骤 B：已观察单队列提交';
+        m1B.className = 'text-accentEmerald';
+      }
+      const m1Count = (missionState.m1.noosHit ? 1 : 0) + (missionState.m1.driverSafe ? 1 : 0);
+      const m1Badge = document.getElementById('mission-1-badge');
+      const m1Card = document.getElementById('mission-1-card');
+      if (m1Count === 2) {
+        missionState.m1.done = true;
+        m1Badge.textContent = '✅ 任务 1 已通关';
+        m1Badge.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        m1Card.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        m1Badge.textContent = '进行中 (' + m1Count + '/2)';
+      }
+
+      // Mission 2
+      const m2A = document.getElementById('m2-step-a');
+      const m2B = document.getElementById('m2-step-b');
+      if (missionState.m2.faultHit) {
+        m2A.textContent = '✅ 步骤 A：已触发硬件越权拦截';
+        m2A.className = 'text-accentEmerald';
+      }
+      if (missionState.m2.syscallOk) {
+        m2B.textContent = '✅ 步骤 B：已完成合法系统调用';
+        m2B.className = 'text-accentEmerald';
+      }
+      const m2Count = (missionState.m2.faultHit ? 1 : 0) + (missionState.m2.syscallOk ? 1 : 0);
+      const m2Badge = document.getElementById('mission-2-badge');
+      const m2Card = document.getElementById('mission-2-card');
+      if (m2Count === 2) {
+        missionState.m2.done = true;
+        m2Badge.textContent = '✅ 任务 2 已通关';
+        m2Badge.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        m2Card.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        m2Badge.textContent = '进行中 (' + m2Count + '/2)';
+      }
+
+      // Mission 3
+      const m3Count = missionState.m3.solved.filter(Boolean).length;
+      const m3Badge = document.getElementById('mission-3-badge');
+      const m3Card = document.getElementById('mission-3-card');
+      if (m3Count === 3) {
+        missionState.m3.done = true;
+        m3Badge.textContent = '✅ 任务 3 已通关';
+        m3Badge.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        m3Card.className = 'rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        m3Badge.textContent = '进行中 (' + m3Count + '/3)';
+      }
+
+      // 顶部吸顶栏总进度
+      const totalDone = (missionState.m1.done ? 1 : 0) + (missionState.m2.done ? 1 : 0) + (missionState.m3.done ? 1 : 0);
+      const pill = document.getElementById('header-mission-pill');
+      const dot = document.getElementById('header-mission-dot');
+      const txt = document.getElementById('header-mission-text');
+      txt.textContent = '实验任务: ' + totalDone + ' / 3';
+      if (totalDone === 3) {
+        pill.className = 'flex items-center gap-1.5 rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald glow-emerald transition-all duration-300';
+        dot.className = 'h-2 w-2 rounded-full bg-accentEmerald';
+      }
+    }
+
+    // =========================================================================
+    // MODULE 1.1: 理想分层 vs 现实纠缠 & 一次请求的数据流
+    // =========================================================================
+    let m11Mode = 'ideal';
+    let m11SelectedLayer = 0;
+    let m11LoopTick = 0;
+    let m11LayerBoxes = [];
+
+    const m11LayerData = [
+      {
+        name: '用户程序（Application）',
+        short: '用户程序',
+        color: '#58c4dd',
+        desc: '直接运行在用户模式下的业务代码（如 Python 服务、C++ 程序、浏览器）。理想模型中它只需调用下层库，但现实中常直接受限于内存布局与系统调用频率。',
+        realCase: '高频调用无缓冲 write() 或在循环中频繁触发缺页中断，会直接导致用户态程序卡死或 %system 飙升，绝非单纯“改业务代码”能定位。'
+      },
+      {
+        name: '第三方库（3rd-Party Libs）',
+        short: '第三方库',
+        color: '#f0b429',
+        desc: '开源框架、加密库、数据库驱动或运行时依赖（如 OpenSSL、NumPy、Tokio）。它们既调用 OS 提供的库，也可能绕过上层直接发起系统调用。',
+        realCase: '某些高性能网络库或加密库会直接调用特定 CPU 指令集（AVX/AES-NI）或底层 mmap/epoll，一旦硬件特性或内核版本不匹配就会直接报错。'
+      },
+      {
+        name: 'OS 提供的库（如 glibc）',
+        short: 'OS提供的库',
+        color: '#58c4dd',
+        desc: '操作系统在用户模式下提供的标准接口库（Linux 上最核心的是 GNU C 标准库 glibc），封装了跨架构的系统调用汇编指令与内存池管理（malloc）。',
+        realCase: 'Python 解析器本身也依赖 libc.so.6！malloc() 会在用户态维护内存池，导致应用自报内存常与 Linux 统计的物理内存占用不一致。'
+      },
+      {
+        name: 'Linux 内核（Kernel）',
+        short: '内核 (Kernel)',
+        color: '#c084fc',
+        desc: '运行在 CPU 内核模式下，统筹进程管理、CPU 调度、虚拟内存、文件系统与设备驱动程序，并管理用户进程访问设备的权限。',
+        realCase: '当物理内存耗尽触发 OOM Killer 强杀业务进程，或脏页回写阈值触发同步阻塞时，只有读懂内核机制才能冷静止损。'
+      },
+      {
+        name: '物理硬件设备（Hardware）',
+        short: '硬件设备',
+        color: '#4ade80',
+        desc: '由狭义计算机（CPU + 内存）与外部设备（输入输出设备、HDD/SSD 外部存储器、网络适配器）构成的物理底座。',
+        realCase: 'CPU L1/L2/L3 高速缓存容量悬崖、HDD 机械寻道延迟（比内存慢数个数量级），直接决定了上层数据库与算法的数据结构设计。'
+      }
+    ];
+
+    const m11LoopSteps = [
+      { title: '步骤 ①：网卡接收查询请求', desc: '客户端发来的数据经网卡进入服务器内存。', caseTxt: '例如：客户端通过网卡向服务器发来一条 HTTP 查询请求。' },
+      { title: '步骤 ②：CPU 处理查询', desc: 'CPU 从内存中读取程序指令并执行运算，将计算结果写回负责保存数据的内存区域。', caseTxt: '例如：服务在内存中查找商品，并生成价格信息。' },
+      { title: '步骤 ③：通过网卡发回响应', desc: '服务将响应交给内核网络栈，网卡发送响应数据。', caseTxt: '这次查询直接从内存取得价格，处理期间可以没有磁盘 I/O。' },
+      { title: '步骤 ④：等待下一次查询', desc: '本次响应已经发出，服务等待新请求到达。', caseTxt: '等待期间，调度器可以让其他就绪任务使用 CPU。' }
+    ];
+
+    function setM11Mode(mode) {
+      m11Mode = mode;
+      const btns = {
+        ideal: document.getElementById('m11-btn-ideal'),
+        reality: document.getElementById('m11-btn-reality'),
+        hwloop: document.getElementById('m11-btn-hwloop')
+      };
+      Object.keys(btns).forEach(function (k) {
+        if (k === mode) {
+          btns[k].className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-2 text-xs font-semibold transition';
+        } else {
+          btns[k].className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentCyan/50';
+        }
+      });
+      const selector = document.getElementById('m11-layer-selector');
+      const hint = document.getElementById('m11-mode-hint');
+      if (mode === 'hwloop') {
+        selector.classList.add('hidden');
+        hint.textContent = '动画演示一次 HTTP 查询的数据流';
+      } else {
+        selector.classList.remove('hidden');
+        hint.textContent = '点击任意层级查看理想与现实的跨层依赖';
+      }
+      updateM11Inspector();
+      drawCanvas11();
+    }
+
+    function selectM11Layer(idx) {
+      m11SelectedLayer = idx;
+      const pills = document.querySelectorAll('.m11-layer-pill');
+      pills.forEach(function (p, i) {
+        if (i === idx) {
+          p.className = 'm11-layer-pill rounded-md border border-accentCyan/60 bg-accentCyan/15 px-2.5 py-1.5 font-mono text-xs font-bold text-accentCyan transition';
+        } else {
+          p.className = 'm11-layer-pill rounded-md border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs text-gray-300 transition hover:border-accentCyan/40';
+        }
+      });
+      updateM11Inspector();
+      drawCanvas11();
+    }
+
+    function updateM11Inspector() {
+      const badge = document.getElementById('m11-info-badge');
+      const step = document.getElementById('m11-info-step');
+      const title = document.getElementById('m11-info-title');
+      const desc = document.getElementById('m11-info-desc');
+      const caseEl = document.getElementById('m11-info-case');
+
+      if (m11Mode === 'hwloop') {
+        const sIdx = Math.floor((m11LoopTick / 90) % 4);
+        const s = m11LoopSteps[sIdx];
+        badge.textContent = 'REQUEST DATA FLOW';
+        step.textContent = '步骤 ' + (sIdx + 1) + ' / 4';
+        title.textContent = s.title;
+        desc.textContent = s.desc;
+        caseEl.textContent = s.caseTxt;
+      } else {
+        const d = m11LayerData[m11SelectedLayer];
+        badge.textContent = m11Mode === 'ideal' ? 'IDEAL STACK' : 'REALITY MESH';
+        step.textContent = '第 ' + (m11SelectedLayer + 1) + ' / 5 层';
+        title.textContent = d.name;
+        desc.textContent = d.desc;
+        caseEl.textContent = d.realCase;
+      }
+    }
+
+    function drawCanvas11() {
+      const canvas = document.getElementById('canvas-1-1');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+
+      ctx.clearRect(0, 0, w, h);
+      m11LayerBoxes = [];
+
+      if (m11Mode === 'ideal') {
+        // 标题
+        ctx.fillStyle = '#9ca3af';
+        ctx.font = '600 12px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('图 0-1 · 教科书中的“漂亮分层模型”（逐层单向调用）', w / 2, 24);
+
+        const boxW = Math.min(w * 0.62, 340);
+        const boxH = 42;
+        const gap = 14;
+        const startY = 44;
+        const x = (w - boxW) / 2;
+
+        m11LayerData.forEach(function (layer, i) {
+          const y = startY + i * (boxH + gap);
+          const isSel = i === m11SelectedLayer;
+          m11LayerBoxes.push({ x: x, y: y, w: boxW, h: boxH, idx: i });
+
+          ctx.save();
+          drawRoundedRect(ctx, x, y, boxW, boxH, 8);
+          ctx.fillStyle = isSel ? 'rgba(88, 196, 221, 0.16)' : '#141b26';
+          ctx.fill();
+          ctx.strokeStyle = isSel ? layer.color : '#233044';
+          ctx.lineWidth = isSel ? 2 : 1.2;
+          ctx.stroke();
+
+          ctx.fillStyle = isSel ? '#ffffff' : '#c9d1d9';
+          ctx.font = (isSel ? '700 ' : '500 ') + '13px Inter, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(layer.short, w / 2, y + boxH / 2);
+
+          // 左侧层级编号
+          ctx.fillStyle = layer.color;
+          ctx.font = '600 11px "JetBrains Mono", monospace';
+          ctx.textAlign = 'left';
+          ctx.fillText('L' + (i + 1), x + 12, y + boxH / 2);
+          ctx.restore();
+
+          if (i < 4) {
+            drawArrow(ctx, w / 2, y + boxH + 1, w / 2, y + boxH + gap - 2, '#64748b', 1.5);
+          }
+        });
+      } else if (m11Mode === 'reality') {
+        ctx.fillStyle = '#f0b429';
+        ctx.font = '600 12px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('图 0-2 · 现实中的跨层纠缠网（点击层级高亮跨层依赖）', w / 2, 24);
+
+        // 错落交叠的 5 个卡片
+        const coords = [
+          { x: w * 0.24, y: 46, bw: Math.min(w * 0.44, 210), bh: 44 },
+          { x: w * 0.42, y: 106, bw: Math.min(w * 0.44, 210), bh: 44 },
+          { x: w * 0.14, y: 162, bw: Math.min(w * 0.42, 200), bh: 44 },
+          { x: w * 0.36, y: 218, bw: Math.min(w * 0.48, 230), bh: 44 },
+          { x: w * 0.18, y: 278, bw: Math.min(w * 0.64, 320), bh: 42 }
+        ];
+
+        // 跨层连线 [from, to, color, label]
+        const edges = [
+          [0, 1, '#58c4dd'],
+          [0, 2, '#58c4dd'],
+          [0, 3, '#ff6b6b'], // 用户程序直接系统调用内核
+          [1, 2, '#f0b429'],
+          [1, 3, '#f0b429'], // 第三方库直接调用内核
+          [2, 3, '#c084fc'],
+          [3, 4, '#4ade80'],
+          [0, 4, '#64748b']  // CPU 缓存/指令特性直接影响用户程序性能
+        ];
+
+        // 先画连线
+        edges.forEach(function (e) {
+          const from = coords[e[0]];
+          const to = coords[e[1]];
+          const active = (e[0] === m11SelectedLayer || e[1] === m11SelectedLayer);
+          ctx.save();
+          ctx.strokeStyle = active ? e[2] : 'rgba(100,116,139,0.28)';
+          ctx.lineWidth = active ? 2.4 : 1.2;
+          if (e[0] === 0 && e[1] === 4) {
+            ctx.setLineDash([4, 4]);
+          }
+          ctx.beginPath();
+          const sx = from.x + from.bw * (e[0] === 0 && e[1] === 4 ? 0.1 : 0.78);
+          const sy = from.y + from.bh / 2;
+          const ex = to.x + to.bw * (e[0] === 0 && e[1] === 4 ? 0.1 : 0.5);
+          const ey = to.y + (e[1] > e[0] ? 4 : to.bh - 4);
+          const cx = (sx + ex) / 2 + (e[0] === 0 && e[1] === 3 ? 65 : (e[0] === 0 && e[1] === 4 ? -65 : 20));
+          const cy = (sy + ey) / 2;
+          ctx.moveTo(sx, sy);
+          ctx.quadraticCurveTo(cx, cy, ex, ey);
+          ctx.stroke();
+          ctx.restore();
+        });
+
+        // 再画节点
+        m11LayerData.forEach(function (layer, i) {
+          const c = coords[i];
+          const isSel = i === m11SelectedLayer;
+          m11LayerBoxes.push({ x: c.x, y: c.y, w: c.bw, h: c.bh, idx: i });
+
+          ctx.save();
+          drawRoundedRect(ctx, c.x, c.y, c.bw, c.bh, 8);
+          ctx.fillStyle = isSel ? 'rgba(20, 27, 38, 0.96)' : 'rgba(15, 22, 34, 0.92)';
+          ctx.fill();
+          ctx.strokeStyle = isSel ? layer.color : '#233044';
+          ctx.lineWidth = isSel ? 2.5 : 1.2;
+          ctx.stroke();
+
+          ctx.fillStyle = isSel ? '#ffffff' : '#c9d1d9';
+          ctx.font = (isSel ? '700 ' : '500 ') + '12.5px Inter, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(layer.short, c.x + c.bw / 2, c.y + c.bh / 2);
+          ctx.restore();
+        });
+
+        // 标注跨层特性
+        ctx.fillStyle = '#ff6b6b';
+        ctx.font = '600 10.5px "JetBrains Mono", monospace';
+        ctx.textAlign = 'right';
+        ctx.fillText('直接系统调用 ↘', w - 16, 148);
+        ctx.fillStyle = '#9ca3af';
+        ctx.textAlign = 'left';
+        ctx.fillText('↙ 硬件缓存/指令特性牵制', 12, 240);
+      } else {
+        // 一次请求的数据流模式 (图 1-1)
+        ctx.fillStyle = '#4ade80';
+        ctx.font = '600 12px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('图 1-1 · 一次 HTTP 查询的数据流', w / 2, 24);
+
+        const activeStep = Math.floor((m11LoopTick / 90) % 4);
+        const phase = (m11LoopTick % 90) / 90;
+
+        // 左侧：狭义计算机 (CPU + 内存)
+        const leftX = w * 0.06;
+        const leftW = w * 0.36;
+        drawRoundedRect(ctx, leftX, 46, leftW, 250, 12);
+        ctx.fillStyle = 'rgba(20, 27, 38, 0.9)';
+        ctx.fill();
+        ctx.strokeStyle = activeStep === 1 ? '#58c4dd' : '#233044';
+        ctx.lineWidth = activeStep === 1 ? 2 : 1.2;
+        ctx.stroke();
+
+        ctx.fillStyle = '#9ca3af';
+        ctx.font = '600 11px Inter, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('狭义上的计算机', leftX + leftW / 2, 66);
+
+        // CPU 块
+        const cpuX = leftX + 16;
+        const cpuW = leftW - 32;
+        drawRoundedRect(ctx, cpuX, 82, cpuW, 74, 8);
+        ctx.fillStyle = activeStep === 1 ? 'rgba(88, 196, 221, 0.2)' : '#0f1622';
+        ctx.fill();
+        ctx.strokeStyle = activeStep === 1 ? '#58c4dd' : '#334663';
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '700 14px "JetBrains Mono", monospace';
+        ctx.fillText('CPU', cpuX + cpuW / 2, 114);
+        ctx.fillStyle = '#9ca3af';
+        ctx.font = '11px Inter, sans-serif';
+        ctx.fillText('执行指令与运算', cpuX + cpuW / 2, 136);
+
+        // 内存块
+        drawRoundedRect(ctx, cpuX, 200, cpuW, 76, 8);
+        ctx.fillStyle = (activeStep === 1 || activeStep === 2) ? 'rgba(74, 222, 128, 0.16)' : '#0f1622';
+        ctx.fill();
+        ctx.strokeStyle = (activeStep === 1 || activeStep === 2) ? '#4ade80' : '#334663';
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '700 14px "JetBrains Mono", monospace';
+        ctx.fillText('内存 (RAM)', cpuX + cpuW / 2, 232);
+        ctx.fillStyle = '#9ca3af';
+        ctx.font = '11px Inter, sans-serif';
+        ctx.fillText('存放程序指令与数据', cpuX + cpuW / 2, 254);
+
+        // CPU <-> 内存双箭头
+        drawArrow(ctx, leftX + leftW / 2 - 12, 198, leftX + leftW / 2 - 12, 159, activeStep === 1 ? '#58c4dd' : '#64748b', 2);
+        drawArrow(ctx, leftX + leftW / 2 + 12, 159, leftX + leftW / 2 + 12, 198, activeStep === 1 ? '#4ade80' : '#64748b', 2);
+
+        // 右侧：外部设备
+        const rightX = w * 0.56;
+        const rightW = w * 0.38;
+        drawRoundedRect(ctx, rightX, 46, rightW, 250, 12);
+        ctx.fillStyle = 'rgba(20, 27, 38, 0.9)';
+        ctx.fill();
+        ctx.strokeStyle = (activeStep === 0 || activeStep === 2) ? '#f0b429' : '#233044';
+        ctx.lineWidth = (activeStep === 0 || activeStep === 2) ? 2 : 1.2;
+        ctx.stroke();
+
+        ctx.fillStyle = '#9ca3af';
+        ctx.font = '600 11px Inter, sans-serif';
+        ctx.fillText('外部设备 (I/O · 外存 · 网络)', rightX + rightW / 2, 66);
+
+        const extItems = [
+          { y: 82, title: '输入 / 输出设备', sub: '键盘 · 鼠标 · 显示器', active: false },
+          { y: 152, title: '外部存储器', sub: 'HDD / SSD 持久化保存', active: false },
+          { y: 222, title: '网络适配器', sub: '连接其他计算机', active: activeStep === 0 || activeStep === 2 }
+        ];
+        extItems.forEach(function (it) {
+          drawRoundedRect(ctx, rightX + 14, it.y, rightW - 28, 56, 8);
+          ctx.fillStyle = it.active ? 'rgba(240, 180, 41, 0.14)' : '#0f1622';
+          ctx.fill();
+          ctx.strokeStyle = it.active ? '#f0b429' : '#334663';
+          ctx.stroke();
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '600 12px Inter, sans-serif';
+          ctx.fillText(it.title, rightX + rightW / 2, it.y + 22);
+          ctx.fillStyle = '#9ca3af';
+          ctx.font = '10.5px Inter, sans-serif';
+          ctx.fillText(it.sub, rightX + rightW / 2, it.y + 40);
+        });
+
+        // 中间总线双向箭头
+        const midL = leftX + leftW + 4;
+        const midR = rightX - 4;
+        drawArrow(ctx, midR, 145, midL, 145, activeStep === 0 ? '#f0b429' : '#475569', 2);
+        drawArrow(ctx, midL, 215, midR, 215, activeStep === 2 ? '#4ade80' : '#475569', 2);
+
+        // 前三步显示数据传输；第四步等待新请求。
+        let px = 0;
+        let py = 0;
+        let pColor = '#58c4dd';
+        if (activeStep === 0) {
+          px = midR - (midR - midL) * phase;
+          py = 145;
+          pColor = '#f0b429';
+        } else if (activeStep === 1) {
+          px = leftX + leftW / 2 + (phase < 0.5 ? -12 : 12);
+          py = phase < 0.5 ? (200 - (phase * 2) * 44) : (156 + ((phase - 0.5) * 2) * 44);
+          pColor = '#58c4dd';
+        } else if (activeStep === 2) {
+          px = midL + (midR - midL) * phase;
+          py = 215;
+          pColor = '#4ade80';
+        }
+        if (activeStep < 3) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(px, py, 6, 0, Math.PI * 2);
+          ctx.fillStyle = pColor;
+          ctx.shadowColor = pColor;
+          ctx.shadowBlur = 12;
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // 底部 4 步进度指示条
+        const labels = ['① 收请求', '② 查价格', '③ 发响应', '④ 等请求'];
+        const segW = (w - 40) / 4;
+        labels.forEach(function (lb, idx) {
+          const sx = 20 + idx * segW;
+          const isCur = idx === activeStep;
+          ctx.fillStyle = isCur ? '#ffffff' : '#64748b';
+          ctx.font = (isCur ? '700 ' : '500 ') + '11px "JetBrains Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(lb, sx + segW / 2, h - 14);
+        });
+      }
+    }
+
+    // Canvas 1.1 点击命中检测
+    document.getElementById('canvas-1-1').addEventListener('click', function (ev) {
+      if (m11Mode === 'hwloop') return;
+      const rect = this.getBoundingClientRect();
+      const mx = ev.clientX - rect.left;
+      const my = ev.clientY - rect.top;
+      for (let i = 0; i < m11LayerBoxes.length; i++) {
+        const b = m11LayerBoxes[i];
+        if (mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h) {
+          selectM11Layer(b.idx);
+          break;
+        }
+      }
+    });
+
+    // =========================================================================
+    // MODULE 1.2: 无 OS 冲突 vs 设备驱动统一接口
+    // =========================================================================
+    let m12Mode = 'noos';
+    let m12Anim = { active: false, t: 0, mode: 'noos' };
+
+    function setM12Mode(mode) {
+      m12Mode = mode;
+      m12Anim.active = false;
+      m12Anim.t = 0;
+      const bNoos = document.getElementById('m12-btn-noos');
+      const bDrv = document.getElementById('m12-btn-driver');
+      if (mode === 'noos') {
+        bNoos.className = 'rounded-lg border border-accentCoral bg-accentCoral/15 px-3 py-2 text-xs font-semibold text-accentCoral transition';
+        bDrv.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentEmerald/50';
+      } else {
+        bNoos.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentCoral/50';
+        bDrv.className = 'rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3 py-2 text-xs font-semibold text-accentEmerald transition';
+      }
+      drawCanvas12();
+    }
+
+    function fireM12IO() {
+      m12Anim = { active: true, t: 0, mode: m12Mode };
+    }
+
+    function drawCanvas12() {
+      const canvas = document.getElementById('canvas-1-2');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+
+      ctx.clearRect(0, 0, w, h);
+
+      const procXs = [w * 0.2, w * 0.5, w * 0.8];
+      const procW = Math.min(w * 0.22, 120);
+      const procY = 26;
+      const procH = 40;
+
+      // 1. 绘制顶部 3 个进程
+      procXs.forEach(function (cx, i) {
+        drawRoundedRect(ctx, cx - procW / 2, procY, procW, procH, 8);
+        ctx.fillStyle = '#141b26';
+        ctx.fill();
+        ctx.strokeStyle = '#58c4dd';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '700 12.5px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('进程 ' + i, cx, procY + procH / 2);
+      });
+
+      const hwY = 248;
+      const hwH = 48;
+      const hwW = Math.min(w * 0.78, 520);
+      const hwX = (w - hwW) / 2;
+
+      if (m12Mode === 'noos') {
+        // 中间：各自独立的设备调用代码
+        const midY = 122;
+        procXs.forEach(function (cx, i) {
+          drawArrow(ctx, cx, procY + procH + 2, cx, midY - 4, '#94a3b8', 1.5);
+          drawRoundedRect(ctx, cx - procW / 2 - 6, midY, procW + 12, 42, 7);
+          ctx.fillStyle = 'rgba(255, 107, 107, 0.1)';
+          ctx.fill();
+          ctx.strokeStyle = '#ff6b6b';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+          ctx.fillStyle = '#fca5a5';
+          ctx.font = '600 11px Inter, sans-serif';
+          ctx.fillText('自写设备调用代码', cx, midY + 21);
+
+          // 全部直插硬件中心
+          drawArrow(ctx, cx, midY + 44, w / 2 + (i - 1) * 18, hwY - 4, '#ff6b6b', 1.8);
+        });
+
+        // 底部硬件
+        const crashed = m12Anim.active && m12Anim.t >= 0.65;
+        drawRoundedRect(ctx, hwX, hwY, hwW, hwH, 10);
+        ctx.fillStyle = crashed ? 'rgba(255, 107, 107, 0.22)' : '#141b26';
+        ctx.fill();
+        ctx.strokeStyle = crashed ? '#ff6b6b' : '#334663';
+        ctx.lineWidth = crashed ? 2.5 : 1.5;
+        ctx.stroke();
+        ctx.fillStyle = crashed ? '#ff6b6b' : '#e2e8f0';
+        ctx.font = '700 13px "JetBrains Mono", monospace';
+        ctx.fillText(crashed ? '💥 寄存器中的命令被覆盖' : '物理设备（磁盘 / 网卡 / 终端）', w / 2, hwY + hwH / 2);
+
+        // 动画粒子
+        if (m12Anim.active) {
+          const p = Math.min(m12Anim.t / 0.65, 1);
+          procXs.forEach(function (cx, i) {
+            const startX = cx;
+            const startY = procY + procH;
+            const targetX = w / 2 + (i - 1) * 10;
+            const targetY = hwY;
+            const px = startX + (targetX - startX) * p;
+            const py = startY + (targetY - startY) * p;
+
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(px, py, 6, 0, Math.PI * 2);
+            ctx.fillStyle = '#ff6b6b';
+            ctx.shadowColor = '#ff6b6b';
+            ctx.shadowBlur = 12;
+            ctx.fill();
+            ctx.restore();
+          });
+
+          if (crashed) {
+            const burst = (m12Anim.t - 0.65) / 0.35;
+            ctx.save();
+            ctx.strokeStyle = 'rgba(255, 107, 107, ' + Math.max(0, 1 - burst) + ')';
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.arc(w / 2, hwY, 12 + burst * 44, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      } else {
+        // 驱动协调（单队列示例）模式
+        const uniY = 108;
+        const uniW = Math.min(w * 0.78, 520);
+        const uniX = (w - uniW) / 2;
+
+        procXs.forEach(function (cx) {
+          drawArrow(ctx, cx, procY + procH + 2, cx, uniY - 4, '#58c4dd', 1.6);
+        });
+
+        // 统一接口层
+        drawRoundedRect(ctx, uniX, uniY, uniW, 38, 8);
+        ctx.fillStyle = 'rgba(192, 132, 252, 0.14)';
+        ctx.fill();
+        ctx.strokeStyle = '#c084fc';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.fillStyle = '#e9d5ff';
+        ctx.font = '700 12px Inter, sans-serif';
+        ctx.fillText('同类设备的统一接口', w / 2, uniY + 19);
+
+        // 设备驱动程序层
+        const drvY = 166;
+        drawArrow(ctx, w / 2, uniY + 40, w / 2, drvY - 3, '#c084fc', 1.8);
+        drawRoundedRect(ctx, uniX + 24, drvY, uniW - 48, 40, 8);
+        ctx.fillStyle = 'rgba(74, 222, 128, 0.12)';
+        ctx.fill();
+        ctx.strokeStyle = '#4ade80';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        ctx.fillStyle = '#bbf7d0';
+        ctx.font = '700 12px Inter, sans-serif';
+        ctx.fillText('设备驱动（单队列示例）', w / 2, drvY + 20);
+
+        drawArrow(ctx, w / 2, drvY + 42, w / 2, hwY - 4, '#4ade80', 2);
+
+        // 底部硬件
+        const okDone = m12Anim.active && m12Anim.t >= 0.96;
+        drawRoundedRect(ctx, hwX, hwY, hwW, hwH, 10);
+        ctx.fillStyle = okDone ? 'rgba(74, 222, 128, 0.18)' : '#141b26';
+        ctx.fill();
+        ctx.strokeStyle = okDone ? '#4ade80' : '#334663';
+        ctx.lineWidth = okDone ? 2.2 : 1.5;
+        ctx.stroke();
+        ctx.fillStyle = okDone ? '#4ade80' : '#e2e8f0';
+        ctx.font = '700 13px "JetBrains Mono", monospace';
+        ctx.fillText(okDone ? '✅ 单队列已提交 3 个请求' : '物理设备 A ~ F（硬盘 / 网卡 / 终端）', w / 2, hwY + hwH / 2);
+
+        // 串行化安全动画粒子
+        if (m12Anim.active) {
+          for (let i = 0; i < 3; i++) {
+            const t = m12Anim.t;
+            let px, py;
+            if (t < 0.32) {
+              const p1 = t / 0.32;
+              px = procXs[i] + (w / 2 - procXs[i]) * p1 * 0.7;
+              py = (procY + procH) + (uniY + 19 - (procY + procH)) * p1;
+            } else {
+              // 依次错峰穿过驱动抵达硬件
+              const startT = 0.32 + i * 0.16;
+              const localP = Math.max(0, Math.min(1, (t - startT) / 0.32));
+              px = w / 2 + (localP === 0 ? (i - 1) * 26 : 0);
+              py = (uniY + 19) + (hwY - (uniY + 19)) * localP;
+            }
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(px, py, 6, 0, Math.PI * 2);
+            ctx.fillStyle = '#4ade80';
+            ctx.shadowColor = '#4ade80';
+            ctx.shadowBlur = 10;
+            ctx.fill();
+            ctx.restore();
+          }
+        }
+      }
+    }
+
+    // =========================================================================
+    // MODULE 1.3: CPU 特权级壁垒与越权故障注入诊所
+    // =========================================================================
+    let m13Anim = { active: false, type: 'idle', t: 0 };
+
+    function triggerM13(type) {
+      m13Anim = { active: true, type: type, t: 0 };
+      const logBox = document.getElementById('m13-log-box');
+      const statusPill = document.getElementById('m13-status-pill');
+
+      if (type === 'syscall') {
+        statusPill.textContent = 'SYSCALL → RING 0';
+        statusPill.className = 'rounded bg-accentEmerald/15 px-2 py-0.5 font-mono text-[11px] font-bold text-accentEmerald';
+        logBox.innerHTML =
+          '<div class="text-accentEmerald font-bold">[OK] 进程发起合法系统调用 write()</div>' +
+          '<div class="mt-1 text-gray-300">1. x86-64 用户态代码执行 SYSCALL 指令</div>' +
+          '<div class="text-accentViolet">2. CPU 切换到 Ring 0，从内核配置的系统调用入口继续执行</div>' +
+          '<div class="text-gray-300">3. 内核校验合法性 → 驱动写入设备 → 返回用户态</div>';
+        missionState.m2.syscallOk = true;
+        updateMissionUI();
+      } else if (type === 'bypass') {
+        statusPill.textContent = 'TRAP! #GP (SIGSEGV)';
+        statusPill.className = 'rounded bg-accentCoral/20 px-2 py-0.5 font-mono text-[11px] font-bold text-accentCoral';
+        logBox.innerHTML =
+          '<div class="text-accentCoral font-bold">[BLOCKED] 越权故障：试图绕过驱动直访硬件！</div>' +
+          '<div class="mt-1 text-gray-300">1. 用户进程尝试写入未获授权的 I/O 端口</div>' +
+          '<div class="text-accentCoral">2. CPU 检查端口访问权限，触发通用保护异常 (#GP)</div>' +
+          '<div class="text-accentGold">3. Linux 向进程发送 SIGSEGV，默认动作是终止进程。</div>';
+        missionState.m2.faultHit = true;
+        updateMissionUI();
+      } else {
+        statusPill.textContent = 'TRAP! PRIVILEGED OP';
+        statusPill.className = 'rounded bg-accentCoral/20 px-2 py-0.5 font-mono text-[11px] font-bold text-accentCoral';
+        logBox.innerHTML =
+          '<div class="text-accentGold font-bold">[BLOCKED] 越权故障：在 Ring 3 执行 HLT</div>' +
+          '<div class="mt-1 text-gray-300">1. 用户态进程执行 x86 停机指令 HLT</div>' +
+          '<div class="text-accentCoral">2. CPU 检查特权级并触发 #GP，HLT 未生效</div>' +
+          '<div class="text-gray-300">3. Linux 向进程发送 SIGSEGV，默认动作是终止进程。</div>';
+        missionState.m2.faultHit = true;
+        updateMissionUI();
+      }
+      drawCanvas13();
+    }
+
+    function drawCanvas13() {
+      const canvas = document.getElementById('canvas-1-3');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+
+      ctx.clearRect(0, 0, w, h);
+
+      // 上半区：用户模式 User Mode (Ring 3)
+      drawRoundedRect(ctx, 14, 14, w - 28, 128, 12);
+      ctx.fillStyle = 'rgba(88, 196, 221, 0.06)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(88, 196, 221, 0.35)';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      ctx.fillStyle = '#58c4dd';
+      ctx.font = '700 12px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText('USER MODE · 用户模式 (Ring 3 · 特权指令受限)', 26, 34);
+
+      // CPU 模式指示灯（右上角）
+      const inKernel = m13Anim.active && m13Anim.type === 'syscall' && m13Anim.t > 0.25 && m13Anim.t < 0.8;
+      const isTrap = m13Anim.active && (m13Anim.type === 'bypass' || m13Anim.type === 'escalate') && m13Anim.t > 0.35;
+      const lampText = isTrap ? 'CPU: TRAP #GP!' : (inKernel ? 'CPU: KERNEL (Ring 0)' : 'CPU: USER (Ring 3)');
+      const lampColor = isTrap ? '#ff6b6b' : (inKernel ? '#c084fc' : '#58c4dd');
+
+      drawRoundedRect(ctx, w - 178, 22, 154, 24, 6);
+      ctx.fillStyle = 'rgba(7, 10, 15, 0.85)';
+      ctx.fill();
+      ctx.strokeStyle = lampColor;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = lampColor;
+      ctx.font = '700 10.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(lampText, w - 101, 38);
+
+      // 3 个用户进程盒子
+      const pXs = [w * 0.22, w * 0.5, w * 0.78];
+      const pLabels = ['系统调用 (write)', '端口写入 (未授权)', '停机指令 (HLT)'];
+      const pW = Math.min(w * 0.25, 146);
+      pXs.forEach(function (px, idx) {
+        drawRoundedRect(ctx, px - pW / 2, 62, pW, 48, 8);
+        ctx.fillStyle = '#141b26';
+        ctx.fill();
+        ctx.strokeStyle = idx === 0 ? '#58c4dd' : (idx === 1 ? '#ff6b6b' : '#f0b429');
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '600 11.5px Inter, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(pLabels[idx], px, 86);
+      });
+
+      // 中间：CPU 特权级边界与系统调用入口
+      const wallY = 158;
+      const gateX = pXs[0] - 54;
+      const gateW = 108;
+
+      // 闸门
+      drawRoundedRect(ctx, gateX, wallY - 12, gateW, 24, 6);
+      ctx.fillStyle = inKernel ? 'rgba(74, 222, 128, 0.28)' : 'rgba(240, 180, 41, 0.16)';
+      ctx.fill();
+      ctx.strokeStyle = inKernel ? '#4ade80' : '#f0b429';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      ctx.fillStyle = inKernel ? '#4ade80' : '#f0b429';
+      ctx.font = '700 10.5px "JetBrains Mono", monospace';
+      ctx.fillText('Syscall 闸门', pXs[0], wallY + 1);
+
+      // 右侧高压硬壁垒
+      ctx.save();
+      ctx.strokeStyle = isTrap ? '#ff6b6b' : '#f0b429';
+      ctx.lineWidth = isTrap ? 3.5 : 2;
+      ctx.setLineDash([8, 5]);
+      ctx.beginPath();
+      ctx.moveTo(gateX + gateW + 10, wallY);
+      ctx.lineTo(w - 22, wallY);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.fillStyle = isTrap ? '#ff6b6b' : '#9ca3af';
+      ctx.font = '600 10.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('━━ CPU 硬件特权级隔离壁垒（禁止直接穿越）━━', (gateX + gateW + w - 22) / 2, wallY - 10);
+
+      // 下半区：内核模式 Kernel Mode (Ring 0)
+      drawRoundedRect(ctx, 14, 182, w - 28, 162, 12);
+      ctx.fillStyle = 'rgba(192, 132, 252, 0.07)';
+      ctx.fill();
+      ctx.strokeStyle = inKernel ? '#c084fc' : 'rgba(192, 132, 252, 0.35)';
+      ctx.lineWidth = inKernel ? 2 : 1.2;
+      ctx.stroke();
+
+      ctx.fillStyle = '#c084fc';
+      ctx.font = '700 12px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText('KERNEL MODE · 内核模式 (Ring 0 · 处理特权操作)', 26, 202);
+
+      // 内核与设备驱动块
+      drawRoundedRect(ctx, 36, 218, w - 72, 46, 8);
+      ctx.fillStyle = inKernel ? 'rgba(192, 132, 252, 0.22)' : '#141b26';
+      ctx.fill();
+      ctx.strokeStyle = '#c084fc';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '600 12.5px Inter, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('Linux 内核（设备驱动程序 · 进程管理 · 调度器 · 内存管理）', w / 2, 241);
+
+      // 物理硬件块
+      drawRoundedRect(ctx, 36, 284, w - 72, 44, 8);
+      ctx.fillStyle = '#0f1622';
+      ctx.fill();
+      ctx.strokeStyle = '#4ade80';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = '#4ade80';
+      ctx.font = '700 12.5px "JetBrains Mono", monospace';
+      ctx.fillText('物理硬件设备（CPU 寄存器 · 内存 · SSD/HDD · 网卡）', w / 2, 306);
+
+      drawArrow(ctx, w / 2, 265, w / 2, 282, '#4ade80', 1.8);
+
+      // 粒子动画
+      if (m13Anim.active) {
+        const t = m13Anim.t;
+        if (m13Anim.type === 'syscall') {
+          let py;
+          if (t < 0.5) {
+            py = 110 + (t / 0.5) * 180; // 下行穿闸门到硬件
+          } else {
+            py = 290 - ((t - 0.5) / 0.5) * 180; // 返回用户态
+          }
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(pXs[0], py, 7, 0, Math.PI * 2);
+          ctx.fillStyle = '#4ade80';
+          ctx.shadowColor = '#4ade80';
+          ctx.shadowBlur = 14;
+          ctx.fill();
+          ctx.restore();
+        } else {
+          const sx = m13Anim.type === 'bypass' ? pXs[1] : pXs[2];
+          let py;
+          if (t < 0.38) {
+            py = 110 + (t / 0.38) * (wallY - 116);
+          } else {
+            // 撞墙弹回
+            const back = Math.min(1, (t - 0.38) / 0.32);
+            py = (wallY - 6) - back * 28;
+          }
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(sx, py, 7, 0, Math.PI * 2);
+          ctx.fillStyle = '#ff6b6b';
+          ctx.shadowColor = '#ff6b6b';
+          ctx.shadowBlur = 14;
+          ctx.fill();
+          ctx.restore();
+
+          if (t >= 0.35) {
+            const shock = Math.min(1, (t - 0.35) / 0.45);
+            ctx.save();
+            ctx.strokeStyle = 'rgba(255, 107, 107, ' + (1 - shock * 0.7) + ')';
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            ctx.arc(sx, wallY, 8 + shock * 26, 0, Math.PI * 2);
+            ctx.stroke();
+
+            ctx.fillStyle = '#ff6b6b';
+            ctx.font = '700 11px "JetBrains Mono", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText('⛔ SIGSEGV / #GP', sx, wallY + 20);
+            ctx.restore();
+          }
+        }
+      }
+    }
+
+    // =========================================================================
+    // MODULE 1.4: 内核四大子系统全景图 & 诊断任务
+    // =========================================================================
+    let m14Active = 'proc';
+    const m14Meta = {
+      proc: {
+        title: '进程管理系统（Process Management）',
+        tag: '对应课程：L03 进程诞生',
+        desc: 'fork() 创建子进程。子进程可调用 execve() 替换程序映像，PID 保持不变。exit_group() 终止整个线程组。通常父进程随后用 wait() 或 waitpid() 取得退出状态，内核回收剩余的进程记录。'
+      },
+      sched: {
+        title: '进程调度器（Process Scheduler）',
+        tag: '对应课程：L04 ~ L06 调度器篇',
+        desc: '将有限的物理/逻辑 CPU 核心按时间片公平分配给多个进程，并在多核间执行负载均衡，同时平衡吞吐量与延迟。'
+      },
+      mem: {
+        title: '内存管理系统（Memory Management）',
+        tag: '对应课程：L07 ~ L10 内存管理篇',
+        desc: '借助虚拟内存与页表机制，为每个进程提供独立地址空间，实现请求分页、写时复制（CoW）与 Swap 兜底，防止内存踩踏。'
+      },
+      fs: {
+        title: '文件系统与设备驱动（Filesystem & Drivers）',
+        tag: '对应课程：L14 ~ L17 文件系统与外存篇',
+        desc: '向上提供树状目录与 open/read/write 统一接口，向下经由通用块层与设备驱动程序操作 HDD/SSD 外部存储器。'
+      }
+    };
+
+    function selectM14Sub(key) {
+      m14Active = key;
+      ['proc', 'sched', 'mem', 'fs'].forEach(function (k) {
+        const btn = document.getElementById('m14-tab-' + k);
+        if (k === key) {
+          btn.className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-1.5 text-xs font-semibold transition';
+        } else {
+          btn.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 text-xs font-semibold text-gray-300 transition hover:border-accentCyan/50';
+        }
+      });
+      const info = m14Meta[key];
+      document.getElementById('m14-course-tag').textContent = info.tag;
+      document.getElementById('m14-desc-title').textContent = info.title;
+      document.getElementById('m14-desc-body').textContent = info.desc;
+      drawCanvas14();
+    }
+
+    function drawCanvas14() {
+      const canvas = document.getElementById('canvas-1-4');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+
+      ctx.clearRect(0, 0, w, h);
+
+      const isSched = m14Active === 'sched';
+      const isMem = m14Active === 'mem';
+      const isProc = m14Active === 'proc';
+      const isFs = m14Active === 'fs';
+
+      // 左侧区宽度 58%，右侧存储区 34%，中间留 8% 缓冲防重叠
+      const leftX = 20;
+      const leftW = w * 0.56;
+      const rightX = w * 0.66;
+      const rightW = w * 0.31;
+
+      // 1. 顶部 CPU 资源条 (图 1-8)
+      drawRoundedRect(ctx, leftX, 20, leftW, 50, 8);
+      ctx.fillStyle = isSched ? 'rgba(88, 196, 221, 0.14)' : '#141b26';
+      ctx.fill();
+      ctx.strokeStyle = isSched ? '#58c4dd' : '#233044';
+      ctx.lineWidth = isSched ? 2 : 1.2;
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText('CPU 资源（进程调度器分配）', leftX + 10, 35);
+
+      const segs = [
+        { label: 'OS', w: 0.18, c: '#c084fc' },
+        { label: '进程0', w: 0.26, c: '#58c4dd' },
+        { label: '进程1', w: 0.26, c: '#4ade80' },
+        { label: '其他/空闲', w: 0.30, c: '#475569' }
+      ];
+      let sx = leftX + 8;
+      const barW = leftW - 16;
+      segs.forEach(function (s) {
+        const sw = barW * s.w - 3;
+        drawRoundedRect(ctx, sx, 43, sw, 20, 4);
+        ctx.fillStyle = isSched ? s.c : 'rgba(100,116,139,0.25)';
+        ctx.fill();
+        ctx.fillStyle = isSched ? '#0d1117' : '#cbd5e1';
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(s.label, sx + sw / 2, 56);
+        sx += sw + 4;
+      });
+
+      // 2. 中间进程节点
+      const procY = 142;
+      const p0X = leftX + leftW * 0.26;
+      const p1X = leftX + leftW * 0.74;
+      const pBoxW = Math.min(leftW * 0.36, 118);
+
+      [ { x: p0X, name: '进程 0' }, { x: p1X, name: '进程 1' } ].forEach(function (p) {
+        drawRoundedRect(ctx, p.x - pBoxW / 2, procY, pBoxW, 46, 8);
+        ctx.fillStyle = isProc ? 'rgba(88, 196, 221, 0.22)' : '#141b26';
+        ctx.fill();
+        ctx.strokeStyle = isProc ? '#58c4dd' : '#334663';
+        ctx.lineWidth = isProc ? 2.2 : 1.3;
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '700 12.5px Inter, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(p.name, p.x, procY + 23);
+      });
+
+      if (isProc) {
+        drawArrow(ctx, p0X + pBoxW / 2 + 4, procY + 23, p1X - pBoxW / 2 - 4, procY + 23, '#58c4dd', 2);
+        ctx.fillStyle = '#58c4dd';
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('fork()', (p0X + p1X) / 2, procY + 12);
+      }
+
+      // 3. 底部内存资源条
+      const memY = 258;
+      drawRoundedRect(ctx, leftX, memY, leftW, 54, 8);
+      ctx.fillStyle = isMem ? 'rgba(74, 222, 128, 0.14)' : '#141b26';
+      ctx.fill();
+      ctx.strokeStyle = isMem ? '#4ade80' : '#233044';
+      ctx.lineWidth = isMem ? 2 : 1.2;
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText('内存 RAM（内存管理系统分配）', leftX + 10, memY + 16);
+
+      sx = leftX + 8;
+      segs.forEach(function (s) {
+        const sw = barW * s.w - 3;
+        drawRoundedRect(ctx, sx, memY + 25, sw, 20, 4);
+        ctx.fillStyle = isMem ? s.c : 'rgba(100,116,139,0.25)';
+        ctx.fill();
+        ctx.fillStyle = isMem ? '#0d1117' : '#cbd5e1';
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(s.label, sx + sw / 2, memY + 38);
+        sx += sw + 4;
+      });
+
+      // CPU -> 进程 箭头（调度器）
+      drawArrow(ctx, p0X, 72, p0X, procY - 4, isSched ? '#58c4dd' : '#334663', isSched ? 2.4 : 1.4);
+      drawArrow(ctx, p1X, 72, p1X, procY - 4, isSched ? '#58c4dd' : '#334663', isSched ? 2.4 : 1.4);
+
+      // 内存 -> 进程 箭头（内存管理）
+      drawArrow(ctx, p0X, memY - 2, p0X, procY + 48, isMem ? '#4ade80' : '#334663', isMem ? 2.4 : 1.4);
+      drawArrow(ctx, p1X, memY - 2, p1X, procY + 48, isMem ? '#4ade80' : '#334663', isMem ? 2.4 : 1.4);
+
+      // 4. 右侧：文件系统 → 外存驱动 → 外部存储器 (图 1-10)
+      drawRoundedRect(ctx, rightX, 20, rightW, 292, 10);
+      ctx.fillStyle = isFs ? 'rgba(192, 132, 252, 0.08)' : 'rgba(20, 27, 38, 0.7)';
+      ctx.fill();
+      ctx.strokeStyle = isFs ? '#c084fc' : '#233044';
+      ctx.lineWidth = isFs ? 2 : 1.2;
+      ctx.stroke();
+
+      ctx.fillStyle = isFs ? '#c084fc' : '#9ca3af';
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('持久化存储链路', rightX + rightW / 2, 40);
+
+      const fsBoxes = [
+        { y: 60, h: 52, title: '文件系统', sub: 'ext4 / XFS / Btrfs', c: '#c084fc' },
+        { y: 142, h: 52, title: '外存设备驱动', sub: '通用块层 + 驱动', c: '#f0b429' },
+        { y: 224, h: 66, title: '外部存储器', sub: 'HDD / SSD', c: '#4ade80' }
+      ];
+      fsBoxes.forEach(function (b, idx) {
+        drawRoundedRect(ctx, rightX + 12, b.y, rightW - 24, b.h, 8);
+        ctx.fillStyle = isFs ? 'rgba(15, 22, 34, 0.95)' : '#0f1622';
+        ctx.fill();
+        ctx.strokeStyle = isFs ? b.c : '#334663';
+        ctx.lineWidth = isFs ? 1.8 : 1.2;
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '700 12px Inter, sans-serif';
+        ctx.fillText(b.title, rightX + rightW / 2, b.y + 20);
+        ctx.fillStyle = '#9ca3af';
+        ctx.font = '10.5px "JetBrains Mono", monospace';
+        ctx.fillText(b.sub, rightX + rightW / 2, b.y + 39);
+        if (idx < 2) {
+          drawArrow(ctx, rightX + rightW / 2, b.y + b.h + 2, rightX + rightW / 2, fsBoxes[idx + 1].y - 3, isFs ? b.c : '#475569', isFs ? 2 : 1.4);
+        }
+      });
+
+      // 进程 -> 文件系统连线
+      drawArrow(ctx, leftX + leftW + 4, procY + 23, rightX + 8, 86, isFs ? '#c084fc' : '#475569', isFs ? 2.4 : 1.4);
+      // 内存 <-> 外部存储器交换连线
+      drawArrow(ctx, leftX + leftW + 4, memY + 26, rightX + 8, 258, (isMem || isFs) ? '#f0b429' : '#475569', (isMem || isFs) ? 2 : 1.2);
+    }
+
+    // 任务 #3 诊断答题逻辑
+    const diagAnswers = ['sched', 'mem', 'fs'];
+    const diagExplains = [
+      '✅ 正确！进程调度器决定每个时间片由哪个进程使用 CPU。',
+      '✅ 正确！内存管理系统通过虚拟内存与页表隔离各进程空间。',
+      '✅ 正确！文件系统将原始磁盘块抽象为目录与文件名。'
+    ];
+
+    function answerDiag(idx, choice, btnEl) {
+      if (missionState.m3.solved[idx]) return;
+      const fb = document.getElementById('diag-fb-' + idx);
+      const card = btnEl.closest('[data-diag]');
+      const allBtns = card.querySelectorAll('.diag-btn');
+      const correct = choice === diagAnswers[idx];
+      allBtns.forEach(function (b) {
+        b.disabled = correct;
+        b.className = 'diag-btn rounded border border-borderDark bg-panelDark px-2.5 py-1.5 text-xs text-gray-300 transition hover:border-accentCyan';
+      });
+      if (correct) {
+        btnEl.className = 'diag-btn rounded border border-accentEmerald bg-accentEmerald/15 px-2.5 py-1.5 text-xs font-bold text-accentEmerald transition';
+        fb.textContent = diagExplains[idx];
+        fb.className = 'mt-2 min-h-[18px] font-mono text-[11px] text-accentEmerald';
+        missionState.m3.solved[idx] = true;
+      } else {
+        btnEl.className = 'diag-btn rounded border border-accentCoral bg-accentCoral/15 px-2.5 py-1.5 text-xs font-bold text-accentCoral transition';
+        fb.textContent = '❌ 再想想：观察上方画布中各子系统连线！';
+        fb.className = 'mt-2 min-h-[18px] font-mono text-[11px] text-accentCoral';
+      }
+      updateMissionUI();
+    }
+
+    // =========================================================================
+    // MODULE 1.5 Part A: CLI 终端模拟器
+    // =========================================================================
+    const cliPresets = {
+      uname: {
+        out: [
+          '$ uname -a && lscpu | head -n 6',
+          'Linux work-node 5.15.0-91-generic #101-Ubuntu SMP x86_64 GNU/Linux',
+          'Architecture:            x86_64',
+          'CPU op-mode(s):          32-bit, 64-bit',
+          'CPU(s):                  8',
+          'Model name:              AMD Ryzen 7 1800X Eight-Core Processor'
+        ].join('\n'),
+        exp: '💡 解读：uname 展示运行在 Ring 0 的 Linux 内核版本，lscpu 展示底层狭义计算机的核心硬件规格。'
+      },
+      dev: {
+        out: [
+          '$ ls -l /dev/sda /dev/tty',
+          'brw-rw---- 1 root disk 8, 0 Nov 27 08:30 /dev/sda',
+          'crw-rw-rw- 1 root tty  5, 0 Nov 27 08:30 /dev/tty'
+        ].join('\n'),
+        exp: '💡 解读：Linux 通过设备驱动把块设备（b 开头的硬盘 /dev/sda）与字符设备（c 开头的终端 /dev/tty）统一抽象为 /dev 下的设备文件。'
+      },
+      ps: {
+        out: [
+          '$ ps aux | head -n 6',
+          'USER       PID %CPU %MEM    VSZ   RSS TTY      STAT COMMAND',
+          'root         1  0.0  0.1 168940 11240 ?        Ss   /sbin/init',
+          'root         2  0.0  0.0      0     0 ?        S    [kthreadd]',
+          'www-data  1042  0.2  0.5  54120 18420 ?        S    nginx: worker process',
+          'ubuntu    2318  0.0  0.1  10248  5120 pts/0    Ss   -bash'
+        ].join('\n'),
+        exp: '💡 解读：操作系统中同时存在 init、中间件（nginx）与用户态工具（bash）等多个并发进程，它们全部在内核调度下运行。'
+      },
+      illegal: {
+        out: [
+          '$ ./ring_trap_demo',
+          '[Ring 3] 准备尝试直接执行 x86 特权指令 hlt（停机指令）...',
+          'Segmentation fault (core dumped)',
+          '$ dmesg | tail -n 1',
+          '[ 1482.319044] traps: ring_trap_demo[4821] general protection fault ip:55a8f1201169'
+        ].join('\n'),
+        exp: '💡 解读：这里模拟 x86 Linux 的运行结果。Ring 3 执行 HLT 会触发 #GP，Linux 向进程发送 SIGSEGV。转储提示和内核日志取决于系统配置。'
+      }
+    };
+
+    function runCliCmd(key) {
+      const data = cliPresets[key];
+      document.getElementById('cli-output').textContent = data.out;
+      document.getElementById('cli-explain').textContent = data.exp;
+    }
+
+    // =========================================================================
+    // MODULE 1.5 Part B: 安全代码库（字符串数组 + .textContent）
+    // =========================================================================
+    const codeRepo = {
+      ring_trap: [
+        '/* ring_trap_demo.c',
+        ' * 实验目的：观察 x86 Linux 如何处理用户态 HLT 指令（其他架构会提示跳过）',
+        ' * 编译运行：gcc -o ring_trap_demo ring_trap_demo.c && ./ring_trap_demo',
+        ' */',
+        '#include <stdio.h>',
+        '#include <stdlib.h>',
+        '',
+        'int main(void) {',
+        '#if defined(__x86_64__) || defined(__i386__)',
+        '    puts("[Ring 3] 准备尝试直接执行 x86 特权指令 hlt（停机指令）...");',
+        '    fflush(stdout);',
+        '',
+        '    /* 在 Ring 3 执行 HLT 会触发 #GP，Linux 随后发送 SIGSEGV。 */',
+        '    __asm__ __volatile__("hlt");',
+        '    return EXIT_FAILURE; /* 预期在上一行因信号终止 */',
+        '#else',
+        '    puts("跳过实验：本实验仅适用于 x86 Linux。");',
+        '    return EXIT_SUCCESS;',
+        '#endif',
+        '}'
+      ].join('\n'),
+      syscall_boundary: [
+        '/* syscall_boundary.c',
+        ' * 实验目的：演示用户进程如何通过系统调用 write() 合法穿越边界输出数据',
+        ' * 编译运行：gcc -o syscall_boundary syscall_boundary.c && strace ./syscall_boundary',
+        ' */',
+        '#include <unistd.h>',
+        '#include <string.h>',
+        '#include <stdlib.h>',
+        '',
+        'int main(void) {',
+        '    const char *msg = "[User -> Kernel] 通过 write() 系统调用安全操作终端设备\\n";',
+        '',
+        '    /* 文件描述符 1 代表标准输出（通常关联当前终端字符设备）。',
+        '     * glibc 的 write() 包装函数会发起系统调用，CPU 切至内核模式完成输出。',
+        '     */',
+        '    ssize_t written = write(STDOUT_FILENO, msg, strlen(msg));',
+        '    if (written == -1) {',
+        '        return EXIT_FAILURE;',
+        '    }',
+        '    return EXIT_SUCCESS;',
+        '}'
+      ].join('\n'),
+      inspect_os: [
+        '#!/bin/bash',
+        '# inspect_os_layers.sh',
+        '# 一键探查本机 Linux 内核、已加载设备驱动与硬件拓扑',
+        '',
+        'echo "=== 1. Linux 内核版本 (Kernel Mode 核心) ==="',
+        'uname -srm',
+        '',
+        'echo ""',
+        'echo "=== 2. 已加载的部分内核设备驱动模块 (lsmod) ==="',
+        'lsmod | head -n 8',
+        '',
+        'echo ""',
+        'echo "=== 3. 硬件块设备与字符设备抽象 (/dev) ==="',
+        'ls -l /dev/tty /dev/null',
+        '',
+        'echo ""',
+        'echo "=== 4. 用户态工具依赖的 C 标准库 (OS = 内核 + 用户态库) ==="',
+        'ldd /bin/echo'
+      ].join('\n')
+    };
+
+    let currentCodeKey = 'ring_trap';
+
+    function switchCodeTab(key) {
+      currentCodeKey = key;
+      ['ring_trap', 'syscall_boundary', 'inspect_os'].forEach(function (k) {
+        const el = document.getElementById('code-tab-' + k);
+        if (k === key) {
+          el.className = 'code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition';
+        } else {
+          el.className = 'px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200';
+        }
+      });
+      document.getElementById('code-display').textContent = codeRepo[key];
+    }
+
+    let copyFeedbackTimer;
+
+    function copyCurrentCode() {
+      const text = codeRepo[currentCodeKey];
+      const btn = document.getElementById('copy-code-btn');
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      let copied = false;
+      try {
+        ta.select();
+        copied = document.execCommand('copy');
+      } catch {
+        copied = false;
+      } finally {
+        document.body.removeChild(ta);
+      }
+      if (copied) {
+        btn.textContent = '✅ 已复制到剪贴板';
+        btn.className = 'rounded-lg border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-semibold text-accentEmerald transition';
+      } else {
+        btn.textContent = '⚠️ 请手动选择复制';
+        btn.className = 'rounded-lg border border-accentGold/50 bg-accentGold/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentGold transition';
+      }
+      clearTimeout(copyFeedbackTimer);
+      copyFeedbackTimer = setTimeout(function () {
+        btn.textContent = '📋 一键复制代码';
+        btn.className = 'rounded-lg border border-accentCyan/40 bg-accentCyan/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/20';
+      }, 2000);
+    }
+
+    // =========================================================================
+    // MODULE 1.5 Part C: 5 题互动测验
+    // =========================================================================
+    const quizData = [
+      {
+        q: '1. 为什么作者武内觉在前言中强调不能只停留在“漂亮的分层模型（图 0-1）”？',
+        options: [
+          'A. 因为现代 Linux 已经取消了库和内核的分层设计',
+          'B. 因为现实中应用、库、内核与硬件存在复杂跨层关联，只懂一层无法解决棘手问题',
+          'C. 因为应用程序开发者必须用汇编直接操作硬件设备',
+          'D. 因为中间件完全取代了操作系统的功能'
+        ],
+        ans: 1,
+        exp: '现实中的计算机系统各层盘根错节（图 0-2），掌握 OS 与硬件原理能让你根据硬件特性设计软件、合理定指标并冷静排障。'
+      },
+      {
+        q: '2. Linux 将设备访问整合进“设备驱动程序”并对同类设备提供统一接口，以下哪项不是其直接收益？',
+        options: [
+          'A. 应用程序开发者无需精通各种型号硬件的底层调用方法',
+          'B. 由驱动协调向同一设备提交的命令',
+          'C. 让普通用户进程可以绕过内核直接读写磁盘扇区以提升速度',
+          'D. 大幅降低软件开发成本并屏蔽不同厂商硬件差异'
+        ],
+        ans: 2,
+        exp: '统一接口屏蔽设备差异，驱动协调命令提交。对同一文件位置的更新顺序仍需由应用协调。'
+      },
+      {
+        q: '3. x86 Linux 用户进程在 Ring 3 执行 HLT 时会发生什么？',
+        options: [
+          'A. 只要程序员在 C 代码里加个权限标志就能成功',
+          'B. CPU 触发通用保护异常，Linux 向进程发送 SIGSEGV',
+          'C. 只有在开启防火墙时才会被拦截',
+          'D. 内核会忽略该请求并让进程继续执行下一行代码'
+        ],
+        ans: 1,
+        exp: 'HLT 要求 Ring 0。在 Ring 3 执行时，处理器通过异常入口将控制交给内核，进程默认因 SIGSEGV 终止。'
+      },
+      {
+        q: '4. 关于“操作系统（OS）”与“内核（Kernel）”的关系，以下哪种说法最准确？',
+        options: [
+          'A. OS 就等同于内核，两者只是不同叫法',
+          'B. 内核运行在用户模式下，OS 运行在内核模式下',
+          'C. OS 并不单指内核，而是由内核加上大量运行在用户模式下的库（如 glibc）和工具程序构成',
+          'D. 只有数据库和 Web 服务器才属于 OS'
+        ],
+        ans: 2,
+        exp: '原书第 1 章明确指出：OS 并不单指内核，它是由内核与许多在用户模式下运行的库和程序共同构成的。'
+      },
+      {
+        q: '5. 计算机开机启动并访问持久化数据时，以下哪条链路描述正确？',
+        options: [
+          'A. 直接从 CPU 寄存器启动 OS，普通进程通常直接按扇区号读写硬盘',
+          'B. BIOS/UEFI 初始化硬件 → 引导程序选择 OS → 从外存读取 OS；进程通常经文件系统访问外存',
+          'C. 内存断电不会丢失数据，所以不需要外部存储器',
+          'D. 文件系统运行在用户模式下，无需经过设备驱动程序'
+        ],
+        ans: 1,
+        exp: '开机时先由 BIOS/UEFI 初始化硬件、引导程序选择并从外存加载 OS；运行时进程通常经由内核态的文件系统简化外存访问。'
+      }
+    ];
+
+    const quizAnswered = {};
+
+    function renderQuiz() {
+      const container = document.getElementById('quiz-container');
+      container.innerHTML = '';
+      quizData.forEach(function (item, qIdx) {
+        const card = document.createElement('div');
+        card.className = 'rounded-xl border border-borderDark bg-cardDark p-4';
+
+        const qTitle = document.createElement('div');
+        qTitle.className = 'mb-3 text-sm font-semibold text-white';
+        qTitle.textContent = item.q;
+        card.appendChild(qTitle);
+
+        const optsWrap = document.createElement('div');
+        optsWrap.className = 'space-y-2';
+
+        const fb = document.createElement('div');
+        fb.id = 'quiz-fb-' + qIdx;
+        fb.className = 'mt-3 hidden rounded-lg border p-3 text-xs leading-relaxed';
+
+        item.options.forEach(function (optText, oIdx) {
+          const btn = document.createElement('button');
+          btn.className = 'w-full rounded-lg border border-borderDark bg-panelDark px-3.5 py-2.5 text-left text-xs text-gray-300 transition hover:border-accentCyan/60 hover:text-white';
+          btn.textContent = optText;
+          btn.onclick = function () {
+            if (quizAnswered[qIdx] !== undefined) return;
+            quizAnswered[qIdx] = (oIdx === item.ans);
+
+            const siblings = optsWrap.querySelectorAll('button');
+            siblings.forEach(function (b, bi) {
+              b.disabled = true;
+              if (bi === item.ans) {
+                b.className = 'w-full rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentEmerald';
+              } else if (bi === oIdx && oIdx !== item.ans) {
+                b.className = 'w-full rounded-lg border border-accentCoral bg-accentCoral/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentCoral';
+              } else {
+                b.className = 'w-full rounded-lg border border-borderDark/60 bg-panelDark/50 px-3.5 py-2.5 text-left text-xs text-gray-500';
+              }
+            });
+
+            fb.classList.remove('hidden');
+            if (oIdx === item.ans) {
+              fb.className = 'mt-3 rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-3 text-xs leading-relaxed text-emerald-200';
+              fb.textContent = '✅ 回答正确！' + item.exp;
+            } else {
+              fb.className = 'mt-3 rounded-lg border border-accentCoral/40 bg-accentCoral/10 p-3 text-xs leading-relaxed text-red-200';
+              fb.textContent = '❌ 回答有误。解析：' + item.exp;
+            }
+
+            const score = Object.values(quizAnswered).filter(Boolean).length;
+            const scoreBadge = document.getElementById('quiz-score-badge');
+            scoreBadge.textContent = '得分: ' + score + ' / ' + quizData.length;
+            if (score === quizData.length) {
+              scoreBadge.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3.5 py-1 font-mono text-xs font-bold text-accentEmerald';
+            }
+          };
+          optsWrap.appendChild(btn);
+        });
+
+        card.appendChild(optsWrap);
+        card.appendChild(fb);
+        container.appendChild(card);
+      });
+    }
+
+    // =========================================================================
+    // 主动画循环与全量初始化
+    // =========================================================================
+    let lastHwStep = -1;
+
+    function mainAnimationLoop() {
+      // 1.1 请求数据流动画
+      if (m11Mode === 'hwloop') {
+        m11LoopTick = (m11LoopTick + 1) % 360;
+        const curStep = Math.floor((m11LoopTick / 90) % 4);
+        if (curStep !== lastHwStep) {
+          lastHwStep = curStep;
+          updateM11Inspector();
+        }
+        drawCanvas11();
+      }
+
+      // 1.2 无 OS 冲突 / 驱动排队动画
+      if (m12Anim.active) {
+        m12Anim.t += 0.015;
+        drawCanvas12();
+        if (m12Anim.t >= 1) {
+          m12Anim.active = false;
+          if (m12Anim.mode === 'noos') {
+            missionState.m1.noosHit = true;
+          } else {
+            missionState.m1.driverSafe = true;
+          }
+          updateMissionUI();
+        }
+      }
+
+      // 1.3 特权级动画
+      if (m13Anim.active) {
+        m13Anim.t += 0.016;
+        drawCanvas13();
+        if (m13Anim.t >= 1) {
+          m13Anim.active = false;
+        }
+      }
+
+      requestAnimationFrame(mainAnimationLoop);
+    }
+
+    function redrawAllCanvases() {
+      drawCanvas11();
+      drawCanvas12();
+      drawCanvas13();
+      drawCanvas14();
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+      selectM11Layer(0);
+      setM12Mode('noos');
+      selectM14Sub('proc');
+      runCliCmd('uname');
+      switchCodeTab('ring_trap');
+      renderQuiz();
+      redrawAllCanvases();
+      requestAnimationFrame(mainAnimationLoop);
+
+      window.addEventListener('resize', function () {
+        redrawAllCanvases();
+      });
+    });
+  </script>
+</body>
+</html>

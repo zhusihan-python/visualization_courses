@@ -1,0 +1,1942 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>L15：崩溃一致性：日志、CoW 与 fsck | How Linux Works 可视化互动课程</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            bgDark: '#0d1117',
+            cardDark: '#141b26',
+            panelDark: '#0f1622',
+            termDark: '#070a0f',
+            borderDark: '#233044',
+            accentCyan: '#58c4dd',
+            accentGold: '#f0b429',
+            accentEmerald: '#4ade80',
+            accentCoral: '#ff6b6b',
+            accentViolet: '#c084fc'
+          },
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+            mono: ['JetBrains Mono', 'Fira Code', 'Consolas', 'ui-monospace', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      background-color: #0d1117;
+      color: #c9d1d9;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    }
+    /* 自定义 8px 暗色细滚动条 */
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0d1117;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #233044;
+      border-radius: 4px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #334663;
+    }
+    .glow-cyan { box-shadow: 0 0 18px rgba(88, 196, 221, 0.16); }
+    .glow-gold { box-shadow: 0 0 18px rgba(240, 180, 41, 0.16); }
+    .glow-emerald { box-shadow: 0 0 18px rgba(74, 222, 128, 0.18); }
+    .glow-violet { box-shadow: 0 0 18px rgba(192, 132, 252, 0.16); }
+    .glow-coral { box-shadow: 0 0 18px rgba(255, 107, 107, 0.18); }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.25); }
+    }
+    .pulse-dot {
+      animation: pulseDot 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    }
+    canvas {
+      min-width: 800px;
+      display: block;
+      width: 100%;
+    }
+    .tab-btn-active {
+      background-color: rgba(88, 196, 221, 0.16);
+      border-color: #58c4dd;
+      color: #58c4dd;
+    }
+    .code-tab-active {
+      background-color: #141b26;
+      color: #58c4dd;
+      border-bottom: 2px solid #58c4dd;
+    }
+    input[type="range"] {
+      accent-color: #f0b429;
+    }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-accentCyan/30 selection:text-white">
+
+  <!-- ===================================================================== -->
+  <!-- 1. 吸顶导航栏 (Sticky Header)                                          -->
+  <!-- ===================================================================== -->
+  <header class="sticky top-0 z-50 border-b border-borderDark bg-bgDark/90 backdrop-blur-md">
+    <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+      <div class="flex items-center gap-3">
+        <span class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-2.5 py-0.5 font-mono text-xs font-bold tracking-wider text-accentCyan">
+          L15
+        </span>
+        <span class="text-sm font-bold text-white sm:text-base">
+          崩溃一致性：日志、CoW 与 fsck
+        </span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 sm:gap-4">
+        <nav class="hidden items-center gap-3 text-xs font-medium text-gray-400 md:flex">
+          <a href="#sec-15-1" class="transition hover:text-accentCyan">15.1 不一致灾难</a>
+          <a href="#sec-15-2" class="transition hover:text-accentCyan">15.2 日志护盾</a>
+          <a href="#sec-15-3" class="transition hover:text-accentCyan">15.3 写时复制</a>
+          <a href="#sec-15-4" class="transition hover:text-accentCyan">15.4 fsck 与备份</a>
+          <a href="#sec-15-5" class="transition hover:text-accentCyan">15.5 实战测验</a>
+        </nav>
+        <div id="header-mission-pill" class="flex items-center gap-1.5 rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold transition-all duration-300">
+          <span id="header-mission-dot" class="h-2 w-2 rounded-full bg-accentGold"></span>
+          <span id="header-mission-text">实验任务: 0 / 3</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ===================================================================== -->
+  <!-- 2. 首屏概览区 (Hero Section)                                           -->
+  <!-- ===================================================================== -->
+  <section class="relative overflow-hidden border-b border-borderDark bg-gradient-to-b from-[#111927] via-bgDark to-bgDark">
+    <div class="pointer-events-none absolute -left-24 -top-24 h-80 w-80 rounded-full bg-accentCoral/10 blur-3xl"></div>
+    <div class="pointer-events-none absolute -right-24 top-10 h-80 w-80 rounded-full bg-accentViolet/10 blur-3xl"></div>
+
+    <div class="relative mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16">
+      <div class="mb-4 inline-flex items-center gap-2 rounded-full border border-borderDark bg-cardDark/80 px-3.5 py-1.5 font-mono text-xs text-accentCyan">
+        <span class="pulse-dot h-2 w-2 rounded-full bg-accentCyan"></span>
+        <span>第五篇 · 文件系统与外部存储器 · 原书 7.4 ~ 7.8</span>
+      </div>
+
+      <h1 class="mb-4 text-3xl font-extrabold tracking-tight text-white sm:text-4xl lg:text-5xl">
+        崩溃一致性：日志、CoW 与 fsck
+        <span class="mt-2 block bg-gradient-to-r from-accentCoral via-accentGold to-accentEmerald bg-clip-text text-xl font-bold text-transparent sm:text-2xl lg:text-3xl">
+          —— 写入中途突然拔掉电源，文件系统如何死里逃生？
+        </span>
+      </h1>
+      <p class="mb-8 max-w-3xl text-sm leading-relaxed text-gray-300 sm:text-base">
+        为什么一次看似平平无奇的目录移动 <span class="font-mono text-accentGold">mv /bar /foo</span>，如果在中途遭遇突然断电，竟可能撕裂整个目录树导致重启后无法挂载？本讲通过 4 组高分屏互动实验，带你亲手“拔掉电源”，直观对比 <strong>ext4/XFS 元数据日志</strong> 与 <strong>Btrfs 写时复制（CoW）</strong> 两大防崩溃绝技，并拆穿把 <span class="font-mono text-accentCoral">fsck</span> 当救命稻草的致命误区。
+      </p>
+
+      <!-- 4 张 KPI 黄金胶囊卡片 -->
+      <div class="mb-8 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="glow-gold rounded-xl border border-accentGold/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentGold">Atomic Operation</div>
+          <div class="text-lg font-bold text-white">一次移动涉及多个目录项</div>
+          <p class="mt-1 text-xs text-gray-400">在本例中，若没有崩溃保护，只有一个目录的更新落盘时断电会留下半成品</p>
+        </div>
+        <div class="glow-violet rounded-xl border border-accentViolet/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentViolet">Journaling (ext4 / XFS)</div>
+          <div class="text-lg font-bold text-white">先提交日志，再写回</div>
+          <p class="mt-1 text-xs text-gray-400">提交前断电可保留旧目录；提交后断电可重放日志，完成目录更新</p>
+        </div>
+        <div class="glow-emerald rounded-xl border border-accentEmerald/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentEmerald">Copy-on-Write (Btrfs)</div>
+          <div class="text-lg font-bold text-white">写新位置 + 原子换指针</div>
+          <p class="mt-1 text-xs text-gray-400">先写新树，再提交新树根；重启使用最后一次成功提交的目录树。</p>
+        </div>
+        <div class="glow-coral rounded-xl border border-accentCoral/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentCoral">Ultimate Rule</div>
+          <div class="text-lg font-bold text-white">fsck 修复结构一致性</div>
+          <p class="mt-1 text-xs text-gray-400">修复后的目录位置和文件内容仍可能与预期不同，备份可用于还原</p>
+        </div>
+      </div>
+
+      <!-- 5 步快速导航条 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark/90 p-3">
+        <div class="mb-2 flex items-center justify-between px-1">
+          <span class="font-mono text-xs text-gray-400">本讲探索路线（点击直达对应实验模块）</span>
+          <span class="font-mono text-xs text-accentCyan">4 个高分屏画布 · 3 项自动通关任务</span>
+        </div>
+        <div class="grid grid-cols-2 gap-2 sm:grid-cols-5">
+          <a href="#sec-15-1" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCoral/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCoral/15 font-mono font-bold text-accentCoral">1</span>
+            <span class="truncate text-gray-200 group-hover:text-white">mv 断电不一致</span>
+          </a>
+          <a href="#sec-15-2" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentViolet/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentViolet/15 font-mono font-bold text-accentViolet">2</span>
+            <span class="truncate text-gray-200 group-hover:text-white">Journaling 日志</span>
+          </a>
+          <a href="#sec-15-3" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentEmerald/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentEmerald/15 font-mono font-bold text-accentEmerald">3</span>
+            <span class="truncate text-gray-200 group-hover:text-white">Btrfs 写时复制</span>
+          </a>
+          <a href="#sec-15-4" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentGold/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentGold/15 font-mono font-bold text-accentGold">4</span>
+            <span class="truncate text-gray-200 group-hover:text-white">fsck 与停机估算</span>
+          </a>
+          <a href="#sec-15-5" class="col-span-2 group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCyan/60 sm:col-span-1">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCyan/15 font-mono font-bold text-accentCyan">5</span>
+            <span class="truncate text-gray-200 group-hover:text-white">CLI 源码与测验</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- 主体实验模块容器                                                        -->
+  <!-- ===================================================================== -->
+  <main class="mx-auto max-w-6xl space-y-10 px-4 py-10 sm:px-6">
+
+    <!-- =================================================================== -->
+    <!-- Module 15.1: 文件系统不一致 —— mv /bar /foo 的中途断电灾难             -->
+    <!-- =================================================================== -->
+    <section id="sec-15-1" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentCoral/15 px-2 py-0.5 font-mono text-xs font-bold text-accentCoral">MODULE 15.1</span>
+          <span class="font-mono text-xs text-gray-400">原书 7.4 节 · 图 7-9 ~ 图 7-11</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">文件系统不一致 —— mv /bar /foo 的中途断电灾难</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          把目录 <span class="font-mono text-accentGold">/bar</span> 移动到 <span class="font-mono text-accentCyan">/foo</span> 下，看似一步完成，在同一文件系统中需要更新多个目录项。这里模拟没有崩溃保护的情况，只画出两个父目录的变化。可在每一步断电，比较重启后的目录树。
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Canvas 1 + 4 步控制 + 强制断电按钮 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap gap-2">
+            <button id="m151-s1" onclick="setM151Step(1)" class="tab-btn-active rounded-lg border border-accentCyan px-2.5 py-1.5 font-mono text-xs font-semibold transition">① 初始状态</button>
+            <button id="m151-s2" onclick="setM151Step(2)" class="rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentGold">② 建 foo→bar 链接</button>
+            <button id="m151-s3" onclick="setM151Step(3)" class="rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan">③ 删 root→bar 链接</button>
+            <button id="m151-s4" onclick="setM151Step(4)" class="rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentEmerald">④ 移动完成</button>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button id="m151-auto-btn" onclick="toggleM151Auto()" class="rounded-lg border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-bold text-accentEmerald transition hover:bg-accentEmerald/25">▶ 自动播放</button>
+            <button onclick="setM151Step(1)" class="rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs text-gray-400 hover:text-white">↺ 重置</button>
+            <button onclick="triggerM151PowerCut()" class="rounded-lg border border-accentCoral bg-accentCoral/25 px-3.5 py-1.5 font-mono text-xs font-bold text-white shadow transition hover:bg-accentCoral/40 active:scale-95">
+              ⚡ 在当前步骤断电
+            </button>
+          </div>
+        </div>
+
+        <!-- Canvas #1 -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-15-1" class="h-[310px]"></canvas>
+        </div>
+
+        <div id="m151-desc-bar" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300"></div>
+
+        <!-- 断电后弹出的三大后果卡片 -->
+        <div id="m151-consequence-card" class="mt-4 hidden rounded-xl border border-accentCoral/60 bg-accentCoral/10 p-4">
+          <div class="mb-2 font-mono text-xs font-bold text-accentCoral">🚨 文件系统不一致的三大严重后果（原书 7.4 节）</div>
+          <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-3 text-xs">
+            <div class="rounded-lg border border-accentCoral/30 bg-termDark/80 p-3">
+              <div class="font-bold text-accentCoral">1. 启动/挂载彻底失败</div>
+              <p class="mt-1 text-gray-300">严重的不一致可能导致挂载失败，需要离线检查。</p>
+            </div>
+            <div class="rounded-lg border border-accentGold/30 bg-termDark/80 p-3">
+              <div class="font-bold text-accentGold">2. 强制以只读 (ro) 重新挂载</div>
+              <p class="mt-1 text-gray-300">运行中检出错误时，文件系统可按配置重新挂载为只读，后续写入会失败。</p>
+            </div>
+            <div class="rounded-lg border border-accentCoral/30 bg-termDark/80 p-3">
+              <div class="font-bold text-white">3. 最坏导致系统级出错</div>
+              <p class="mt-1 text-gray-300">若不一致波及关键系统目录或根分区元数据，甚至直接引发内核报错与整机宕机。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Part B: 原理解析卡片 -->
+      <div class="rounded-xl border border-accentGold/35 bg-panelDark p-4">
+        <div class="mb-1.5 font-mono text-xs font-bold text-accentGold">⚙️ 核心原理解析：为什么“原子操作”会被断电劈成两半？</div>
+        <p class="text-xs leading-relaxed text-gray-300">
+          同一文件系统内的目录移动，对正在访问目录的进程表现为一次改名。为了让断电重启后也看到完整结果，文件系统还要协调磁盘上多个位置的更新。在这个简化模型里，先写入新目录项，再移除旧目录项；若只有第一项已经落盘，重启后两个父目录都会指向同一个子目录 bar。
+        </p>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 15.2: 日志（Journaling）—— ext4 与 XFS 如何恢复目录更新             -->
+    <!-- =================================================================== -->
+    <section id="sec-15-2" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentViolet/15 px-2 py-0.5 font-mono text-xs font-bold text-accentViolet">MODULE 15.2</span>
+          <span class="font-mono text-xs text-gray-400">原书 7.5 节 · 图 7-12 ~ 图 7-14</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">日志（Journaling）—— ext4 与 XFS 如何恢复目录更新</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          以一次目录移动为例：先把元数据变更写入磁盘日志并提交，再将变更写回目录块。重启时，有效的提交记录决定哪些事务可以重放。图中用两条目录变化表示这次事务；这里讨论的是目录结构，应用最近写入的文件内容还可能丢失。
+        </p>
+      </div>
+
+      <!-- Part A: 3 剧本 Tab + 步进控制 + High-DPI Canvas 2 (双区留白) -->
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap gap-2">
+            <button id="m152-sc-normal" onclick="setM152Scenario('normal')" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-2 text-xs font-semibold transition">
+              📋 剧本 1：正常 6 步提交（图 7-12）
+            </button>
+            <button id="m152-sc-cutA" onclick="setM152Scenario('cutA')" class="rounded-lg border border-accentGold/50 bg-accentGold/10 px-3 py-2 text-xs font-bold text-accentGold transition hover:bg-accentGold/20">
+              ⚡ 剧本 2：断电点 A（写日志中途→回滚）
+            </button>
+            <button id="m152-sc-cutB" onclick="setM152Scenario('cutB')" class="rounded-lg border border-accentCoral/50 bg-accentCoral/10 px-3 py-2 text-xs font-bold text-accentCoral transition hover:bg-accentCoral/20">
+              ⚡ 剧本 3：断电点 B（写回目录中途→重放）
+            </button>
+          </div>
+          <div class="flex items-center gap-2">
+            <button id="m152-prev" aria-label="上一步" onclick="stepM152(-1)" class="rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs text-gray-300 hover:border-accentCyan">⏮</button>
+            <button id="m152-next" onclick="stepM152(1)" class="rounded-lg border border-accentCyan/50 bg-accentCyan/15 px-3 py-1.5 font-mono text-xs font-bold text-accentCyan hover:bg-accentCyan/25">下一步 ⏭</button>
+            <button id="m152-auto-btn" onclick="toggleM152Auto()" class="rounded-lg border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-bold text-accentEmerald hover:bg-accentEmerald/25">▶ 自动播放</button>
+          </div>
+        </div>
+
+        <!-- 步骤进度条指示 -->
+        <div class="mb-3 flex items-center justify-between rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs">
+          <span id="m152-step-title" class="font-bold text-white">步骤 1 / 6 · 初始状态</span>
+          <span id="m152-status-pill" class="rounded bg-accentEmerald/15 px-2 py-0.5 text-[11px] font-bold text-accentEmerald">一致状态</span>
+        </div>
+
+        <!-- Canvas #2 (左区 4%~54% 目录树 | 缓冲 55%~62% | 右区 63%~96% 日志区) -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-15-2" class="h-[330px]"></canvas>
+        </div>
+
+        <div id="m152-desc-bar" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300"></div>
+      </div>
+
+      <!-- 随堂任务 1 -->
+      <div id="mission-1-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">1</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #1：对比无保护崩盘与日志双断电恢复</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请在 <strong>15.1</strong> 的步骤②断电，观察两个父目录都指向 bar，并在 <strong>15.2</strong> 分别完整播放至终点的「<strong>断电点 A（回滚）</strong>」与「<strong>断电点 B（重放）</strong>」！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m1-step-a" class="text-gray-400">○ ① 15.1 触发无保护断电双链接</span>
+              <span id="m1-step-b" class="text-gray-400">○ ② 15.2 跑完断电点 A (丢弃日志回滚)</span>
+              <span id="m1-step-c" class="text-gray-400">○ ③ 15.2 跑完断电点 B (重放日志前滚)</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-1-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/3)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 15.3: 写时复制（CoW）—— Btrfs 如何靠“写新换指针”防崩溃          -->
+    <!-- =================================================================== -->
+    <section id="sec-15-3" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentEmerald/15 px-2 py-0.5 font-mono text-xs font-bold text-accentEmerald">MODULE 15.3</span>
+          <span class="font-mono text-xs text-gray-400">原书 7.6 节 · 图 7-15 ~ 图 7-18</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">写时复制（CoW）—— Btrfs 如何靠“写新换指针”防崩溃</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          <strong>Btrfs</strong> 更新目录时，会把变更的树节点写到新位置。等新树写好，再<strong>提交新的树根</strong>，使这组改动一起生效。
+        </p>
+      </div>
+
+      <!-- Part A: 双视图 Tab + High-DPI Canvas 3 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap gap-2">
+            <button id="m153-v1" onclick="setM153View('compare')" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-2 text-xs font-semibold transition">
+              📐 视图 1：原地覆写 vs 写时复制（图 7-15/7-16）
+            </button>
+            <button id="m153-v2" onclick="setM153View('mv')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentEmerald/60">
+              🌳 视图 2：mv /bar /foo 原子指针切换（图 7-17/7-18）
+            </button>
+          </div>
+
+          <!-- 视图 2 专属控制条 -->
+          <div id="m153-mv-ctrls" class="hidden flex-wrap items-center gap-2">
+            <button id="m153-s1" onclick="setM153MvStep(1)" class="tab-btn-active rounded border border-accentCyan px-2 py-1 font-mono text-xs">① 初始</button>
+            <button id="m153-s2" onclick="setM153MvStep(2)" class="rounded border border-borderDark bg-cardDark px-2 py-1 font-mono text-xs text-gray-300">② 准备新树</button>
+            <button id="m153-s3" onclick="setM153MvStep(3)" class="rounded border border-borderDark bg-cardDark px-2 py-1 font-mono text-xs text-gray-300">③ 提交新树根</button>
+            <button id="m153-s4" onclick="setM153MvStep(4)" class="rounded border border-borderDark bg-cardDark px-2 py-1 font-mono text-xs text-gray-300">④ 回收旧块</button>
+            <button onclick="triggerM153PowerCut()" class="rounded-lg border border-accentCoral bg-accentCoral/25 px-3 py-1 font-mono text-xs font-bold text-white shadow hover:bg-accentCoral/40 active:scale-95">
+              ⚡ 在当前步骤断电并重启
+            </button>
+          </div>
+        </div>
+
+        <!-- Canvas #3 -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-15-3" class="h-[330px]"></canvas>
+        </div>
+
+        <div id="m153-desc-bar" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300"></div>
+      </div>
+
+      <!-- Part B: Journaling vs CoW 特性对比表 -->
+      <div class="mb-5 overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+        <table class="w-full text-left font-mono text-xs">
+          <thead>
+            <tr class="border-b border-borderDark bg-panelDark text-gray-400">
+              <th class="px-4 py-2.5">对比维度</th>
+              <th class="px-4 py-2.5 text-accentViolet">日志机制（Journaling）</th>
+              <th class="px-4 py-2.5 text-accentEmerald">写时复制（Copy-on-Write）</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-borderDark/60 text-gray-300">
+            <tr>
+              <td class="px-4 py-2.5 font-bold text-white">代表文件系统</td>
+              <td class="px-4 py-2.5 text-accentViolet">ext4、XFS</td>
+              <td class="px-4 py-2.5 text-accentEmerald">Btrfs（以及 ZFS）</td>
+            </tr>
+            <tr>
+              <td class="px-4 py-2.5 font-bold text-white">数据更新位置</td>
+              <td class="px-4 py-2.5 font-sans">元数据的更新先进入日志，再写回原位置</td>
+              <td class="px-4 py-2.5 font-sans">变更的树节点写入新块，未变的节点可以共享</td>
+            </tr>
+            <tr>
+              <td class="px-4 py-2.5 font-bold text-white">崩溃保护机制</td>
+              <td class="px-4 py-2.5 font-sans">重启时忽略未提交的事务，按需重放已提交的元数据更新</td>
+              <td class="px-4 py-2.5 font-sans">重启时使用已提交的树根，得到完整的旧目录树或新目录树</td>
+            </tr>
+            <tr>
+              <td class="px-4 py-2.5 font-bold text-white">写放大与附加能力</td>
+              <td class="px-4 py-2.5 font-sans">记录日志并写回元数据会增加写入量</td>
+              <td class="px-4 py-2.5 font-sans">天然支持零拷贝瞬时快照（见 L16），但频繁小改写易产生磁盘碎片</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- 随堂任务 2 -->
+      <div id="mission-2-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">2</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #2：验证 CoW 提交前的断电结果</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              点击<strong>视图 1</strong>查看两种写法，再到<strong>视图 2</strong>选择步骤②，点击<strong>在当前步骤断电并重启</strong>，观察 bar 留在哪个目录。
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m2-step-a" class="text-gray-400">○ ① 查看「原地覆写 vs 写时复制」对比</span>
+              <span id="m2-step-b" class="text-gray-400">○ ② 在 CoW 移动步骤②注入强制断电</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-2-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 15.4: 防不住的 Bug、fsck 急救诊所与定期备份铁律                 -->
+    <!-- =================================================================== -->
+    <section id="sec-15-4" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentGold/15 px-2 py-0.5 font-mono text-xs font-bold text-accentGold">MODULE 15.4</span>
+          <span class="font-mono text-xs text-gray-400">原书 7.7 ~ 7.8 节 · 图 7-19 fsck 检查与修复示例</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">防不住的 Bug、fsck 急救诊所与定期备份铁律</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          即使用了日志或 CoW，<strong>文件系统自身的软件 Bug</strong> 依然偶尔会导致不一致（7.7 节）。遇到不一致时，可以用 <span class="font-mono text-accentCoral">fsck</span> 检查结构。下面用一个目录有两个父目录项的例子，看修复后还能找到哪条路径。
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Canvas 4 (复刻图 7-19 fsck 4 步剧场) -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap gap-2">
+            <button id="m154-s1" onclick="setM154Step(1)" class="tab-btn-active rounded-lg border border-accentCyan px-2.5 py-1.5 font-mono text-xs font-semibold transition">① 初始双链接损坏</button>
+            <button id="m154-s2" onclick="setM154Step(2)" class="rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentGold">② fsck 扫出冲突</button>
+            <button id="m154-s3" onclick="setM154Step(3)" class="rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCoral">③ 清除多余目录项</button>
+            <button id="m154-s4" onclick="setM154Step(4)" class="rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCoral">④ 查看修复后的路径</button>
+          </div>
+          <button id="m154-auto-btn" onclick="toggleM154Auto()" class="rounded-lg border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-bold text-accentEmerald hover:bg-accentEmerald/25">▶ 自动播放</button>
+        </div>
+
+        <!-- Canvas #4 -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-15-4" class="h-[300px]"></canvas>
+        </div>
+
+        <div id="m154-desc-bar" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300"></div>
+      </div>
+
+      <!-- Part B: fsck 停机风险估算器 + 3 大 FS 命令与 3 大不推荐理由 -->
+      <div class="mb-5 grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <!-- 停机估算器 -->
+        <div class="rounded-xl border border-borderDark bg-panelDark p-4 lg:col-span-7">
+          <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <span class="font-mono text-xs font-bold text-accentGold">⏱️ fsck 检查耗时示意</span>
+            <div class="flex gap-1.5">
+              <button id="m154-den-big" onclick="setFsckDensity('big')" class="tab-btn-active rounded border border-accentCyan px-2.5 py-1 font-mono text-[11px] font-bold">大文件为主</button>
+              <button id="m154-den-small" onclick="setFsckDensity('small')" class="rounded border border-borderDark bg-cardDark px-2.5 py-1 font-mono text-[11px] text-gray-300 hover:border-accentCoral">海量小文件</button>
+            </div>
+          </div>
+
+          <div class="mb-3 flex items-center gap-3">
+            <label for="m154-cap-slider" class="shrink-0 font-mono text-xs text-gray-300">已用容量:</label>
+            <input id="m154-cap-slider" type="range" min="0" max="7" step="1" value="1" oninput="updateFsckEstimator()" class="w-full cursor-pointer" />
+            <span id="m154-cap-val" class="w-20 text-right font-mono text-xs font-bold text-accentGold">500 GB</span>
+          </div>
+
+          <div class="grid grid-cols-2 gap-3 font-mono text-xs">
+            <div class="rounded-lg border border-borderDark bg-cardDark p-3">
+              <div class="text-[10.5px] text-gray-400">模型中的扫描耗时</div>
+              <div id="m154-est-time" class="mt-1 text-lg font-bold text-accentGold">~15 分钟</div>
+            </div>
+            <div id="m154-risk-card" class="rounded-lg border border-accentGold/40 bg-accentGold/10 p-3">
+              <div class="text-[10.5px] text-gray-300">模型中的维护时长</div>
+              <div id="m154-risk-val" class="mt-1 text-sm font-bold text-accentGold">⚠️ 中等停机风险</div>
+            </div>
+          </div>
+
+          <p class="mt-3 text-xs text-gray-400">教学模型假设每 TB 用时为 0.45 小时（大文件）或 1.8 小时（海量小文件）。实际耗时取决于设备速度、元数据数量与损坏情况。</p>
+          <div class="mt-3 grid grid-cols-3 gap-2 font-mono text-[11px]">
+            <div class="rounded-lg border border-borderDark bg-termDark p-2 text-center">
+              <div class="text-gray-500">ext4</div>
+              <div class="mt-0.5 font-bold text-accentCyan">fsck.ext4</div>
+            </div>
+            <div class="rounded-lg border border-borderDark bg-termDark p-2 text-center">
+              <div class="text-gray-500">XFS</div>
+              <div class="mt-0.5 font-bold text-accentViolet">xfs_repair</div>
+            </div>
+            <div class="rounded-lg border border-borderDark bg-termDark p-2 text-center">
+              <div class="text-gray-500">Btrfs</div>
+              <div class="mt-0.5 font-bold text-accentEmerald">btrfs check</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 作者不推荐 fsck 的三大理由 + 终极防线 -->
+        <div class="flex flex-col justify-between rounded-xl border border-accentCoral/40 bg-accentCoral/5 p-4 lg:col-span-5">
+          <div>
+            <div class="mb-2 font-mono text-xs font-bold text-accentCoral">fsck 修复能解决哪些问题？</div>
+            <ul class="space-y-1.5 text-xs leading-relaxed text-gray-300">
+              <li>• <strong class="text-white">1. 检查耗时：</strong>大型文件系统的完整检查可能耗费<strong>数小时甚至数天</strong>。</li>
+              <li>• <strong class="text-white">2. 修复能力有限：</strong>元数据严重损坏时，工具可能缺少恢复所需的信息。</li>
+              <li>• <strong class="text-accentCoral">3. 修复目标：</strong>fsck 尝试恢复结构一致性，可能清除无效目录项或将失联文件重新连接到 lost+found。</li>
+            </ul>
+          </div>
+          <div class="mt-3 rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-2.5 text-xs text-emerald-100">
+            <strong class="font-mono text-accentEmerald">恢复数据：</strong>日志与 CoW 都防不住文件系统自身的软件 Bug。<strong>定期异地/异盘备份</strong>可用于找回损坏前的数据，记得定期验证还原。
+          </div>
+        </div>
+      </div>
+
+      <!-- 随堂任务 3 -->
+      <div id="mission-3-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">3</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #3：观察 fsck 修复结果与大盘检查耗时</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请走完上方 fsck 剧场到达 <strong>④ 查看修复后的路径</strong>，并将停机估算器的容量滑块拖至 <strong>≥ 10 TB</strong>！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m3-step-a" class="text-gray-400">○ ① 到达步骤 ④ 查看保留的 /bar 路径</span>
+              <span id="m3-step-b" class="text-gray-400">○ ② 将已用容量拖至 ≥ 10 TB 观察模型中的检查耗时</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-3-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 15.5: 章末实战 CLI、完整源码库、5 题测验与 12 条总结矩阵         -->
+    <!-- =================================================================== -->
+    <section id="sec-15-5" class="scroll-mt-20 space-y-6 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div>
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentCyan/15 px-2 py-0.5 font-mono text-xs font-bold text-accentCyan">MODULE 15.5</span>
+          <span class="font-mono text-xs text-gray-400">CLI 排障 · 完整源码与备份脚本 · 5 题测验 · 总结矩阵</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">离线 Linux 排障终端、实战源码库与随堂测验</h2>
+      </div>
+
+      <!-- Part A: 离线 CLI 终端模拟器 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part A · 离线 Linux 一致性排障终端（点击预设命令立即执行）</h3>
+          <span class="font-mono text-xs text-gray-500">root@how-linux-works:~#</span>
+        </div>
+        <div class="mb-3 flex flex-wrap gap-2">
+          <button onclick="runCliCmd('dmesg_ro')" class="rounded-lg border border-accentCoral/50 bg-accentCoral/10 px-3 py-1.5 font-mono text-xs text-accentCoral transition hover:bg-accentCoral/20">
+            $ dmesg | grep -i -E "ext4|read-only"
+          </button>
+          <button onclick="runCliCmd('dumpe2fs')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentViolet transition hover:border-accentViolet">
+            $ dumpe2fs -h /dev/sdc7 | grep -i journal
+          </button>
+          <button onclick="runCliCmd('fsck_n')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentGold transition hover:border-accentGold">
+            $ fsck.ext4 -fn lab.img
+          </button>
+          <button onclick="runCliCmd('btrfs_ro')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentEmerald transition hover:border-accentEmerald">
+            $ sudo btrfs check --readonly /dev/sdd1
+          </button>
+        </div>
+        <div class="rounded-xl border border-borderDark bg-termDark p-4 font-mono text-xs leading-relaxed">
+          <pre id="cli-output" class="overflow-x-auto whitespace-pre-wrap text-gray-200"></pre>
+          <div id="cli-explain" class="mt-3 border-t border-borderDark/80 pt-2.5 text-accentGold"></div>
+        </div>
+      </div>
+
+      <!-- Part B: 多标签完整代码库 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part B · 崩溃一致性模拟器、日志巡检与定期备份脚本库</h3>
+          <button id="copy-code-btn" onclick="copyCurrentCode()" class="rounded-lg border border-accentCyan/40 bg-accentCyan/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/20">
+            📋 一键复制代码
+          </button>
+        </div>
+
+        <div class="flex flex-wrap rounded-t-lg border-b border-borderDark bg-termDark/70">
+          <button onclick="switchCodeTab('sim_py')" id="code-tab-sim_py" class="code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition">
+            crash_consistency_sim.py
+          </button>
+          <button onclick="switchCodeTab('inspect_sh')" id="code-tab-inspect_sh" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            inspect_journal_and_fsck.sh
+          </button>
+          <button onclick="switchCodeTab('backup_sh')" id="code-tab-backup_sh" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            periodic_backup_rsync.sh
+          </button>
+        </div>
+        <div class="overflow-x-auto rounded-b-lg border border-t-0 border-borderDark bg-termDark p-4">
+          <pre class="font-mono text-xs leading-relaxed text-gray-200"><code id="code-display"></code></pre>
+        </div>
+      </div>
+
+      <!-- Part C: 5 题互动测验 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4 sm:p-5">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part C · 5 题随堂互动测验</h3>
+            <p class="text-xs text-gray-400">巩固原子操作断电、日志回滚/重放、CoW 指针切换、fsck 风险与 Bug 防线</p>
+          </div>
+          <div id="quiz-score-badge" class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-3.5 py-1 font-mono text-xs font-bold text-accentCyan">
+            得分: 0 / 5
+          </div>
+        </div>
+        <div id="quiz-container" class="space-y-4"></div>
+      </div>
+
+      <!-- Part D: 12 条核心要点总结矩阵 -->
+      <div>
+        <h3 class="mb-3 text-sm font-bold text-white">Part D · L15 核心要点速查矩阵（12 条）</h3>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">01 · 一次移动与多处落盘</div>
+            <p class="text-xs text-gray-400">同一文件系统内的移动涉及多个目录项。要让重启后的目录树完整，磁盘上的更新也需要协调。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">02 · 文件系统不一致的典型现场</div>
+            <p class="text-xs text-gray-400">在无保护模型中，仅新目录项落盘时断电会让 root 与 foo 同时链接到 bar，形成矛盾的“双链接不一致”状态。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">03 · 不一致的三大线上后果</div>
+            <p class="text-xs text-gray-400">挂载失败、运行中被强制以只读 (ro) 模式重新挂载，最坏情况下直接引发系统出错。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">04 · 日志区域（Journal Area）</div>
+            <p class="text-xs text-gray-400">ext4 和 XFS 可先将元数据变更写入日志并提交，再写回原位置。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">05 · 写日志中途断电 → 丢弃回滚</div>
+            <p class="text-xs text-gray-400">若目录事务尚未提交，恢复时忽略该事务，磁盘上的旧目录树仍然有效。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">06 · 写回目录中途断电 → 重放前滚</div>
+            <p class="text-xs text-gray-400">事务已提交，在目录块写回中断电时，恢复程序可重放日志，使目录移动完整生效。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">07 · CoW 在新块上构建更新</div>
+            <p class="text-xs text-gray-400">Btrfs 修改目录时，先写出变更的树节点，再提交新树根。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">08 · 重启时读取已提交的树根</div>
+            <p class="text-xs text-gray-400">提交前断电，仍从旧树找到 /bar；提交成功后断电，从新树找到 /foo/bar。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">09 · 日志与 CoW 防不住软件 Bug</div>
+            <p class="text-xs text-gray-400">原书 7.7 节警示：即使防住了断电，文件系统内核代码本身的 Bug 依然可能引发不一致。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">10 · fsck 的作用与局限</div>
+            <p class="text-xs text-gray-400">修复旨在恢复结构一致性。保留下来的路径可能与用户预期不同，严重损坏时也可能丢失数据。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">11 · 各文件系统只读预检命令</div>
+            <p class="text-xs text-gray-400">在未挂载的文件系统上，ext4 用 fsck.ext4 -fn、XFS 用 xfs_repair -n、Btrfs 用 btrfs check --readonly，切忌盲目直接写盘修复。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">12 · 定期备份与还原演练</div>
+            <p class="text-xs text-gray-400">不要指望 fsck 挽救核心生产数据；建立自动化定期异盘/异地备份并定期演练还原才是王道。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- 页脚 (Footer)                                                         -->
+  <!-- ===================================================================== -->
+  <footer class="border-t border-borderDark bg-panelDark/50 py-8 text-center">
+    <div class="mx-auto max-w-6xl px-4">
+      <div class="font-mono text-xs font-semibold text-accentCyan">
+        《How Linux Works》L15：崩溃一致性：日志、CoW 与 fsck · 3Blue1Brown 工程美学标准
+      </div>
+      <p class="mt-1.5 text-xs text-gray-500">
+        第五篇「文件系统与外部存储器」第 2 讲（原书 7.4 ~ 7.8 节） · 下一讲：L16 虚拟文件系统与现代 Btrfs 特性
+      </p>
+    </div>
+  </footer>
+
+  <!-- ===================================================================== -->
+  <!-- 核心交互与高分屏 Retina Canvas 引擎脚本                                 -->
+  <!-- ===================================================================== -->
+  <script>
+    // =========================================================================
+    // 0. 通用工具函数：High-DPI Canvas 初始化 & 兼容圆角矩形 & 箭头
+    // =========================================================================
+    function setupCanvas(canvas) {
+      if (!canvas) return null;
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      const width = Math.max(rect.width || 600, 280);
+      const height = rect.height || 300;
+      const pixelsWide = Math.round(width * dpr);
+      const pixelsHigh = Math.round(height * dpr);
+      if (canvas.width !== pixelsWide) canvas.width = pixelsWide;
+      if (canvas.height !== pixelsHigh) canvas.height = pixelsHigh;
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.scale(dpr, dpr);
+      ctx.textBaseline = 'alphabetic';
+      return { ctx, width, height };
+    }
+
+    function drawRoundedRect(ctx, x, y, w, h, r) {
+      const radius = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.lineTo(x + w - radius, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+      ctx.lineTo(x + w, y + h - radius);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+      ctx.lineTo(x + radius, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+      ctx.lineTo(x, y + radius);
+      ctx.quadraticCurveTo(x, y, x + radius, y);
+      ctx.closePath();
+    }
+
+    function drawArrow(ctx, x1, y1, x2, y2, color, lw) {
+      const headLen = 8;
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = lw || 1.8;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
+      ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // =========================================================================
+    // 全局 3 项随堂实验任务状态管理
+    // =========================================================================
+    const missions = {
+      m1NoProtCut: false,
+      m1CutADone: false,
+      m1CutBDone: false,
+      m1Done: false,
+      m2CompareSeen: false,
+      m2CowCut: false,
+      m2Done: false,
+      m3FsckStep4: false,
+      m3BigDisk: false,
+      m3Done: false
+    };
+
+    function updateMissionUI() {
+      // Mission 1
+      if (missions.m1NoProtCut) {
+        const el = document.getElementById('m1-step-a');
+        el.textContent = '✅ ① 已在 15.1 触发无保护断电双链接';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m1CutADone) {
+        const el = document.getElementById('m1-step-b');
+        el.textContent = '✅ ② 已在 15.2 跑完断电点 A (丢弃日志回滚)';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m1CutBDone) {
+        const el = document.getElementById('m1-step-c');
+        el.textContent = '✅ ③ 已在 15.2 跑完断电点 B (重放日志前滚)';
+        el.className = 'text-accentEmerald';
+      }
+      const m1Cnt = (missions.m1NoProtCut ? 1 : 0) + (missions.m1CutADone ? 1 : 0) + (missions.m1CutBDone ? 1 : 0);
+      const b1 = document.getElementById('mission-1-badge');
+      const c1 = document.getElementById('mission-1-card');
+      if (m1Cnt === 3) {
+        missions.m1Done = true;
+        b1.textContent = '✅ 任务 1 通关';
+        b1.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c1.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b1.textContent = '进行中 (' + m1Cnt + '/3)';
+      }
+
+      // Mission 2
+      if (missions.m2CompareSeen) {
+        const el = document.getElementById('m2-step-a');
+        el.textContent = '✅ ① 已查看「原地覆写 vs 写时复制」对比';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m2CowCut) {
+        const el = document.getElementById('m2-step-b');
+        el.textContent = '✅ ② 已在 CoW 移动步骤②注入强制断电';
+        el.className = 'text-accentEmerald';
+      }
+      const m2Cnt = (missions.m2CompareSeen ? 1 : 0) + (missions.m2CowCut ? 1 : 0);
+      const b2 = document.getElementById('mission-2-badge');
+      const c2 = document.getElementById('mission-2-card');
+      if (m2Cnt === 2) {
+        missions.m2Done = true;
+        b2.textContent = '✅ 任务 2 通关';
+        b2.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c2.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b2.textContent = '进行中 (' + m2Cnt + '/2)';
+      }
+
+      // Mission 3
+      if (missions.m3FsckStep4) {
+        const el = document.getElementById('m3-step-a');
+        el.textContent = '✅ ① 已到达步骤 ④ 查看保留的 /bar 路径';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m3BigDisk) {
+        const el = document.getElementById('m3-step-b');
+        el.textContent = '✅ ② 已将已用容量拖至 ≥ 10 TB 观察模型中的检查耗时';
+        el.className = 'text-accentEmerald';
+      }
+      const m3Cnt = (missions.m3FsckStep4 ? 1 : 0) + (missions.m3BigDisk ? 1 : 0);
+      const b3 = document.getElementById('mission-3-badge');
+      const c3 = document.getElementById('mission-3-card');
+      if (m3Cnt === 2) {
+        missions.m3Done = true;
+        b3.textContent = '✅ 任务 3 通关';
+        b3.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c3.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b3.textContent = '进行中 (' + m3Cnt + '/2)';
+      }
+
+      // Header Pill
+      const total = (missions.m1Done ? 1 : 0) + (missions.m2Done ? 1 : 0) + (missions.m3Done ? 1 : 0);
+      const pill = document.getElementById('header-mission-pill');
+      const dot = document.getElementById('header-mission-dot');
+      const txt = document.getElementById('header-mission-text');
+      txt.textContent = '实验任务: ' + total + ' / 3';
+      if (total === 3) {
+        pill.className = 'flex items-center gap-1.5 rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald glow-emerald transition-all duration-300';
+        dot.className = 'h-2 w-2 rounded-full bg-accentEmerald';
+      }
+    }
+
+    // =========================================================================
+    // 公共辅助：绘制目录树（root, foo, bar, hoge, huga）
+    // =========================================================================
+    function drawDirTree(ctx, ox, oy, w, h, cfg) {
+      // cfg: { linkRootBar, linkFooBar, barDeleted, newFoo, linkRootNewFoo, flashRed, highlightDual, title }
+      if (cfg.title) {
+        ctx.fillStyle = cfg.flashRed ? '#ff6b6b' : '#58c4dd';
+        ctx.font = '700 11.5px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(cfg.title, ox + w / 2, oy + 16);
+      }
+
+      const cx = ox + w / 2;
+      const rootPos = { x: cx, y: oy + 52 };
+      const fooPos = { x: cx - w * 0.24, y: oy + 132 };
+      const barPos = { x: cx + w * 0.25, y: oy + (cfg.barMovedPos ? 222 : 132) };
+      const hogePos = { x: cx - w * 0.36, y: oy + 222 };
+      const hugaPos = { x: cx - w * 0.14, y: oy + 222 };
+      const newFooPos = { x: cx + w * 0.02, y: oy + 132 };
+
+      const nw = Math.min(w * 0.21, 78);
+      const nh = 34;
+
+      function drawNode(p, lbl, stroke, bg, dashed) {
+        ctx.save();
+        drawRoundedRect(ctx, p.x - nw / 2, p.y - nh / 2, nw, nh, 7);
+        ctx.fillStyle = bg;
+        ctx.fill();
+        if (dashed) ctx.setLineDash([4, 3]);
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.fillStyle = dashed ? '#64748b' : '#ffffff';
+        ctx.font = '700 11px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(lbl, p.x, p.y);
+      }
+
+      // 1. 固定基础边
+      if (!cfg.hideOldRootFoo) {
+        drawArrow(ctx, rootPos.x - 14, rootPos.y + nh / 2, fooPos.x + 8, fooPos.y - nh / 2 - 2, '#58c4dd', 1.8);
+      }
+      drawArrow(ctx, fooPos.x - 10, fooPos.y + nh / 2, hogePos.x + 6, hogePos.y - nh / 2 - 2, '#64748b', 1.5);
+      drawArrow(ctx, fooPos.x + 10, fooPos.y + nh / 2, hugaPos.x - 4, hugaPos.y - nh / 2 - 2, '#64748b', 1.5);
+
+      // 2. root -> bar 链接
+      if (cfg.linkRootBar && !cfg.barDeleted) {
+        const col = cfg.highlightDual ? '#ff6b6b' : '#f0b429';
+        drawArrow(ctx, rootPos.x + 16, rootPos.y + nh / 2, barPos.x - 6, barPos.y - nh / 2 - 2, col, cfg.highlightDual ? 2.6 : 2.0);
+      }
+
+      // 3. foo -> bar 链接
+      if (cfg.linkFooBar && !cfg.barDeleted) {
+        const col = cfg.highlightDual ? '#ff6b6b' : '#4ade80';
+        drawArrow(ctx, fooPos.x + nw / 2 + 2, fooPos.y + 4, barPos.x - nw / 2 - 3, barPos.y - (cfg.barMovedPos ? 10 : 0), col, cfg.highlightDual ? 2.6 : 2.2);
+      }
+
+      // 4. CoW 「新的 foo」节点及链接
+      if (cfg.newFoo) {
+        if (cfg.linkRootNewFoo) {
+          drawArrow(ctx, rootPos.x + 2, rootPos.y + nh / 2, newFooPos.x, newFooPos.y - nh / 2 - 2, '#4ade80', 2.4);
+        }
+        drawArrow(ctx, newFooPos.x - 12, newFooPos.y + nh / 2, hogePos.x + 18, hogePos.y - nh / 2 - 2, '#4ade80', 1.5);
+        drawArrow(ctx, newFooPos.x - 4, newFooPos.y + nh / 2, hugaPos.x + 6, hugaPos.y - nh / 2 - 2, '#4ade80', 1.5);
+        drawArrow(ctx, newFooPos.x + 18, newFooPos.y + 4, barPos.x - nw / 2 - 3, barPos.y, '#4ade80', 1.8);
+        drawNode(newFooPos, '新的 foo', cfg.newFooDiscarded ? '#ff6b6b' : '#4ade80', cfg.newFooDiscarded ? 'rgba(255,107,107,0.16)' : 'rgba(74,222,128,0.22)', cfg.newFooDiscarded);
+      }
+
+      // 5. 绘制各节点
+      drawNode(rootPos, '/ (root)', '#c084fc', 'rgba(192,132,252,0.20)', false);
+      drawNode(fooPos, 'foo', cfg.oldFooDim ? '#475569' : '#58c4dd', cfg.oldFooDim ? 'rgba(15,22,34,0.6)' : 'rgba(88,196,221,0.18)', cfg.oldFooDim);
+      drawNode(hogePos, 'hoge', '#475569', '#141b26', false);
+      drawNode(hugaPos, 'huga', '#475569', '#141b26', false);
+
+      if (cfg.barDeleted) {
+        drawNode(barPos, 'bar (已删!)', '#ff6b6b', 'rgba(255,107,107,0.12)', true);
+      } else {
+        drawNode(barPos, 'bar', cfg.highlightDual ? '#ff6b6b' : '#f0b429', cfg.highlightDual ? 'rgba(255,107,107,0.26)' : 'rgba(240,180,41,0.20)', false);
+      }
+
+      if (cfg.highlightDual) {
+        ctx.fillStyle = '#ff6b6b';
+        ctx.font = '700 11px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('⚠️ 矛盾：root 与 foo 同时指向 bar（双链接不一致）!', cx, oy + h - 18);
+      }
+    }
+
+    // =========================================================================
+    // MODULE 15.1: 无保护 mv /bar /foo 断电灾难 (Canvas #1)
+    // =========================================================================
+    let m151Step = 1;
+    let m151PowerCut = false;
+    let m151Timer = null;
+
+    function stopM151Auto() {
+      clearInterval(m151Timer);
+      m151Timer = null;
+      document.getElementById('m151-auto-btn').textContent = '▶ 自动播放';
+    }
+
+    function setM151Step(s, fromAuto = false) {
+      if (!fromAuto) stopM151Auto();
+      m151PowerCut = false;
+      m151Step = s;
+      [1, 2, 3, 4].forEach(function (i) {
+        const b = document.getElementById('m151-s' + i);
+        if (i === s) b.className = 'tab-btn-active rounded-lg border border-accentCyan px-2.5 py-1.5 font-mono text-xs font-semibold transition';
+        else b.className = 'rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan/50';
+      });
+      document.getElementById('m151-consequence-card').classList.add('hidden');
+
+      const bar = document.getElementById('m151-desc-bar');
+      bar.className = 'mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300';
+      const texts = {
+        1: '① 初始状态：root 下有 foo 与 bar 两个目录，foo 下包含 hoge 和 huga。现在准备执行 mv /bar /foo。',
+        2: '② 第 1 次磁盘写入：更新 foo 的目录元数据，建立从 foo 指向 bar 的链接（此时 root 仍指向 bar！）。',
+        3: '③ 第 2 次磁盘写入：更新 root 的目录元数据，删除从 root 指向 bar 的旧链接。',
+        4: '④ 移动完成：bar 现已唯一归属于 /foo/bar，目录树重新回到完全一致状态！'
+      };
+      bar.textContent = texts[s];
+      drawCanvas151();
+    }
+
+    function triggerM151PowerCut() {
+      stopM151Auto();
+      m151PowerCut = true;
+      const bar = document.getElementById('m151-desc-bar');
+      const conflict = m151Step === 2;
+      bar.className = 'mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed ' + (conflict ? 'text-accentCoral' : 'text-accentEmerald');
+      bar.textContent = conflict
+        ? '⚡ 步骤②后断电：新目录项已落盘，旧目录项仍在。重启后 /bar 与 /foo/bar 同时指向同一个子目录，父目录关系不一致。'
+        : (m151Step === 1 ? '⚡ 更新前断电：重启后 bar 仍在 /bar，旧目录树完整。' : '⚡ 目录更新已全部落盘后断电：重启后 bar 只在 /foo/bar，移动结果保留。');
+      document.getElementById('m151-consequence-card').classList.toggle('hidden', !conflict);
+      if (conflict) {
+        missions.m1NoProtCut = true;
+        updateMissionUI();
+      }
+      drawCanvas151();
+    }
+
+    function toggleM151Auto() {
+      const btn = document.getElementById('m151-auto-btn');
+      if (m151Timer) {
+        stopM151Auto();
+      } else {
+        if (m151Step === 4 || m151PowerCut) setM151Step(1);
+        btn.textContent = '⏸ 停止播放';
+        m151Timer = setInterval(function () {
+          setM151Step(m151Step + 1, true);
+          if (m151Step === 4) stopM151Auto();
+        }, 1400);
+      }
+    }
+
+    function drawCanvas151() {
+      const canvas = document.getElementById('canvas-15-1');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      if (m151PowerCut && m151Step === 2) {
+        ctx.fillStyle = 'rgba(255, 107, 107, 0.09)';
+        ctx.fillRect(0, 0, w, h);
+      }
+
+      drawDirTree(ctx, 16, 12, w - 32, h - 24, {
+        title: m151PowerCut ? '断电后：重启时可见的目录树' : '无崩溃保护的目录移动（图 7-10）',
+        linkRootBar: (m151Step <= 2),
+        linkFooBar: (m151Step >= 2),
+        barMovedPos: (m151Step === 4),
+        highlightDual: (m151PowerCut && m151Step === 2),
+        flashRed: (m151PowerCut && m151Step === 2)
+      });
+    }
+
+    // =========================================================================
+    // MODULE 15.2: 日志 Journaling 两阶段护盾 (Canvas #2)
+    // =========================================================================
+    let m152Sc = 'normal'; // 'normal' | 'cutA' | 'cutB'
+    let m152Idx = 0;
+    let m152Timer = null;
+
+    const m152Scripts = {
+      normal: [
+        { title: '步骤 1 / 6 · 初始状态', pill: '一致状态', pCol: 'emerald', desc: '初始状态：日志区域为空，目录树中 root 指向 foo 和 bar。', lrb: true, lfb: false, j1: false, j2: false, dual: false, cut: false },
+        { title: '步骤 2 / 6 · 写日志前半部分', pill: '记账中', pCol: 'gold', desc: '先不动真实目录树！将 [1]「创建 foo→bar 链接」写入磁盘日志区域。', lrb: true, lfb: false, j1: true, j2: false, dual: false, cut: false },
+        { title: '步骤 3 / 6 · 写完日志并提交', pill: '日志已提交', pCol: 'violet', desc: '记录 [2] 的目录变更，随后将提交记录落盘。此时该事务可用于恢复。', lrb: true, lfb: false, j1: true, j2: true, dual: false, cut: false },
+        { title: '步骤 4 / 6 · 按日志更新前半部分', pill: '更新中', pCol: 'gold', desc: '依据日志 [1]，在真实目录树中建立 foo → bar 链接。', lrb: true, lfb: true, j1: true, j2: true, dual: false, cut: false },
+        { title: '步骤 5 / 6 · 按日志更新后半部分', pill: '更新完成', pCol: 'cyan', desc: '依据日志 [2]，在真实目录树中删除 root → bar 旧链接。', lrb: false, lfb: true, j1: true, j2: true, dual: false, cut: false },
+        { title: '步骤 6 / 6 · 丢弃日志完成更新', pill: '✅ 一致完成', pCol: 'emerald', desc: '丢弃已完成的日志区域，mv /bar /foo 圆满结束！', lrb: false, lfb: true, j1: false, j2: false, dual: false, cut: false, moved: true }
+      ],
+      cutA: [
+        { title: '步骤 1 / 4 · 初始状态', pill: '一致状态', pCol: 'emerald', desc: '准备执行 mv /bar /foo，开始向日志区域写入原子操作概要。', lrb: true, lfb: false, j1: false, j2: false, dual: false, cut: false },
+        { title: '步骤 2 / 4 · 写日志前半部分', pill: '记账中途', pCol: 'gold', desc: '刚把 [1]「创建 foo→bar」写入日志区域，[2] 尚未写入！', lrb: true, lfb: false, j1: true, j2: false, dual: false, cut: false },
+        { title: '步骤 3 / 4 · ⚡ 写日志中途强制断电！', pill: '💥 突然断电', pCol: 'coral', desc: '⚡ 强制切断电源！日志区域只写了一半，但幸运的是真实目录树完全没被修改！', lrb: true, lfb: false, j1: true, j2: false, dual: false, cut: true },
+        { title: '步骤 4 / 4 · 重启丢弃日志 → 完美回滚！', pill: '✅ 回滚一致', pCol: 'emerald', desc: '恢复时找不到该事务的有效提交记录，忽略该事务；旧目录树保持一致，bar 仍在 /bar。', lrb: true, lfb: false, j1: false, j2: false, dual: false, cut: false }
+      ],
+      cutB: [
+        { title: '步骤 1 / 5 · 完整日志已落盘', pill: '日志完整', pCol: 'violet', desc: '两项目录变更及其提交记录已落盘，接下来把变更写回目录块。', lrb: true, lfb: false, j1: true, j2: true, dual: false, cut: false },
+        { title: '步骤 2 / 5 · ⚡ 更新数据前半后强制断电！', pill: '💥 暂不一致', pCol: 'coral', desc: '刚建完 foo→bar 链接就强制断电！重启瞬间目录树处于双链接不一致状态，但完整日志还在！', lrb: true, lfb: true, j1: true, j2: true, dual: true, cut: true },
+        { title: '步骤 3 / 5 · 挂载重放日志 [1]', pill: '♻️ 日志重放', pCol: 'gold', desc: '恢复时检测到已提交的事务，重放 [1]「创建 foo→bar」（幂等安全，重复执行无害）。', lrb: true, lfb: true, j1: true, j2: true, dual: false, cut: false, replay1: true },
+        { title: '步骤 4 / 5 · 挂载重放日志 [2]', pill: '♻️ 日志重放', pCol: 'cyan', desc: '继续重放 [2]「删除 root→bar 链接」，双链接冲突瞬间消除！', lrb: false, lfb: true, j1: true, j2: true, dual: false, cut: false, replay2: true },
+        { title: '步骤 5 / 5 · 丢弃日志 → 完美前滚一致！', pill: '✅ 前滚一致', pCol: 'emerald', desc: '丢弃已重放完毕的日志区域，文件系统丝滑恢复为移动后的一致状态（图 7-14）！', lrb: false, lfb: true, j1: false, j2: false, dual: false, cut: false, moved: true }
+      ]
+    };
+
+    function stopM152Auto() {
+      clearInterval(m152Timer);
+      m152Timer = null;
+      document.getElementById('m152-auto-btn').textContent = '▶ 自动播放';
+    }
+
+    function setM152Scenario(sc) {
+      stopM152Auto();
+      m152Sc = sc;
+      m152Idx = 0;
+
+      const bN = document.getElementById('m152-sc-normal');
+      const bA = document.getElementById('m152-sc-cutA');
+      const bB = document.getElementById('m152-sc-cutB');
+      bN.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentCyan';
+      bA.className = 'rounded-lg border border-accentGold/50 bg-accentGold/10 px-3 py-2 text-xs font-bold text-accentGold transition hover:bg-accentGold/20';
+      bB.className = 'rounded-lg border border-accentCoral/50 bg-accentCoral/10 px-3 py-2 text-xs font-bold text-accentCoral transition hover:bg-accentCoral/20';
+
+      if (sc === 'normal') bN.className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-2 text-xs font-semibold transition';
+      else if (sc === 'cutA') bA.className = 'rounded-lg border border-accentGold bg-accentGold/25 px-3 py-2 text-xs font-bold text-white transition';
+      else bB.className = 'rounded-lg border border-accentCoral bg-accentCoral/25 px-3 py-2 text-xs font-bold text-white transition';
+
+      renderM152();
+    }
+
+    function stepM152(delta, fromAuto = false) {
+      if (!fromAuto) stopM152Auto();
+      const list = m152Scripts[m152Sc];
+      m152Idx = Math.max(0, Math.min(list.length - 1, m152Idx + delta));
+      if (m152Sc === 'cutA' && m152Idx === list.length - 1) {
+        missions.m1CutADone = true;
+        updateMissionUI();
+      }
+      if (m152Sc === 'cutB' && m152Idx === list.length - 1) {
+        missions.m1CutBDone = true;
+        updateMissionUI();
+      }
+      renderM152();
+    }
+
+    function toggleM152Auto() {
+      const btn = document.getElementById('m152-auto-btn');
+      if (m152Timer) {
+        stopM152Auto();
+      } else {
+        if (m152Idx === m152Scripts[m152Sc].length - 1) {
+          m152Idx = 0;
+          renderM152();
+        }
+        btn.textContent = '⏸ 停止播放';
+        m152Timer = setInterval(function () {
+          stepM152(1, true);
+          if (m152Idx === m152Scripts[m152Sc].length - 1) stopM152Auto();
+        }, 1350);
+      }
+    }
+
+    function renderM152() {
+      const st = m152Scripts[m152Sc][m152Idx];
+      document.getElementById('m152-prev').disabled = m152Idx === 0;
+      document.getElementById('m152-next').disabled = m152Idx === m152Scripts[m152Sc].length - 1;
+      document.getElementById('m152-step-title').textContent = st.title;
+      document.getElementById('m152-desc-bar').textContent = st.desc;
+
+      const pill = document.getElementById('m152-status-pill');
+      pill.textContent = st.pill;
+      const clsMap = {
+        emerald: 'rounded bg-accentEmerald/15 px-2 py-0.5 text-[11px] font-bold text-accentEmerald',
+        gold: 'rounded bg-accentGold/20 px-2 py-0.5 text-[11px] font-bold text-accentGold',
+        violet: 'rounded bg-accentViolet/20 px-2 py-0.5 text-[11px] font-bold text-accentViolet',
+        cyan: 'rounded bg-accentCyan/20 px-2 py-0.5 text-[11px] font-bold text-accentCyan',
+        coral: 'rounded bg-accentCoral/25 px-2 py-0.5 text-[11px] font-bold text-accentCoral'
+      };
+      pill.className = clsMap[st.pCol];
+      drawCanvas152(st);
+    }
+
+    function drawCanvas152(st) {
+      const canvas = document.getElementById('canvas-15-2');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      if (st.cut) {
+        ctx.fillStyle = 'rgba(255, 107, 107, 0.08)';
+        ctx.fillRect(0, 0, w, h);
+      }
+
+      // 严格左右留白分区：左区 4%~54% 目录树 | 缓冲 55%~62% | 右区 63%~96% 内核日志区
+      const lX = w * 0.04, lW = w * 0.50;
+      const rX = w * 0.63, rW = w * 0.33;
+
+      drawDirTree(ctx, lX, 12, lW, h - 24, {
+        title: '① 磁盘主目录树',
+        linkRootBar: st.lrb,
+        linkFooBar: st.lfb,
+        barMovedPos: !!st.moved,
+        highlightDual: st.dual,
+        flashRed: st.cut
+      });
+
+      // 中间分隔虚线
+      ctx.save();
+      ctx.strokeStyle = '#233044';
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(w * 0.585, 20);
+      ctx.lineTo(w * 0.585, h - 20);
+      ctx.stroke();
+      ctx.restore();
+
+      // 右区：内核日志区域 (Journal Area)
+      ctx.fillStyle = '#c084fc';
+      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('② 日志区域 (Journal · 用户不可见)', rX + rW / 2, 28);
+
+      drawRoundedRect(ctx, rX, 44, rW, h - 72, 10);
+      ctx.fillStyle = 'rgba(192, 132, 252, 0.07)';
+      ctx.fill();
+      ctx.strokeStyle = (st.j1 && st.j2) ? '#c084fc' : '#2a3a52';
+      ctx.lineWidth = (st.j1 && st.j2) ? 2 : 1.3;
+      ctx.stroke();
+
+      // 日志条目 [1]
+      drawRoundedRect(ctx, rX + 12, 68, rW - 24, 58, 7);
+      if (st.j1) {
+        ctx.fillStyle = st.replay1 ? 'rgba(240,180,41,0.28)' : 'rgba(192,132,252,0.20)';
+        ctx.strokeStyle = st.replay1 ? '#f0b429' : '#c084fc';
+        ctx.lineWidth = 1.6;
+        ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+        ctx.fillText('[1] 创建 foo → bar 链接', rX + rW / 2, 92);
+        ctx.fillStyle = st.replay1 ? '#f0b429' : '#4ade80'; ctx.font = '600 9.5px "JetBrains Mono", monospace';
+        ctx.fillText(st.replay1 ? '♻️ 正在重放此条目...' : '✓ 已写入日志区', rX + rW / 2, 112);
+      } else {
+        ctx.fillStyle = '#0f1622'; ctx.strokeStyle = '#233044'; ctx.setLineDash([4, 3]);
+        ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillStyle = '#475569'; ctx.font = '10.5px "JetBrains Mono", monospace';
+        ctx.fillText('[1] (空)', rX + rW / 2, 98);
+      }
+
+      // 日志条目 [2]
+      drawRoundedRect(ctx, rX + 12, 144, rW - 24, 58, 7);
+      if (st.j2) {
+        ctx.fillStyle = st.replay2 ? 'rgba(88,196,221,0.28)' : 'rgba(192,132,252,0.20)';
+        ctx.strokeStyle = st.replay2 ? '#58c4dd' : '#c084fc';
+        ctx.lineWidth = 1.6;
+        ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+        ctx.fillText('[2] 删除 root → bar 链接', rX + rW / 2, 168);
+        ctx.fillStyle = st.replay2 ? '#58c4dd' : '#4ade80'; ctx.font = '600 9.5px "JetBrains Mono", monospace';
+        ctx.fillText(st.replay2 ? '♻️ 正在重放此条目...' : '✓ 已写入日志区', rX + rW / 2, 188);
+      } else {
+        ctx.fillStyle = '#0f1622'; ctx.strokeStyle = (st.cut && st.j1) ? '#ff6b6b' : '#233044'; ctx.setLineDash([4, 3]);
+        ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillStyle = (st.cut && st.j1) ? '#ff6b6b' : '#475569'; ctx.font = '10.5px "JetBrains Mono", monospace';
+        ctx.fillText((st.cut && st.j1) ? '⚡ 未写完即断电!' : '[2] (空)', rX + rW / 2, 174);
+      }
+
+      // 底部日志完整度状态
+      ctx.fillStyle = (st.j1 && st.j2) ? '#4ade80' : (st.j1 ? '#f0b429' : '#64748b');
+      ctx.font = '700 10.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(
+        (st.j1 && st.j2) ? '提交记录已落盘，可重放' : (st.j1 ? '尚无提交记录，重启时忽略' : '日志状态：空 (已清理)'),
+        rX + rW / 2,
+        h - 46
+      );
+    }
+
+    // =========================================================================
+    // MODULE 15.3: 写时复制 CoW (Canvas #3)
+    // =========================================================================
+    let m153View = 'compare'; // 'compare' | 'mv'
+    let m153MvStep = 1;
+    let m153Restarted = false;
+
+    function setM153View(view, userSelected = true) {
+      m153View = view;
+      const b1 = document.getElementById('m153-v1');
+      const b2 = document.getElementById('m153-v2');
+      const ctrls = document.getElementById('m153-mv-ctrls');
+
+      if (view === 'compare') {
+        b1.className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-2 text-xs font-semibold transition';
+        b2.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentEmerald/60';
+        ctrls.classList.add('hidden');
+        ctrls.classList.remove('flex');
+        const bar = document.getElementById('m153-desc-bar');
+        bar.className = 'mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300';
+        bar.textContent = '若文件的多个块原地改写，断电可能留下新旧内容混合的文件。右图用两组数据块示意 CoW：先写新块，再提交引用新块的树根。';
+        if (userSelected) missions.m2CompareSeen = true;
+        updateMissionUI();
+      } else {
+        b1.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentCyan/60';
+        b2.className = 'rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3 py-2 text-xs font-bold text-accentEmerald transition';
+        ctrls.classList.remove('hidden');
+        ctrls.classList.add('flex');
+        setM153MvStep(1);
+        return;
+      }
+      drawCanvas153();
+    }
+
+    function setM153MvStep(s) {
+      m153MvStep = s;
+      m153Restarted = false;
+      [1, 2, 3, 4].forEach(function (i) {
+        const b = document.getElementById('m153-s' + i);
+        if (i === s) b.className = 'tab-btn-active rounded border border-accentCyan px-2 py-1 font-mono text-xs font-bold';
+        else b.className = 'rounded border border-borderDark bg-cardDark px-2 py-1 font-mono text-xs text-gray-300';
+      });
+      const bar = document.getElementById('m153-desc-bar');
+      bar.className = 'mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300';
+      const descs = {
+        1: '① 初始状态（图 7-17）：root 指向旧 foo 与 bar，准备用 Btrfs CoW 方式移动 /bar 到 /foo。',
+        2: '② 在新块上构建移动后的目录树，新的 foo 引用 hoge、huga 和 bar。盘上已提交的树根仍指向旧树。',
+        3: '③ 新树已写好，新树根也已提交到磁盘。从这个树根看到的 bar 只在 /foo/bar。',
+        4: '④ 新目录树继续使用。旧树节点没有快照等其他引用时，其空间可以回收。'
+      };
+      bar.textContent = descs[s];
+      drawCanvas153();
+    }
+
+    function triggerM153PowerCut() {
+      m153Restarted = true;
+      const bar = document.getElementById('m153-desc-bar');
+      bar.className = 'mt-3 rounded-lg border border-accentEmerald/60 bg-accentEmerald/15 p-3 font-mono text-xs font-bold leading-relaxed text-emerald-200';
+      bar.textContent = m153MvStep < 3
+        ? '重启后读取旧树根：本次目录移动还未提交，bar 仍在 /bar。'
+        : '重启后读取新树根：目录移动已经提交，bar 位于 /foo/bar。';
+      if (m153MvStep === 2) missions.m2CowCut = true;
+      updateMissionUI();
+      drawCanvas153();
+    }
+
+    function drawCanvas153() {
+      const canvas = document.getElementById('canvas-15-3');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      if (m153View === 'compare') {
+        // 左右严格留白：左区 4%~46% 原地覆写 | 缓冲 46%~54% | 右区 54%~96% CoW 写新换指针
+        const lX = w * 0.04, lW = w * 0.42;
+        const rX = w * 0.54, rW = w * 0.42;
+
+        // 左区：非 CoW 原地覆写 (图 7-15)
+        ctx.fillStyle = '#ff6b6b'; ctx.font = '700 11.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('文件数据块原地覆写（图 7-15）', lX + lW / 2, 24);
+
+        drawRoundedRect(ctx, lX, 42, lW, 250, 10);
+        ctx.fillStyle = '#0f1622'; ctx.fill(); ctx.strokeStyle = '#ff6b6b'; ctx.lineWidth = 1.5; ctx.stroke();
+
+        // 目录节点
+        drawRoundedRect(ctx, lX + lW / 2 - 48, 60, 96, 36, 6);
+        ctx.fillStyle = 'rgba(88,196,221,0.18)'; ctx.fill(); ctx.strokeStyle = '#58c4dd'; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 11px Inter, sans-serif';
+        ctx.fillText('文件数据引用', lX + lW / 2, 82);
+
+        drawArrow(ctx, lX + lW / 2, 98, lX + lW / 2, 146, '#ff6b6b', 2);
+
+        // 同一物理块被覆写
+        drawRoundedRect(ctx, lX + 26, 150, lW - 52, 68, 7);
+        ctx.fillStyle = 'rgba(255,107,107,0.22)'; ctx.fill(); ctx.strokeStyle = '#ff6b6b'; ctx.lineWidth = 2; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 11.5px "JetBrains Mono", monospace';
+        ctx.fillText('文件 A（原地直接覆盖）', lX + lW / 2, 176);
+        ctx.fillStyle = '#fca5a5'; ctx.font = '600 10px Inter, sans-serif';
+        ctx.fillText('多块更新中途断电：内容可能新旧混杂', lX + lW / 2, 200);
+
+        ctx.fillStyle = '#9ca3af'; ctx.font = '10.5px Inter, sans-serif';
+        ctx.fillText('仅记录元数据的日志不保存这些文件内容', lX + lW / 2, 260);
+
+        // 中间分隔竖线
+        ctx.save(); ctx.strokeStyle = '#233044'; ctx.setLineDash([4, 4]);
+        ctx.beginPath(); ctx.moveTo(w * 0.50, 20); ctx.lineTo(w * 0.50, h - 20); ctx.stroke(); ctx.restore();
+
+        // 右区：Btrfs 写时复制 (图 7-16)
+        ctx.fillStyle = '#4ade80'; ctx.font = '700 11.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('✅ Btrfs CoW：写新位置 + 原子换指针（图 7-16）', rX + rW / 2, 24);
+
+        drawRoundedRect(ctx, rX, 42, rW, 250, 10);
+        ctx.fillStyle = '#0f1622'; ctx.fill(); ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 1.5; ctx.stroke();
+
+        // 目录节点
+        drawRoundedRect(ctx, rX + rW / 2 - 48, 60, 96, 36, 6);
+        ctx.fillStyle = 'rgba(74,222,128,0.18)'; ctx.fill(); ctx.strokeStyle = '#4ade80'; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 11px Inter, sans-serif';
+        ctx.fillText('文件数据引用', rX + rW / 2, 82);
+
+        const oldBx = rX + 16, newBx = rX + rW / 2 + 8, subW = rW / 2 - 24;
+
+        // 旧位置文件 A (完好保留)
+        drawRoundedRect(ctx, oldBx, 152, subW, 66, 7);
+        ctx.fillStyle = 'rgba(100,116,139,0.2)'; ctx.fill(); ctx.strokeStyle = '#64748b'; ctx.setLineDash([4, 3]); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillStyle = '#cbd5e1'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+        ctx.fillText('旧文件 A', oldBx + subW / 2, 178);
+        ctx.fillStyle = '#9ca3af'; ctx.font = '9.5px Inter, sans-serif';
+        ctx.fillText('(原样保留不碰)', oldBx + subW / 2, 200);
+
+        // 新位置文件 A'
+        drawRoundedRect(ctx, newBx, 152, subW, 66, 7);
+        ctx.fillStyle = 'rgba(74,222,128,0.22)'; ctx.fill(); ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 2; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+        ctx.fillText('新文件 A\'', newBx + subW / 2, 178);
+        ctx.fillStyle = '#4ade80'; ctx.font = '9.5px Inter, sans-serif';
+        ctx.fillText('(写入空白新块)', newBx + subW / 2, 200);
+
+        // 旧虚线指针与新实线指针
+        ctx.save(); ctx.strokeStyle = '#64748b'; ctx.setLineDash([4, 3]);
+        ctx.beginPath(); ctx.moveTo(rX + rW / 2 - 12, 98); ctx.lineTo(oldBx + subW / 2, 150); ctx.stroke(); ctx.restore();
+        drawArrow(ctx, rX + rW / 2 + 12, 98, newBx + subW / 2, 148, '#4ade80', 2.4);
+
+        ctx.fillStyle = '#4ade80'; ctx.font = '700 10.5px Inter, sans-serif';
+        ctx.fillText('新块写好后提交新树根', rX + rW / 2, 260);
+      } else {
+        // 视图 2：mv /bar /foo CoW 原子指针切换
+        const committed = m153MvStep >= 3;
+        const showBoth = !m153Restarted && (m153MvStep === 2 || m153MvStep === 3);
+        drawDirTree(ctx, 16, 12, w - 32, h - 24, {
+          title: m153Restarted ? (committed ? '重启后：新树根 → /foo/bar' : '重启后：旧树根 → /bar') : 'Btrfs 目录移动：用目录简图表示树版本',
+          linkRootBar: !committed,
+          linkFooBar: committed && !showBoth,
+          barMovedPos: committed && !showBoth,
+          newFoo: showBoth,
+          linkRootNewFoo: committed && showBoth,
+          hideOldRootFoo: committed && showBoth,
+          oldFooDim: committed && showBoth
+        });
+      }
+    }
+
+    // =========================================================================
+    // MODULE 15.4: fsck 4 步急救剧场 (Canvas #4) & 停机估算器
+    // =========================================================================
+    let m154Step = 1;
+    let m154Timer = null;
+    let fsckDensity = 'big'; // 'big' | 'small'
+
+    const capSteps = [
+      { label: '100 GB', tb: 0.1 },
+      { label: '500 GB', tb: 0.5 },
+      { label: '1 TB', tb: 1 },
+      { label: '2 TB', tb: 2 },
+      { label: '5 TB', tb: 5 },
+      { label: '10 TB', tb: 10 },
+      { label: '20 TB', tb: 20 },
+      { label: '50 TB', tb: 50 }
+    ];
+
+    function stopM154Auto() {
+      clearInterval(m154Timer);
+      m154Timer = null;
+      document.getElementById('m154-auto-btn').textContent = '▶ 自动播放';
+    }
+
+    function setM154Step(s, fromAuto = false) {
+      if (!fromAuto && m154Timer) stopM154Auto();
+      m154Step = s;
+      [1, 2, 3, 4].forEach(function (i) {
+        const b = document.getElementById('m154-s' + i);
+        if (i === s) b.className = 'tab-btn-active rounded-lg border border-accentCyan px-2.5 py-1.5 font-mono text-xs font-semibold transition';
+        else b.className = 'rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan/50';
+      });
+      const bar = document.getElementById('m154-desc-bar');
+      const descs = {
+        1: '① 初始状态（图 7-19）：因文件系统 Bug 或未保护断电，同一个 bar 目录同时出现在 /bar 和 /foo/bar，目录结构不一致。',
+        2: '② 在未挂载的 ext4 镜像上运行 e2fsck -fn，只读检查发现 /foo/bar 指向了已有路径 /bar 的目录。',
+        3: '③ 修复工具无法推断用户的移动意图。本例在镜像副本上确认清除 /foo 里多余的 bar 目录项。',
+        4: '④ 再次检查，目录结构已一致。目录仍在 /bar，原先打算移动到的 /foo/bar 消失。'
+      };
+      bar.textContent = descs[s];
+      bar.className = s === 4
+        ? 'mt-3 rounded-lg border border-accentCoral/60 bg-accentCoral/15 p-3 font-mono text-xs font-bold leading-relaxed text-red-200'
+        : 'mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300';
+
+      if (s === 4) {
+        missions.m3FsckStep4 = true;
+        updateMissionUI();
+      }
+      drawCanvas154();
+    }
+
+    function toggleM154Auto() {
+      const btn = document.getElementById('m154-auto-btn');
+      if (m154Timer) {
+        stopM154Auto();
+      } else {
+        if (m154Step === 4) setM154Step(1);
+        btn.textContent = '⏸ 停止播放';
+        m154Timer = setInterval(function () {
+          setM154Step(m154Step + 1, true);
+          if (m154Step === 4) stopM154Auto();
+        }, 1500);
+      }
+    }
+
+    function drawCanvas154() {
+      const canvas = document.getElementById('canvas-15-4');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      drawDirTree(ctx, 16, 10, w - 32, h - 24, {
+        title: m154Step === 4 ? '修复结果：保留 /bar，清除 /foo/bar' : 'ext4 重复目录项修复示例',
+        linkRootBar: true,
+        linkFooBar: (m154Step <= 3),
+        highlightDual: (m154Step === 1 || m154Step === 2),
+        flashRed: false
+      });
+
+      if (m154Step === 3) {
+        ctx.fillStyle = '#ff6b6b';
+        ctx.font = '700 12px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('本例确认清除 /foo/bar 目录项，保留 /bar。', w / 2, h - 18);
+      } else if (m154Step === 4) {
+        ctx.fillStyle = '#f0b429';
+        ctx.font = '700 11.5px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('当前唯一有效的路径是 /bar。', w / 2, h - 18);
+      }
+    }
+
+    function setFsckDensity(d) {
+      fsckDensity = d;
+      const bBig = document.getElementById('m154-den-big');
+      const bSm = document.getElementById('m154-den-small');
+      if (d === 'big') {
+        bBig.className = 'tab-btn-active rounded border border-accentCyan px-2.5 py-1 font-mono text-[11px] font-bold';
+        bSm.className = 'rounded border border-borderDark bg-cardDark px-2.5 py-1 font-mono text-[11px] text-gray-300 hover:border-accentCoral';
+      } else {
+        bBig.className = 'rounded border border-borderDark bg-cardDark px-2.5 py-1 font-mono text-[11px] text-gray-300 hover:border-accentCyan';
+        bSm.className = 'rounded border border-accentCoral bg-accentCoral/20 px-2.5 py-1 font-mono text-[11px] font-bold text-accentCoral';
+      }
+      updateFsckEstimator();
+    }
+
+    function updateFsckEstimator() {
+      const idx = parseInt(document.getElementById('m154-cap-slider').value, 10);
+      const item = capSteps[idx];
+      document.getElementById('m154-cap-val').textContent = item.label;
+
+      // 估算遍历小时数：大文件约 0.45h / TB，海量小文件元数据暴增约 1.8h / TB
+      const hours = item.tb * (fsckDensity === 'big' ? 0.45 : 1.8);
+      const timeEl = document.getElementById('m154-est-time');
+      const riskCard = document.getElementById('m154-risk-card');
+      const riskVal = document.getElementById('m154-risk-val');
+
+      if (hours < 1) {
+        timeEl.textContent = '~' + Math.max(3, Math.round(hours * 60)) + ' 分钟';
+        timeEl.className = 'mt-1 text-lg font-bold text-accentEmerald';
+        riskCard.className = 'rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-3';
+        riskVal.textContent = '不到一小时';
+        riskVal.className = 'mt-1 text-sm font-bold text-accentEmerald';
+      } else if (hours < 12) {
+        timeEl.textContent = '~' + hours.toFixed(1) + ' 小时';
+        timeEl.className = 'mt-1 text-lg font-bold text-accentGold';
+        riskCard.className = 'rounded-lg border border-accentGold/40 bg-accentGold/10 p-3';
+        riskVal.textContent = '一小时以上';
+        riskVal.className = 'mt-1 text-sm font-bold text-accentGold';
+      } else {
+        const days = (hours / 24).toFixed(1);
+        timeEl.textContent = hours >= 24 ? ('~' + days + ' 天 (' + Math.round(hours) + 'h)') : ('~' + Math.round(hours) + ' 小时');
+        timeEl.className = 'mt-1 text-lg font-bold text-accentCoral';
+        riskCard.className = 'rounded-lg border border-accentCoral/50 bg-accentCoral/15 p-3';
+        riskVal.textContent = '半天以上';
+        riskVal.className = 'mt-1 text-sm font-bold text-accentCoral';
+      }
+
+      if (item.tb >= 10) {
+        missions.m3BigDisk = true;
+        updateMissionUI();
+      }
+    }
+
+    // =========================================================================
+    // MODULE 15.5 Part A: 离线 CLI 排障终端模拟器
+    // =========================================================================
+    const cliPresets = {
+      dmesg_ro: {
+        out: [
+          '$ dmesg | grep -i -E "ext4|read-only"',
+          '[ 8421.104821] EXT4-fs error (device sdc7): ext4_lookup:1612: inode #12804: comm ls: deleted inode referenced: 12891',
+          '[ 8421.105992] EXT4-fs (sdc7): Remounting filesystem read-only'
+        ].join('\n'),
+        exp: '💡 解读：运行访问中检测到元数据不一致，本例中 ext4 按错误处理策略只读重挂，以避免继续写入。'
+      },
+      dumpe2fs: {
+        out: [
+          '$ dumpe2fs -h /dev/sdc7 | grep -i journal',
+          'Filesystem features:      has_journal ext_attr resize_inode dir_index filetype extent flex_bg',
+          'Journal inode:            8',
+          'Journal backup:           inode blocks',
+          'Journal size:             16M'
+        ].join('\n'),
+        exp: '💡 解读：这份 ext4 输出显示内部日志使用 inode 8，大小为 16 MiB；日志可用于恢复已提交的元数据变更。'
+      },
+      fsck_n: {
+        out: [
+          '$ fsck.ext4 -fn lab.img',
+          'e2fsck 输出节选（未挂载的实验镜像）',
+          'Pass 1: Checking inodes, blocks, and sizes',
+          'Pass 2: Checking directory structure',
+          'Entry \'bar\' in /foo (12) is a link to directory /bar (13). Clear? no',
+          'lab.img: ********** WARNING: Filesystem still has errors **********'
+        ].join('\n'),
+        exp: '💡 解读：对未挂载的镜像，-f 强制检查，-n 启用只读模式（对所有修改一律回答 no），可先安全评估损坏范围与删文件风险，切忌上来就无脑 -y 自动修改！'
+      },
+      btrfs_ro: {
+        out: [
+          '$ sudo btrfs check --readonly /dev/sdd1',
+          'Opening filesystem to check...',
+          'Checking filesystem on /dev/sdd1',
+          '[1/7] checking root items',
+          '[2/7] checking extents',
+          '[3/7] checking free space cache',
+          'found 148291072 bytes used, no error found'
+        ].join('\n'),
+        exp: '💡 解读：btrfs check 默认即只读校验（加 --readonly 更明确安全），用于验证 Btrfs 元数据树与 CoW 指针的一致性。'
+      }
+    };
+
+    function runCliCmd(key) {
+      const d = cliPresets[key];
+      document.getElementById('cli-output').textContent = d.out;
+      document.getElementById('cli-explain').textContent = d.exp;
+    }
+
+    // =========================================================================
+    // MODULE 15.5 Part B: 安全代码库（字符串数组 + .textContent）
+    // =========================================================================
+    const codeRepo = {
+      sim_py: [
+        '#!/usr/bin/env python3',
+        '# crash_consistency_sim.py',
+        '# 模拟无保护、日志(Journaling)与写时复制(CoW)在 mv /bar /foo 中途断电时的恢复对比',
+        '',
+        'def check_consistent(tree):',
+        '    """检查 bar 是否恰好只被一个目录链接"""',
+        '    refs = [k for k, v in tree.items() if "bar" in v]',
+        '    return len(refs) == 1, refs',
+        '',
+        'def demo_no_protection():',
+        '    tree = {"root": ["foo", "bar"], "foo": ["hoge", "huga"]}',
+        '    # 步骤 2：建立 foo -> bar',
+        '    tree["foo"].append("bar")',
+        '    # ⚡ 突然断电！未执行删除 root -> bar',
+        '    ok, refs = check_consistent(tree)',
+        '    print(f"[无保护断电] 一致={ok}, 指向 bar 的目录={refs} -> 损坏！")',
+        '',
+        'def demo_journaling(crash_point):',
+        '    tree = {"root": ["foo", "bar"], "foo": ["hoge", "huga"]}',
+        '    journal = []',
+        '    journal.append(("LINK", "foo", "bar"))',
+        '    if crash_point == "A":',
+        '        # ⚡ 写日志中途断电：重启直接丢弃不完整日志 -> 回滚',
+        '        journal.clear()',
+        '        ok, refs = check_consistent(tree)',
+        '        print(f"[日志-断电点A回滚] 一致={ok}, 指向 bar={refs}")',
+        '        return',
+        '    journal.append(("UNLINK", "root", "bar"))',
+        '    journal.append(("COMMIT",))',
+        '    # 开始更新真实目录树',
+        '    tree["foo"].append("bar")',
+        '    # ⚡ 断电点 B：更新中途断电，重启挂载按完整日志重放！',
+        '    if ("COMMIT",) in journal:',
+        '        for op in journal:',
+        '            if op[0] == "LINK" and op[2] not in tree[op[1]]:',
+        '                tree[op[1]].append(op[2])',
+        '            elif op[0] == "UNLINK" and op[2] in tree[op[1]]:',
+        '                tree[op[1]].remove(op[2])',
+        '        journal.clear()',
+        '    ok, refs = check_consistent(tree)',
+        '    print(f"[日志-断电点B重放] 一致={ok}, 指向 bar={refs}")',
+        '',
+        'def demo_cow(commit):',
+        '    from copy import deepcopy',
+        '    old_tree = {"root": ["foo", "bar"], "foo": ["hoge", "huga"]}',
+        '    disk_root = old_tree',
+        '    new_tree = deepcopy(old_tree)  # 字典表示树版本，真实 CoW 可共享未变的块',
+        '    new_tree["foo"].append("bar")',
+        '    new_tree["root"].remove("bar")',
+        '    if commit:',
+        '        disk_root = new_tree  # 模拟提交新的树根',
+        '    # 模拟掉电重启，只从盘上已提交的根读取目录',
+        '    ok, refs = check_consistent(disk_root)',
+        '    when = "提交后" if commit else "提交前"',
+        '    print(f"[CoW {when}断电] 一致={ok}, 指向 bar={refs}")',
+        '',
+        'if __name__ == "__main__":',
+        '    demo_no_protection()',
+        '    demo_journaling("A")',
+        '    demo_journaling("B")',
+        '    demo_cow(False)',
+        '    demo_cow(True)'
+      ].join('\n'),
+      inspect_sh: [
+        "#!/usr/bin/env bash",
+        "# 用法：bash inspect_journal_and_fsck.sh ext4|xfs|btrfs 未挂载的设备或镜像",
+        "set -eu",
+        "[[ $# == 2 && -r $2 ]] || { echo '需指定文件系统类型和可读的未挂载设备或镜像' >&2; exit 2; }",
+        "dev=$(realpath -- \"$2\")",
+        "case \"$1\" in",
+        "    ext4)",
+        "        dumpe2fs -h \"$dev\" | grep -iE 'journal|filesystem features'",
+        "        checker=(e2fsck -fn)",
+        "        ;;",
+        "    xfs) checker=(xfs_repair -n) ;;",
+        "    btrfs) checker=(btrfs check --readonly) ;;",
+        "    *) echo '支持 ext4、xfs 和 btrfs' >&2; exit 2 ;;",
+        "esac",
+        "echo '在系统日志中查看最近的文件系统错误（可能需要日志读取权限）'",
+        "dmesg | grep -iE 'ext4-fs error|xfs.*corrupt|btrfs.*error|read-only' | tail -n 10",
+        "printf '请先卸载文件系统，再运行只读检查：'",
+        "printf ' %q' \"${checker[@]}\" \"$dev\"",
+        "printf '\\n'"
+      ].join('\n'),
+      backup_sh: [
+        "#!/usr/bin/env bash",
+        "# Linux：bash periodic_backup_rsync.sh 源目录 已就绪的备份目录",
+        "# 备份目录应位于独立介质。数据库等活跃数据应先取一致性快照或用专用备份工具。",
+        "set -euo pipefail",
+        "[[ $# == 2 && -d $1 && -d $2 ]] || { echo '请指定两个已存在的目录' >&2; exit 2; }",
+        "src=$(realpath -- \"$1\")",
+        "root=$(realpath -- \"$2\")",
+        "if [[ $src == \"$root\" || $root/ == \"${src%/}/\"* || $src/ == \"${root%/}/\"* ]]; then",
+        "    echo '源目录与备份目录不能相同或互相包含' >&2; exit 2",
+        "fi",
+        "",
+        "exec 9<\"$root\"",
+        "flock -n 9 || { echo '另一份备份正在运行' >&2; exit 1; }",
+        "latest=\"$root/latest\"",
+        "basis=()",
+        "if [[ -L $latest && -d $latest ]]; then",
+        "    basis=(--link-dest=\"$latest\")",
+        "elif [[ -e $latest || -L $latest ]]; then",
+        "    echo 'latest 应指向上次完成的备份目录' >&2; exit 1",
+        "fi",
+        "work=$(mktemp -d -- \"$root/.pending.XXXXXXXX\")",
+        "trap 'rm -rf -- \"$work\"' EXIT",
+        "mkdir \"$work/data\"",
+        "rsync -aHAX --checksum \"${basis[@]}\" -- \"$src/\" \"$work/data/\"",
+        "name=\"$(date +%Y%m%d_%H%M%S)-${work##*.}\"",
+        "[[ ! -e \"$root/$name\" && ! -L \"$root/$name\" ]]",
+        "mv -T -- \"$work/data\" \"$root/$name\"",
+        "ln -s -- \"$name\" \"$work/latest\"",
+        "mv -Tf -- \"$work/latest\" \"$latest\"",
+        "printf '备份完成：%s\\n' \"$root/$name\"",
+        "# 抽样还原：将 latest 中的文件复制到单独的测试目录，打开并核对内容。"
+      ].join('\n')
+    };
+
+    let currentCodeKey = 'sim_py';
+
+    let copyTimer;
+    function resetCopyFeedback() {
+      clearTimeout(copyTimer);
+      document.getElementById('copy-code-btn').textContent = '📋 一键复制代码';
+    }
+
+    function switchCodeTab(key) {
+      resetCopyFeedback();
+      currentCodeKey = key;
+      ['sim_py', 'inspect_sh', 'backup_sh'].forEach(function (k) {
+        const el = document.getElementById('code-tab-' + k);
+        if (k === key) el.className = 'code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition';
+        else el.className = 'px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200';
+      });
+      document.getElementById('code-display').textContent = codeRepo[key];
+    }
+
+    function copyCurrentCode() {
+      const text = codeRepo[currentCodeKey];
+      const btn = document.getElementById('copy-code-btn');
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        if (!document.execCommand('copy')) throw new Error('Copy failed');
+        btn.textContent = '✅ 已复制到剪贴板';
+      } catch (e) {
+        btn.textContent = '⚠️ 请手动选择复制';
+      }
+      document.body.removeChild(ta);
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(resetCopyFeedback, 2000);
+    }
+
+    // =========================================================================
+    // MODULE 15.5 Part C: 5 题互动测验
+    // =========================================================================
+    const quizData = [
+      {
+        q: '1. 在无崩溃保护的示例中，为什么移动目录时突然断电可能留下不一致？',
+        options: [
+          'A. 因为 mv 命令会把文件内容全部清空后再重新下载',
+          'B. 因为多个目录项可能先后落盘，只写完新目录项时断电，会让两个父目录同时指向同一个子目录 bar',
+          'C. 因为 Linux 不允许移动包含子文件的目录',
+          'D. 因为断电后硬盘磁头会把文件名改成乱码'
+        ],
+        ans: 1,
+        exp: '在这个简化模型中，若在建立 foo→bar 完成后、删除 root→bar 开始前断电，重启后就会出现双链接不一致。'
+      },
+      {
+        q: '2. 在 ext4 / XFS 的日志（Journaling）机制下，如果分别在「写日志区域中途」与「日志已提交、目录块写回中途」遭遇强制断电，重启后分别如何恢复？',
+        options: [
+          'A. 两种情况都会直接删除整个目录以恢复一致',
+          'B. 提交前断电，忽略未提交的事务并保留旧目录树；提交后断电，恢复时重放该事务并完成移动',
+          'C. 写日志中途断电会重放日志，更新数据中途断电会丢弃日志',
+          'D. 两种情况都必须人工手动运行 fsck 才能恢复'
+        ],
+        ans: 1,
+        exp: '对照原书图 7-13 与图 7-14：日志未写完时真实数据未动，直接丢弃即可回滚；事务已提交但目录块写回中断，挂载时按完整日志重放即可前滚一致。'
+      },
+      {
+        q: '3. 在 Btrfs 的写时复制（CoW）机制下，移动目录时如果在创建「新的 foo」中途突然断电，为什么依然不会导致文件系统不一致？',
+        options: [
+          'A. 因为 Btrfs 把整个目录树都保存在 CPU 寄存器中',
+          'B. 因为新树根还未提交，重启仍使用旧树根，bar 在原来的目录中可见',
+          'C. 因为 Btrfs 在写入时会自动锁死主机电源开关',
+          'D. 因为 Btrfs 内部自带了一块独立电池'
+        ],
+        ans: 1,
+        exp: '原书 7.6 节（图 7-17 & 7-18）：新树根提交前用旧树恢复；提交成功后用新树恢复。'
+      },
+      {
+        q: '4. 为什么 fsck 修复后仍可能需要从备份还原？',
+        options: [
+          'A. 因为 fsck 只能在 Windows 上运行',
+          'B. 因为 fsck 着眼于结构一致性，修复后的路径或文件内容可能与用户期望不同',
+          'C. 因为 fsck 会把 ext4 自动格式化为 Btrfs',
+          'D. 因为运行 fsck 必须先删除所有备份文件'
+        ],
+        ans: 1,
+        exp: '示例中修复保留了 /bar，用户原想得到的 /foo/bar 没有保留。备份可用于找回历史数据。'
+      },
+      {
+        q: '5. 既然现代 Linux 已经普遍使用了支持日志的 ext4 / XFS 或支持 CoW 的 Btrfs，是否就意味着绝对不会再发生文件系统不一致、不再需要定期备份了？',
+        options: [
+          'A. 是的，有了日志和 CoW 后可以彻底省去备份成本',
+          'B. 否！原书 7.7 节指出，日志与 CoW 虽能防止断电引发的不一致，但由文件系统自身软件 Bug 导致的不一致依然偶尔发生，需要保留可还原的独立备份',
+          'C. 只要每天运行一次 fsck 就绝对不会丢数据',
+          'D. 只有使用机械硬盘才会不一致，SSD 永远不会不一致'
+        ],
+        ans: 1,
+        exp: '原书 7.7 节专门强调「防止不了的情况」：文件系统代码自身的 Bug 依然可能导致不一致，因此定期备份不可替代。'
+      }
+    ];
+
+    const quizAnswered = {};
+
+    function renderQuiz() {
+      const container = document.getElementById('quiz-container');
+      container.innerHTML = '';
+      quizData.forEach(function (item, qIdx) {
+        const card = document.createElement('div');
+        card.className = 'rounded-xl border border-borderDark bg-cardDark p-4';
+
+        const qTitle = document.createElement('div');
+        qTitle.className = 'mb-3 text-sm font-semibold text-white';
+        qTitle.textContent = item.q;
+        card.appendChild(qTitle);
+
+        const optsWrap = document.createElement('div');
+        optsWrap.className = 'space-y-2';
+
+        const fb = document.createElement('div');
+        fb.className = 'mt-3 hidden rounded-lg border p-3 text-xs leading-relaxed';
+
+        item.options.forEach(function (optText, oIdx) {
+          const btn = document.createElement('button');
+          btn.className = 'w-full rounded-lg border border-borderDark bg-panelDark px-3.5 py-2.5 text-left text-xs text-gray-300 transition hover:border-accentCyan/60 hover:text-white';
+          btn.textContent = optText;
+          btn.onclick = function () {
+            if (quizAnswered[qIdx] !== undefined) return;
+            quizAnswered[qIdx] = (oIdx === item.ans);
+
+            const siblings = optsWrap.querySelectorAll('button');
+            siblings.forEach(function (b, bi) {
+              b.disabled = true;
+              if (bi === item.ans) {
+                b.className = 'w-full rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentEmerald';
+              } else if (bi === oIdx && oIdx !== item.ans) {
+                b.className = 'w-full rounded-lg border border-accentCoral bg-accentCoral/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentCoral';
+              } else {
+                b.className = 'w-full rounded-lg border border-borderDark/60 bg-panelDark/50 px-3.5 py-2.5 text-left text-xs text-gray-500';
+              }
+            });
+
+            fb.classList.remove('hidden');
+            if (oIdx === item.ans) {
+              fb.className = 'mt-3 rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-3 text-xs leading-relaxed text-emerald-200';
+              fb.textContent = '✅ 回答正确！' + item.exp;
+            } else {
+              fb.className = 'mt-3 rounded-lg border border-accentCoral/40 bg-accentCoral/10 p-3 text-xs leading-relaxed text-red-200';
+              fb.textContent = '❌ 回答有误。解析：' + item.exp;
+            }
+
+            const score = Object.values(quizAnswered).filter(Boolean).length;
+            const scoreBadge = document.getElementById('quiz-score-badge');
+            scoreBadge.textContent = '得分: ' + score + ' / ' + quizData.length;
+            if (score === quizData.length) {
+              scoreBadge.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3.5 py-1 font-mono text-xs font-bold text-accentEmerald';
+            }
+          };
+          optsWrap.appendChild(btn);
+        });
+
+        card.appendChild(optsWrap);
+        card.appendChild(fb);
+        container.appendChild(card);
+      });
+    }
+
+    // =========================================================================
+    // DOMContentLoaded 全量初始化与窗口缩放自适应重绘
+    // =========================================================================
+    function redrawAllCanvases() {
+      drawCanvas151();
+      renderM152();
+      drawCanvas153();
+      drawCanvas154();
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+      setM151Step(1);
+      setM152Scenario('normal');
+      setM153View('compare', false);
+      setM154Step(1);
+      updateFsckEstimator();
+      runCliCmd('dmesg_ro');
+      switchCodeTab('sim_py');
+      renderQuiz();
+      updateMissionUI();
+
+      window.addEventListener('resize', function () {
+        redrawAllCanvases();
+      });
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,1861 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>L08：虚拟内存、页表翻译与 malloc 池 | How Linux Works 可视化互动课程</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            bgDark: '#0d1117',
+            cardDark: '#141b26',
+            panelDark: '#0f1622',
+            termDark: '#070a0f',
+            borderDark: '#233044',
+            accentCyan: '#58c4dd',
+            accentGold: '#f0b429',
+            accentEmerald: '#4ade80',
+            accentCoral: '#ff6b6b',
+            accentViolet: '#c084fc'
+          },
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+            mono: ['JetBrains Mono', 'Fira Code', 'Consolas', 'ui-monospace', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      background-color: #0d1117;
+      color: #c9d1d9;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    }
+    /* 自定义暗黑细滚动条 */
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0d1117;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #233044;
+      border-radius: 4px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #334663;
+    }
+    .glow-cyan { box-shadow: 0 0 18px rgba(88, 196, 221, 0.16); }
+    .glow-gold { box-shadow: 0 0 18px rgba(240, 180, 41, 0.16); }
+    .glow-emerald { box-shadow: 0 0 18px rgba(74, 222, 128, 0.18); }
+    .glow-violet { box-shadow: 0 0 18px rgba(192, 132, 252, 0.16); }
+    .glow-coral { box-shadow: 0 0 18px rgba(255, 107, 107, 0.18); }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.25); }
+    }
+    .pulse-dot {
+      animation: pulseDot 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    }
+    canvas {
+      min-width: 760px;
+      display: block;
+      width: 100%;
+    }
+    .tab-btn-active {
+      background-color: rgba(88, 196, 221, 0.16);
+      border-color: #58c4dd;
+      color: #58c4dd;
+    }
+    .code-tab-active {
+      background-color: #141b26;
+      color: #58c4dd;
+      border-bottom: 2px solid #58c4dd;
+    }
+    input[type="range"] {
+      accent-color: #58c4dd;
+    }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-accentCyan/30 selection:text-white">
+
+  <!-- ===================================================================== -->
+  <!-- 1. 吸顶导航栏 (Sticky Header)                                          -->
+  <!-- ===================================================================== -->
+  <header class="sticky top-0 z-50 border-b border-borderDark bg-bgDark/90 backdrop-blur-md">
+    <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+      <div class="flex items-center gap-3">
+        <span class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-2.5 py-0.5 font-mono text-xs font-bold tracking-wider text-accentCyan">
+          L08
+        </span>
+        <span class="text-sm font-bold text-white sm:text-base">
+          虚拟内存、页表翻译与 malloc 池
+        </span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 sm:gap-4">
+        <nav class="hidden items-center gap-3 text-xs font-medium text-gray-400 md:flex">
+          <a href="#sec-8-1" class="transition hover:text-accentCyan">8.1 页表与碎片拼接</a>
+          <a href="#sec-8-2" class="transition hover:text-accentCyan">8.2 隔离与多任务</a>
+          <a href="#sec-8-3" class="transition hover:text-accentCyan">8.3 mmap 与 malloc 池</a>
+          <a href="#sec-8-4" class="transition hover:text-accentCyan">8.4 实战与测验</a>
+        </nav>
+        <div id="header-mission-pill" class="flex items-center gap-1.5 rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold transition-all duration-300">
+          <span id="header-mission-dot" class="h-2 w-2 rounded-full bg-accentGold"></span>
+          <span id="header-mission-text">实验任务: 0 / 3</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ===================================================================== -->
+  <!-- 2. 首屏概览区 (Hero Section)                                           -->
+  <!-- ===================================================================== -->
+  <section class="relative overflow-hidden border-b border-borderDark bg-gradient-to-b from-[#111927] via-bgDark to-bgDark">
+    <div class="pointer-events-none absolute -left-24 -top-24 h-80 w-80 rounded-full bg-accentViolet/10 blur-3xl"></div>
+    <div class="pointer-events-none absolute -right-24 top-10 h-80 w-80 rounded-full bg-accentCyan/10 blur-3xl"></div>
+
+    <div class="relative mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16">
+      <div class="mb-4 inline-flex items-center gap-2 rounded-full border border-borderDark bg-cardDark/80 px-3.5 py-1.5 font-mono text-xs text-accentCyan">
+        <span class="pulse-dot h-2 w-2 rounded-full bg-accentCyan"></span>
+        <span>HOW LINUX WORKS · 第 5 章（中）· 5.4 ~ 5.10 节</span>
+      </div>
+
+      <h1 class="mb-4 text-3xl font-extrabold tracking-tight text-white sm:text-4xl lg:text-5xl">
+        虚拟内存、页表翻译与 malloc 池
+        <span class="mt-2 block bg-gradient-to-r from-accentCyan via-accentViolet to-accentEmerald bg-clip-text text-xl font-bold text-transparent sm:text-2xl lg:text-3xl">
+          —— 进程如何拥有独立且连续的“假象”内存？
+        </span>
+      </h1>
+      <p class="mb-8 max-w-3xl text-sm leading-relaxed text-gray-300 sm:text-base">
+        上一讲的直接寻址模型中，大块连续分配会遇到碎片，进程之间也缺少保护。Linux 为进程建立虚拟地址空间，通过<strong>页表映射与权限检查</strong>支持连续分配、隔离和多任务。本讲带你亲手操作硬件 MMU 地址翻译、触发 <span class="font-mono text-accentCoral">SIGSEGV</span> 段错误，并透视 <span class="font-mono text-accentGold">glibc malloc()</span> 内存池“页批发、字节零售”的底层真相。
+      </p>
+
+      <!-- 4 张 KPI 黄金胶囊卡片 -->
+      <div class="mb-8 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="glow-violet rounded-xl border border-accentViolet/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentViolet">x86_64 Page Unit</div>
+          <div class="text-lg font-bold text-white">4 KiB 常见基本页</div>
+          <p class="mt-1 text-xs text-gray-400">页已驻留且访问权限允许时，CPU 的 MMU 自动完成地址翻译。</p>
+        </div>
+        <div class="glow-coral rounded-xl border border-accentCoral/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentCoral">Unmapped Fault</div>
+          <div class="text-lg font-bold text-white">非法地址与 SIGSEGV</div>
+          <p class="mt-1 text-xs text-gray-400">合法页面尚未就绪时，内核可以补页。访问无效地址时，内核发送 SIGSEGV。</p>
+        </div>
+        <div class="glow-cyan rounded-xl border border-accentCyan/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentCyan">mmap.c Proof</div>
+          <div class="text-lg font-bold text-white">100 MiB (0x6400000)</div>
+          <p class="mt-1 text-xs text-gray-400">mmap() 以页为单位向内核申请虚拟区间，可在 /proc/pid/maps 精准对账</p>
+        </div>
+        <div class="glow-gold rounded-xl border border-accentGold/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentGold">glibc Memory Pool</div>
+          <div class="text-lg font-bold text-white">页批发 · 字节零售</div>
+          <p class="mt-1 text-xs text-gray-400">malloc() 可复用已有空间，空间不足时分配器可向内核申请更多虚拟内存</p>
+        </div>
+      </div>
+
+      <!-- 5 步快速导航条 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark/90 p-3">
+        <div class="mb-2 flex items-center justify-between px-1">
+          <span class="font-mono text-xs text-gray-400">本讲探索路线（点击直达对应实验模块）</span>
+          <span class="font-mono text-xs text-accentCyan">3 个高分屏画布 · 3 项自动通关任务</span>
+        </div>
+        <div class="grid grid-cols-2 gap-2 sm:grid-cols-5">
+          <a href="#sec-8-1" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCyan/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCyan/15 font-mono font-bold text-accentCyan">1</span>
+            <span class="truncate text-gray-200 group-hover:text-white">页表与碎片拼接</span>
+          </a>
+          <a href="#sec-8-1-segv" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCoral/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCoral/15 font-mono font-bold text-accentCoral">2</span>
+            <span class="truncate text-gray-200 group-hover:text-white">segv.c 段错误</span>
+          </a>
+          <a href="#sec-8-2" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentViolet/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentViolet/15 font-mono font-bold text-accentViolet">3</span>
+            <span class="truncate text-gray-200 group-hover:text-white">隔离与内核权限</span>
+          </a>
+          <a href="#sec-8-3" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentGold/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentGold/15 font-mono font-bold text-accentGold">4</span>
+            <span class="truncate text-gray-200 group-hover:text-white">mmap 与 malloc 池</span>
+          </a>
+          <a href="#sec-8-4" class="col-span-2 group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentEmerald/60 sm:col-span-1">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentEmerald/15 font-mono font-bold text-accentEmerald">5</span>
+            <span class="truncate text-gray-200 group-hover:text-white">CLI 源码与测验</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- 主体实验模块容器                                                        -->
+  <!-- ===================================================================== -->
+  <main class="mx-auto max-w-6xl space-y-10 px-4 py-10 sm:px-6">
+
+    <!-- =================================================================== -->
+    <!-- Module 8.1: 虚拟地址、页表翻译与碎片拼接实验室                         -->
+    <!-- =================================================================== -->
+    <section id="sec-8-1" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentCyan/15 px-2 py-0.5 font-mono text-xs font-bold text-accentCyan">MODULE 8.1</span>
+          <span class="font-mono text-xs text-gray-400">原书 5.4 ~ 5.6, 5.10 节 · 图 5-13 ~ 5-15 &amp; 图 5-23</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">虚拟地址、页表翻译与碎片拼接实验室</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          用户程序用虚拟地址读写内存。这张示意图从 0 开始给地址编号，每页 100 B，范围均包含两端。下方真实 Linux 程序的零地址通常没有映射。拖动访问地址滑块或直接点击左侧虚拟页，观察 CPU 硬件如何自动查页表完成地址翻译，以及如何把离散物理碎片拼成一片连续虚拟内存！
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Retina Canvas (虚拟空间 -> 内核页表 -> 物理内存) -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap gap-2">
+            <button id="m81-mode-std" onclick="setM81Mode('std')" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-2 text-xs font-semibold transition">
+              📐 标准映射（图 5-13：0~299 → 500~799）
+            </button>
+            <button id="m81-mode-frag" onclick="setM81Mode('frag')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentEmerald/60">
+              🧩 碎片拼接魔法（图 5-23：离散拼连续）
+            </button>
+          </div>
+          <div class="flex items-center gap-3 rounded-lg border border-borderDark bg-cardDark px-3 py-1.5">
+            <label for="m81-addr-slider" class="font-mono text-xs text-gray-300">进程访问虚拟地址:</label>
+            <input id="m81-addr-slider" type="range" min="0" max="499" step="1" value="100" oninput="setM81Addr(this.value)" class="w-28 sm:w-40 cursor-pointer" />
+            <span id="m81-addr-val" class="w-12 text-right font-mono text-xs font-bold text-accentCyan">100</span>
+          </div>
+        </div>
+
+        <!-- 快捷虚拟页点击按钮（适配触控） -->
+        <div class="mb-3 flex flex-wrap items-center gap-2">
+          <span class="font-mono text-[11px] text-gray-400">快捷跳转虚拟页：</span>
+          <button onclick="setM81Addr(40)" class="rounded border border-borderDark bg-cardDark px-2 py-1 font-mono text-[11px] text-accentCyan hover:border-accentCyan">页 0 (0~99)</button>
+          <button onclick="setM81Addr(100)" class="rounded border border-borderDark bg-cardDark px-2 py-1 font-mono text-[11px] text-accentCyan hover:border-accentCyan">页 1 (100~199)</button>
+          <button onclick="setM81Addr(250)" class="rounded border border-borderDark bg-cardDark px-2 py-1 font-mono text-[11px] text-accentCyan hover:border-accentCyan">页 2 (200~299)</button>
+          <button onclick="setM81Addr(350)" class="rounded border border-accentCoral/50 bg-accentCoral/10 px-2 py-1 font-mono text-[11px] text-accentCoral hover:bg-accentCoral/20">页 3 (300~399 · ×未映射)</button>
+          <button onclick="setM81Addr(450)" class="rounded border border-accentCoral/50 bg-accentCoral/10 px-2 py-1 font-mono text-[11px] text-accentCoral hover:bg-accentCoral/20">页 4 (400~499 · ×未映射)</button>
+        </div>
+
+        <!-- Canvas #1 -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-8-1" class="h-[340px] cursor-pointer"></canvas>
+        </div>
+
+        <!-- 实时 MMU 翻译结果条 -->
+        <div id="m81-result-bar" class="mt-3 rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-3 font-mono text-xs leading-relaxed text-emerald-200"></div>
+      </div>
+
+      <!-- Part B: segv.c 故障注入诊所 -->
+      <div id="sec-8-1-segv" class="scroll-mt-24 mb-5 grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div class="rounded-xl border border-borderDark bg-panelDark p-4 lg:col-span-7">
+          <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <span class="font-mono text-xs font-bold text-accentCoral">FAULT INJECTION · segv.c 段错误实证诊所</span>
+            <button onclick="runSegvSimulation()" class="rounded-lg border border-accentCoral/60 bg-accentCoral/20 px-3.5 py-1.5 font-mono text-xs font-bold text-white transition hover:bg-accentCoral/30 active:scale-95">
+              ⚡ 运行 segv.c（向 NULL 写入 0）
+            </button>
+          </div>
+          <div id="m81-segv-term" class="min-h-[120px] rounded-lg border border-borderDark bg-termDark p-3.5 font-mono text-xs leading-relaxed text-gray-300">
+            <div class="text-gray-500">$ cc -o segv segv.c &amp;&amp; ./segv</div>
+            <div class="mt-1 text-gray-500">// 点击右上角按钮逐步追踪 NULL (0x0) 非法访问如何触发内核发送 SIGSEGV。</div>
+          </div>
+        </div>
+
+        <!-- C vs Python 出现 SIGSEGV 的根因差异 -->
+        <div class="flex flex-col justify-between rounded-xl border border-borderDark bg-panelDark p-4 lg:col-span-5">
+          <div>
+            <div class="mb-2 font-mono text-xs font-bold text-accentGold">🔍 不同语言出现 SIGSEGV 的排查思路（原书 5.6 节）</div>
+            <div class="space-y-2.5 text-xs leading-relaxed text-gray-300">
+              <div class="rounded-lg border border-accentCyan/30 bg-cardDark p-2.5">
+                <strong class="text-accentCyan">C / C++ 等直接操作内存地址的语言：</strong><br />
+                根因通常在于<strong>程序自身代码</strong>（如空指针解引用、数组越界、野指针）或其直接调用的 C 库。
+              </div>
+              <div class="rounded-lg border border-accentViolet/30 bg-cardDark p-2.5">
+                <strong class="text-accentViolet">Python 等不直接操作地址的高级脚本语言：</strong><br />
+                普通 Python 业务代码不会直接写内存地址；一旦出现 <span class="font-mono text-accentCoral">Segmentation fault</span>，根因通常在于 <strong>Python 解释器本身</strong>或底层 <strong>C 扩展库</strong>（如 NumPy / OpenCV 的 C 绑定）。
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 随堂任务 1 -->
+      <div id="mission-1-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">1</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #1：体验碎片拼接与 SIGSEGV 缺页拦截</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请切换至「<strong>🧩 碎片拼接魔法</strong>」验证离散物理页拼成连续 300B 虚拟空间，并访问 300~499 未映射页或运行 <strong>segv.c</strong> 触发一次缺页中断拦截！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m1-step-a" class="text-gray-400">○ 步骤 A：切换查看「碎片拼接魔法」模式</span>
+              <span id="m1-step-b" class="text-gray-400">○ 步骤 B：触发未映射页缺页或运行 segv.c</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-1-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 8.2: 多进程页表隔离、内核态专用位与多任务解耦                   -->
+    <!-- =================================================================== -->
+    <section id="sec-8-2" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentViolet/15 px-2 py-0.5 font-mono text-xs font-bold text-accentViolet">MODULE 8.2</span>
+          <span class="font-mono text-xs text-gray-400">原书 5.10 节 · 图 5-24 ~ 5-27</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">多进程页表隔离、内核态专用位与多任务解耦</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          各进程使用自己的地址空间。本例用不同页表演示私有数据隔离、内核页的访问权限，以及相同虚拟地址如何映射到不同物理页。图中地址均为教学编号。
+        </p>
+      </div>
+
+      <!-- Part A: 3 模式 Tab + High-DPI Canvas #2 -->
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap gap-2">
+            <button id="m82-tab-iso" onclick="setM82Tab('iso')" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-2 text-xs font-semibold transition">
+              ① 跨进程隔离（图 5-24/25）
+            </button>
+            <button id="m82-tab-kern" onclick="setM82Tab('kern')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentViolet/60">
+              ② 内核态专用页（图 5-26）
+            </button>
+            <button id="m82-tab-multi" onclick="setM82Tab('multi')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentEmerald/60">
+              ③ 多任务同地址运行（图 5-27）
+            </button>
+          </div>
+
+          <!-- 动态模式专属交互按钮 -->
+          <div id="m82-ctrl-iso" class="flex gap-2">
+            <button onclick="tryM82CrossRead()" class="rounded-lg border border-accentCoral/60 bg-accentCoral/15 px-3 py-2 font-mono text-xs font-bold text-accentCoral transition hover:bg-accentCoral/25 active:scale-95">
+              🕵️ 尝试让进程 A 读取进程 B 数据
+            </button>
+          </div>
+
+          <div id="m82-ctrl-kern" class="hidden flex-wrap items-center gap-2">
+            <button id="m82-ring-user" onclick="setM82Ring('user')" class="tab-btn-active rounded-lg border border-accentCyan px-2.5 py-1.5 font-mono text-xs font-bold transition">
+              用户模式 (Ring 3)
+            </button>
+            <button id="m82-ring-kern" onclick="setM82Ring('kernel')" class="rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs font-bold text-gray-300 transition hover:border-accentViolet">
+              内核模式 (Ring 0)
+            </button>
+            <button onclick="tryM82KernelAccess()" class="rounded-lg border border-accentGold/60 bg-accentGold/15 px-3 py-1.5 font-mono text-xs font-bold text-accentGold transition hover:bg-accentGold/25 active:scale-95">
+              ▶ 尝试访问虚拟地址 0~299
+            </button>
+          </div>
+
+          <div id="m82-ctrl-multi" class="hidden">
+            <span class="rounded-full border border-accentEmerald/40 bg-accentEmerald/10 px-3 py-1 font-mono text-xs text-accentEmerald">
+              A / B / C 的相同虚拟地址映射到不同物理页
+            </span>
+          </div>
+        </div>
+
+        <!-- Canvas #2 -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-8-2" class="h-[340px]"></canvas>
+        </div>
+
+        <!-- 诊断说明条 -->
+        <div id="m82-explain-bar" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 text-xs leading-relaxed text-gray-300"></div>
+      </div>
+
+      <!-- 随堂任务 2 -->
+      <div id="mission-2-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">2</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #2：验证页表项「内核模式专用」硬件锁</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请切换至「<strong>② 内核态专用页（图 5-26）</strong>」，分别在 <strong>用户模式 (Ring 3)</strong> 与 <strong>内核模式 (Ring 0)</strong> 下各点击一次「▶ 尝试访问虚拟地址 0~299」！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m2-step-a" class="text-gray-400">○ 步骤 A：用户模式 (Ring 3) 访问 0~299 触发硬件拦截</span>
+              <span id="m2-step-b" class="text-gray-400">○ 步骤 B：内核模式 (Ring 0) 访问 0~299 安全放行</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-2-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 8.3: mmap() 动态映射与 glibc malloc() 内存池                   -->
+    <!-- =================================================================== -->
+    <section id="sec-8-3" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentGold/15 px-2 py-0.5 font-mono text-xs font-bold text-accentGold">MODULE 8.3</span>
+          <span class="font-mono text-xs text-gray-400">原书 5.7 ~ 5.9 节 · 图 5-20 ~ 5-22 &amp; mmap.c</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">mmap() 动态映射与 glibc malloc() 内存池</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          <span class="font-mono text-accentCyan">malloc()</span> 可以从已有空间满足小额申请。这里把分配器简化为一个内存池：每次空间不足时用 mmap() 多映射一页（4096 B），忽略对齐和管理开销。实际 glibc 可通过 brk() 扩展堆，也可通过 mmap() 建立映射。
+        </p>
+      </div>
+
+      <!-- Part A: 交互式“页批发 · 字节零售”内存池模拟器 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <!-- 语言层切换 -->
+          <div class="flex flex-wrap gap-2">
+            <button id="m83-lang-c" onclick="setM83Lang('c')" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-1.5 font-mono text-xs font-semibold transition">
+              C 语言程序（图 5-20）
+            </button>
+            <button id="m83-lang-py" onclick="setM83Lang('py')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentViolet/60">
+              CPython 解释器（系统分配器示例）
+            </button>
+          </div>
+          <!-- malloc 按钮组 -->
+          <div class="flex flex-wrap gap-2">
+            <button onclick="doMalloc(512)" class="rounded-lg border border-accentCyan/50 bg-accentCyan/15 px-2.5 py-1.5 font-mono text-xs font-bold text-accentCyan transition hover:bg-accentCyan/25 active:scale-95">+ malloc(512 B)</button>
+            <button onclick="doMalloc(1024)" class="rounded-lg border border-accentGold/50 bg-accentGold/15 px-2.5 py-1.5 font-mono text-xs font-bold text-accentGold transition hover:bg-accentGold/25 active:scale-95">+ malloc(1024 B)</button>
+            <button onclick="doMalloc(2048)" class="rounded-lg border border-accentViolet/50 bg-accentViolet/15 px-2.5 py-1.5 font-mono text-xs font-bold text-accentViolet transition hover:bg-accentViolet/25 active:scale-95">+ malloc(2048 B)</button>
+            <button onclick="resetMallocPool()" class="rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs text-gray-400 transition hover:text-white">↺ 重置</button>
+          </div>
+        </div>
+
+        <!-- Canvas #3 -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-8-3" class="h-[300px]"></canvas>
+        </div>
+
+        <!-- 并排对比指标：程序自报 vs Linux 内核统计 -->
+        <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div class="rounded-lg border border-accentCyan/30 bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">程序自报已申请量 (malloc 累计)</div>
+            <div id="m83-app-bytes" class="mt-1 font-mono text-lg font-bold text-accentCyan">1,024 Bytes</div>
+            <div class="mt-0.5 text-[11px] text-gray-500">本例所有已分配块的大小之和</div>
+          </div>
+          <div class="rounded-lg border border-accentEmerald/30 bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">本例内存池的虚拟映射容量</div>
+            <div id="m83-os-bytes" class="mt-1 font-mono text-lg font-bold text-accentEmerald">4,096 Bytes (1 页)</div>
+            <div class="mt-0.5 text-[11px] text-gray-500">包括池内空余空间，RSS 另计实际驻留页</div>
+          </div>
+          <div class="rounded-lg border border-accentGold/30 bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">本例建立映射的次数</div>
+            <div id="m83-mmap-cnt" class="mt-1 font-mono text-lg font-bold text-accentGold">1 次（初始批发）</div>
+            <div id="m83-pool-note" class="mt-0.5 text-[11px] text-gray-400">池内尚余 3,072 B，小申请无需陷内核</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Part B: mmap.c 100 MiB 差值对账实战 -->
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part B · mmap.c 100 MiB 地址差值对账实战（原书 5.8 节）</h3>
+            <p class="text-xs text-gray-400">对比调用 <span class="font-mono text-white">mmap(NULL, 100*1024*1024, ...)</span> 后的 <span class="font-mono text-accentCyan">/proc/pid/maps</span> 示例。本次申请单独占一行；实际运行中，相邻且属性相同的映射可能合并显示。</p>
+          </div>
+          <button onclick="revealHexDiff()" class="rounded-lg border border-accentEmerald/60 bg-accentEmerald/15 px-3.5 py-2 font-mono text-xs font-bold text-accentEmerald transition hover:bg-accentEmerald/25 active:scale-95">
+            🧮 计算十六进制地址差值
+          </button>
+        </div>
+
+        <div class="rounded-lg border border-borderDark bg-termDark p-3.5 font-mono text-xs leading-relaxed">
+          <div class="text-gray-500">*** succeeded to allocate memory: address = 0x7f06ce1cc000; size = 0x6400000 ***</div>
+          <div class="mt-1.5 text-gray-500">*** memory map after memory allocation (/proc/pid/maps) ***</div>
+          <div class="mt-1 rounded border border-accentEmerald/40 bg-accentEmerald/10 px-2.5 py-1.5 text-emerald-200">
+            <span class="font-bold text-accentCyan">7f06ce1cc000</span>-<span class="font-bold text-accentGold">7f06d45cc000</span> rw-p 00000000 00:00 0 &nbsp;&nbsp;← 新增的 100 MiB 匿名虚拟内存区间！
+          </div>
+        </div>
+
+        <div id="m83-hex-result" class="mt-3 hidden rounded-lg border border-accentGold/40 bg-accentGold/10 p-3.5 font-mono text-xs leading-relaxed text-amber-100">
+          <div class="font-bold text-accentGold">✅ 示例区间的长度（结束地址不包含在区间内）</div>
+          <div class="mt-1.5 text-white">
+            0x7f06d45cc000 - 0x7f06ce1cc000 = <span class="font-bold text-accentCyan">0x6400000</span>
+            = <span class="font-bold text-accentEmerald">104,857,600 Bytes</span>
+            = 100 × 1024 × 1024 B = <span class="font-bold text-accentGold">100 MiB</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 随堂任务 3 -->
+      <div id="mission-3-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">3</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #3：触发内存池扩容与 100 MiB 对账</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请连续点击上方 <span class="font-mono text-accentCyan">malloc()</span> 按钮使内存池触发至少 <strong>1 次自动 mmap() 扩容（总页数 ≥ 2 页）</strong>，并点击完成「<strong>🧮 计算十六进制地址差值</strong>」核对！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m3-step-a" class="text-gray-400">○ 步骤 A：让示例内存池扩容 (当前 1 页)</span>
+              <span id="m3-step-b" class="text-gray-400">○ 步骤 B：完成 mmap.c 100 MiB 十六进制差值对账</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-3-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 8.4: 章末实战 CLI、原书源码库、5 题互动测验与 12 条总结矩阵      -->
+    <!-- =================================================================== -->
+    <section id="sec-8-4" class="scroll-mt-20 space-y-6 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div>
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentEmerald/15 px-2 py-0.5 font-mono text-xs font-bold text-accentEmerald">MODULE 8.4</span>
+          <span class="font-mono text-xs text-gray-400">CLI 排障 · 原书代码清单 5-1 ~ 5-2 · 5 题测验 · 总结矩阵</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">离线 Linux 排障终端、教学示例源码库与随堂测验</h2>
+      </div>
+
+      <!-- Part A: 离线排障 CLI 终端模拟器 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part A · Linux 虚拟内存命令示例（点击查看示例输出）</h3>
+          <span class="font-mono text-xs text-gray-500">ubuntu@how-linux-works:~/ch05$</span>
+        </div>
+        <div class="mb-3 flex flex-wrap gap-2">
+          <button onclick="runCliCmd('segv')" class="rounded-lg border border-accentCoral/50 bg-accentCoral/10 px-3 py-1.5 font-mono text-xs text-accentCoral transition hover:bg-accentCoral/20">
+            $ ./segv
+          </button>
+          <button onclick="runCliCmd('mmap')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentCyan transition hover:border-accentCyan">
+            $ ./mmap
+          </button>
+          <button onclick="runCliCmd('pydiff')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentGold transition hover:border-accentGold">
+            $ python3 -c "print(0x7f06d45cc000 - 0x7f06ce1cc000)"
+          </button>
+          <button onclick="runCliCmd('strace')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentViolet transition hover:border-accentViolet">
+            $ strace -e trace=mmap,brk,munmap python3 -c "x=[0]*1000000"
+          </button>
+        </div>
+        <div class="rounded-xl border border-borderDark bg-termDark p-4 font-mono text-xs leading-relaxed">
+          <pre id="cli-output" class="overflow-x-auto whitespace-pre text-gray-200"></pre>
+          <div id="cli-explain" class="mt-3 border-t border-borderDark/80 pt-2.5 text-accentGold"></div>
+        </div>
+      </div>
+
+      <!-- Part B: 多标签完整代码库 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part B · 根据代码清单 5-1、5-2 改编的示例与追踪脚本</h3>
+          <button id="copy-code-btn" onclick="copyCurrentCode()" class="rounded-lg border border-accentCyan/40 bg-accentCyan/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/20">
+            📋 一键复制代码
+          </button>
+        </div>
+
+        <div class="flex flex-wrap rounded-t-lg border-b border-borderDark bg-termDark/70">
+          <button onclick="switchCodeTab('segv_c')" id="code-tab-segv_c" class="code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition">
+            segv.c
+          </button>
+          <button onclick="switchCodeTab('mmap_c')" id="code-tab-mmap_c" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            mmap.c
+          </button>
+          <button onclick="switchCodeTab('trace_sh')" id="code-tab-trace_sh" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            malloc_pool_trace.sh
+          </button>
+        </div>
+        <div class="overflow-x-auto rounded-b-lg border border-t-0 border-borderDark bg-termDark p-4">
+          <pre class="font-mono text-xs leading-relaxed text-gray-200"><code id="code-display"></code></pre>
+        </div>
+      </div>
+
+      <!-- Part C: 5 题互动测验 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4 sm:p-5">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part C · 5 题随堂互动测验</h3>
+            <p class="text-xs text-gray-400">巩固硬件页表翻译、SIGSEGV、内核态专用位、glibc 内存池与 ASLR 地址差值规律</p>
+          </div>
+          <div id="quiz-score-badge" class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-3.5 py-1 font-mono text-xs font-bold text-accentCyan">
+            得分: 0 / 5
+          </div>
+        </div>
+        <div id="quiz-container" class="space-y-4"></div>
+      </div>
+
+      <!-- Part D: 12 条核心要点总结矩阵 -->
+      <div>
+        <h3 class="mb-3 text-sm font-bold text-white">Part D · L08 核心要点速查矩阵（12 条）</h3>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">01 · 程序通过虚拟地址访存</div>
+            <p class="text-xs text-gray-400">程序使用指针访问虚拟地址，/proc/pid/maps 显示该进程映射的虚拟地址区间。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">02 · 基本页与页表项</div>
+            <p class="text-xs text-gray-400">x86_64 常用的基本页大小为 4 KiB，页表保存在内核内存中，记录虚拟页到物理页的映射。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">03 · 硬件 MMU 自动翻译</div>
+            <p class="text-xs text-gray-400">访问已驻留且权限允许的页面时，由 CPU 硬件自动参考页表完成地址转换，无需陷入内核处理。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">04 · 缺页中断与 SIGSEGV</div>
+            <p class="text-xs text-gray-400">发生缺页异常后，内核检查访问是否合法。合法时可补页并重试，非法访问会收到 SIGSEGV，默认终止进程。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">05 · 虚拟连续与物理分散</div>
+            <p class="text-xs text-gray-400">通过页表把离散分布的物理碎片映射到连续的虚拟页区间，进程得以自由申请大块连续数组。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">06 · 独立页表实现进程隔离</div>
+            <p class="text-xs text-gray-400">两个进程可以把同一虚拟地址映射到各自的私有页，也可以按需显式共享内存。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">07 · 内核模式专用权限位</div>
+            <p class="text-xs text-gray-400">本例页表中的内核页只允许内核态访问。用户态访问时，硬件会触发异常。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">08 · 同虚拟地址轻松多任务</div>
+            <p class="text-xs text-gray-400">不同进程可以使用相同的虚拟地址，页表决定当前进程实际访问哪一物理页。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">09 · 如何读取映射大小</div>
+            <p class="text-xs text-gray-400">结束地址减起始地址是 maps 这一行的长度。示例中它等于 100 MiB；如果相邻映射合并，一行可能更大。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">10 · 页批发、字节零售</div>
+            <p class="text-xs text-gray-400">malloc() 可复用分配器已有的空间，需要更多空间时 glibc 可通过 brk() 或 mmap() 向内核申请。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">11 · 申请量、映射容量与 RSS</div>
+            <p class="text-xs text-gray-400">应用申请的字节数、进程虚拟映射的大小和实际驻留内存（RSS）是三种不同的量。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">12 · Python 对象如何分配</div>
+            <p class="text-xs text-gray-400">CPython 有自己的对象分配器，可以复用已有空间，也可向底层申请内存。图中展示它使用系统分配器的一条路径。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- 页脚 (Footer)                                                         -->
+  <!-- ===================================================================== -->
+  <footer class="border-t border-borderDark bg-panelDark/50 py-8 text-center">
+    <div class="mx-auto max-w-6xl px-4">
+      <div class="font-mono text-xs font-semibold text-accentCyan">
+        《How Linux Works》L08 · 3Blue1Brown 工程美学标准
+      </div>
+      <p class="mt-1.5 text-xs text-gray-500">
+        虚拟内存、页表翻译与 malloc 池（原书第 5 章 5.4~5.10 节） · 下一讲：L09 文件映射、请求分页与写时复制
+      </p>
+    </div>
+  </footer>
+
+  <!-- ===================================================================== -->
+  <!-- 核心交互与高分屏 Retina Canvas 引擎脚本                                 -->
+  <!-- ===================================================================== -->
+  <script>
+    // =========================================================================
+    // 0. 通用工具函数：High-DPI Canvas 初始化 & 兼容圆角矩形 & 箭头
+    // =========================================================================
+    function setupCanvas(canvas) {
+      if (!canvas) return null;
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      const width = Math.max(rect.width || 600, 280);
+      const height = rect.height || 300;
+      canvas.width = width * dpr;
+      canvas.height = height * dpr;
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.scale(dpr, dpr);
+      return { ctx, width, height };
+    }
+
+    function drawRoundedRect(ctx, x, y, w, h, r) {
+      const radius = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.lineTo(x + w - radius, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+      ctx.lineTo(x + w, y + h - radius);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+      ctx.lineTo(x + radius, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+      ctx.lineTo(x, y + radius);
+      ctx.quadraticCurveTo(x, y, x + radius, y);
+      ctx.closePath();
+    }
+
+    function drawArrow(ctx, x1, y1, x2, y2, color, lw) {
+      const headLen = 8;
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = lw || 1.8;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
+      ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // =========================================================================
+    // 全局 3 项随堂实验任务状态管理
+    // =========================================================================
+    const missions = {
+      m1FragSeen: false,
+      m1FaultSeen: false,
+      m1Done: false,
+      m2UserTried: false,
+      m2KernTried: false,
+      m2Done: false,
+      m3Expanded: false,
+      m3HexDone: false,
+      m3Done: false
+    };
+
+    function updateMissionUI() {
+      // Mission 1
+      if (missions.m1FragSeen) {
+        const el = document.getElementById('m1-step-a');
+        el.textContent = '✅ 步骤 A：已验证「碎片拼接魔法」离散物理页拼成连续空间';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m1FaultSeen) {
+        const el = document.getElementById('m1-step-b');
+        el.textContent = '✅ 步骤 B：已触发未映射页缺页 / SIGSEGV 拦截';
+        el.className = 'text-accentEmerald';
+      }
+      const m1Cnt = (missions.m1FragSeen ? 1 : 0) + (missions.m1FaultSeen ? 1 : 0);
+      const b1 = document.getElementById('mission-1-badge');
+      const c1 = document.getElementById('mission-1-card');
+      if (m1Cnt === 2) {
+        missions.m1Done = true;
+        b1.textContent = '✅ 任务 1 通关';
+        b1.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c1.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b1.textContent = '进行中 (' + m1Cnt + '/2)';
+      }
+
+      // Mission 2
+      if (missions.m2UserTried) {
+        const el = document.getElementById('m2-step-a');
+        el.textContent = '✅ 步骤 A：用户模式 (Ring 3) 访问 0~299 已触发硬件拦截';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m2KernTried) {
+        const el = document.getElementById('m2-step-b');
+        el.textContent = '✅ 步骤 B：内核模式 (Ring 0) 访问 0~299 已安全放行';
+        el.className = 'text-accentEmerald';
+      }
+      const m2Cnt = (missions.m2UserTried ? 1 : 0) + (missions.m2KernTried ? 1 : 0);
+      const b2 = document.getElementById('mission-2-badge');
+      const c2 = document.getElementById('mission-2-card');
+      if (m2Cnt === 2) {
+        missions.m2Done = true;
+        b2.textContent = '✅ 任务 2 通关';
+        b2.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c2.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b2.textContent = '进行中 (' + m2Cnt + '/2)';
+      }
+
+      // Mission 3
+      if (missions.m3Expanded) {
+        const el = document.getElementById('m3-step-a');
+        el.textContent = '✅ 步骤 A：示例内存池已通过 mmap() 扩容';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m3HexDone) {
+        const el = document.getElementById('m3-step-b');
+        el.textContent = '✅ 步骤 B：已完成 mmap.c 100 MiB 十六进制差值对账';
+        el.className = 'text-accentEmerald';
+      }
+      const m3Cnt = (missions.m3Expanded ? 1 : 0) + (missions.m3HexDone ? 1 : 0);
+      const b3 = document.getElementById('mission-3-badge');
+      const c3 = document.getElementById('mission-3-card');
+      if (m3Cnt === 2) {
+        missions.m3Done = true;
+        b3.textContent = '✅ 任务 3 通关';
+        b3.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c3.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b3.textContent = '进行中 (' + m3Cnt + '/2)';
+      }
+
+      // Header progress pill
+      const total = (missions.m1Done ? 1 : 0) + (missions.m2Done ? 1 : 0) + (missions.m3Done ? 1 : 0);
+      const pill = document.getElementById('header-mission-pill');
+      const dot = document.getElementById('header-mission-dot');
+      const txt = document.getElementById('header-mission-text');
+      txt.textContent = '实验任务: ' + total + ' / 3';
+      if (total === 3) {
+        pill.className = 'flex items-center gap-1.5 rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald glow-emerald transition-all duration-300';
+        dot.className = 'h-2 w-2 rounded-full bg-accentEmerald';
+      }
+    }
+
+    // =========================================================================
+    // MODULE 8.1: 虚拟地址、页表翻译与碎片拼接实验室 (Canvas #1)
+    // =========================================================================
+    let m81Mode = 'std'; // 'std' | 'frag'
+    let m81Addr = 100;
+    let m81VPageRects = [];
+
+    // 映射表：虚拟页 0..4 (每页 100B) -> 物理页起始地址 (null 表示未映射 ×)
+    const m81Tables = {
+      std: [500, 600, 700, null, null],
+      frag: [400, 700, 900, null, null]
+    };
+
+    function setM81Mode(mode) {
+      m81Mode = mode;
+      const bStd = document.getElementById('m81-mode-std');
+      const bFrag = document.getElementById('m81-mode-frag');
+      if (mode === 'std') {
+        bStd.className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-2 text-xs font-semibold transition';
+        bFrag.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentEmerald/60';
+      } else {
+        bStd.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentCyan/60';
+        bFrag.className = 'rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3 py-2 text-xs font-semibold text-accentEmerald transition';
+        missions.m1FragSeen = true;
+        updateMissionUI();
+      }
+      updateM81Status();
+      drawCanvas81();
+    }
+
+    function setM81Addr(val) {
+      m81Addr = Math.max(0, Math.min(499, parseInt(val, 10)));
+      document.getElementById('m81-addr-slider').value = m81Addr;
+      document.getElementById('m81-addr-val').textContent = m81Addr;
+      if (m81Addr >= 300) {
+        missions.m1FaultSeen = true;
+        updateMissionUI();
+      }
+      updateM81Status();
+      drawCanvas81();
+    }
+
+    function updateM81Status() {
+      const vPage = Math.floor(m81Addr / 100);
+      const offset = m81Addr % 100;
+      const pBase = m81Tables[m81Mode][vPage];
+      const bar = document.getElementById('m81-result-bar');
+
+      if (pBase !== null) {
+        const physAddr = pBase + offset;
+        bar.className = 'mt-3 rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-3 font-mono text-xs leading-relaxed text-emerald-200';
+        bar.textContent = '✅ [硬件 MMU 自动翻译 · 无需经过内核] 虚拟地址 ' + m81Addr +
+          ' (虚拟页 ' + vPage + ' + 偏移 ' + offset + ') → 查页表得物理页 ' + pBase + '~' + (pBase + 99) +
+          ' → 实际访问物理地址 ' + physAddr + '！' +
+          (m81Mode === 'frag' ? '（物理上虽是离散碎片，在进程眼里却完全连续！）' : '');
+      } else {
+        bar.className = 'mt-3 rounded-lg border border-accentCoral/50 bg-accentCoral/15 p-3 font-mono text-xs font-bold leading-relaxed text-red-200';
+        bar.textContent = '💥 [缺页中断 Page Fault!] 虚拟地址 ' + m81Addr + ' (虚拟页 ' + vPage +
+          ') 没有有效映射。CPU 触发缺页异常，内核判定此次访问非法并发送 SIGSEGV，默认终止进程。';
+      }
+    }
+
+    function drawCanvas81() {
+      const canvas = document.getElementById('canvas-8-1');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const table = m81Tables[m81Mode];
+      const activeVPage = Math.floor(m81Addr / 100);
+      const activePBase = table[activeVPage];
+      m81VPageRects = [];
+
+      // 三列清晰留白布局：左区 3%~25%，留白 25%~34%，中区 34%~64%，留白 64%~73%，右区 73%~97%
+      const lX = w * 0.03, lW = w * 0.22;
+      const mX = w * 0.34, mW = w * 0.30;
+      const rX = w * 0.73, rW = w * 0.24;
+
+      // 列标题
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#58c4dd';
+      ctx.fillText('虚拟地址 0~499', lX + lW / 2, 20);
+      ctx.fillStyle = '#c084fc';
+      ctx.fillText('进程页表 (Page Table)', mX + mW / 2, 20);
+      ctx.fillStyle = '#4ade80';
+      ctx.fillText('物理地址 0~999', rX + rW / 2, 20);
+
+      // 1. 左列：5 个虚拟页 (每页 100B)
+      const vTop = 36, vRowH = 52, vGap = 6;
+      const vCenters = [];
+      for (let i = 0; i < 5; i++) {
+        const y = vTop + i * (vRowH + vGap);
+        const isAct = (i === activeVPage);
+        const mapped = (table[i] !== null);
+        m81VPageRects.push({ x: lX, y: y, w: lW, h: vRowH, page: i });
+        vCenters.push(y + vRowH / 2);
+
+        drawRoundedRect(ctx, lX, y, lW, vRowH, 6);
+        if (isAct) {
+          ctx.fillStyle = mapped ? 'rgba(88,196,221,0.28)' : 'rgba(255,107,107,0.26)';
+        } else {
+          ctx.fillStyle = mapped ? 'rgba(88,196,221,0.1)' : 'rgba(15,22,34,0.75)';
+        }
+        ctx.fill();
+        ctx.strokeStyle = isAct ? (mapped ? '#58c4dd' : '#ff6b6b') : (mapped ? '#2a435a' : '#233044');
+        ctx.lineWidth = isAct ? 2.2 : 1.2;
+        ctx.stroke();
+
+        ctx.fillStyle = isAct ? '#ffffff' : (mapped ? '#cbd5e1' : '#64748b');
+        ctx.font = (isAct ? '700 ' : '600 ') + '11px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText((i * 100) + '~' + ((i + 1) * 100 - 1), lX + lW / 2, y + 22);
+        ctx.fillStyle = mapped ? '#58c4dd' : '#ff6b6b';
+        ctx.font = '600 9.5px Inter, sans-serif';
+        ctx.fillText(mapped ? '进程已分配' : '无有效映射', lX + lW / 2, y + 40);
+      }
+
+      // 2. 中列：内核页表项 (5 行)
+      const ptCenters = [];
+      for (let i = 0; i < 5; i++) {
+        const y = vTop + i * (vRowH + vGap);
+        const isAct = (i === activeVPage);
+        const pBase = table[i];
+        ptCenters.push(y + vRowH / 2);
+
+        drawRoundedRect(ctx, mX, y, mW, vRowH, 6);
+        if (isAct) {
+          ctx.fillStyle = pBase !== null ? 'rgba(192,132,252,0.26)' : 'rgba(255,107,107,0.24)';
+        } else {
+          ctx.fillStyle = '#141b26';
+        }
+        ctx.fill();
+        ctx.strokeStyle = isAct ? (pBase !== null ? '#c084fc' : '#ff6b6b') : '#233044';
+        ctx.lineWidth = isAct ? 2.2 : 1.2;
+        ctx.stroke();
+
+        ctx.fillStyle = isAct ? '#ffffff' : '#cbd5e1';
+        ctx.font = '700 10.5px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        const mapStr = pBase !== null
+          ? ((i * 100) + '~' + ((i + 1) * 100 - 1) + '  →  ' + pBase + '~' + (pBase + 99))
+          : ((i * 100) + '~' + ((i + 1) * 100 - 1) + '  →   ×');
+        ctx.fillText(mapStr, mX + mW / 2, y + 30);
+      }
+
+      // 3. 右列：物理内存 10 个 100B 帧 (0~999B)
+      const pTop = 36, pFrameH = 26, pGap = 2.6;
+      const pCenters = [];
+      for (let f = 0; f < 10; f++) {
+        const y = pTop + f * (pFrameH + pGap);
+        const addr = f * 100;
+        pCenters.push(y + pFrameH / 2);
+
+        const isActiveFrame = (activePBase === addr);
+        const isMappedFrame = (table.indexOf(addr) !== -1);
+        const isKernel = (addr < 300);
+        const isOther = (m81Mode === 'frag' && (addr === 300 || addr === 500 || addr === 600 || addr === 800));
+
+        drawRoundedRect(ctx, rX, y, rW, pFrameH, 4);
+        if (isActiveFrame) {
+          ctx.fillStyle = 'rgba(74,222,128,0.34)';
+        } else if (isMappedFrame) {
+          ctx.fillStyle = 'rgba(74,222,128,0.14)';
+        } else if (isKernel) {
+          ctx.fillStyle = 'rgba(192,132,252,0.16)';
+        } else if (isOther) {
+          ctx.fillStyle = 'rgba(100,116,139,0.22)';
+        } else {
+          ctx.fillStyle = '#0f1622';
+        }
+        ctx.fill();
+        ctx.strokeStyle = isActiveFrame ? '#4ade80' : (isMappedFrame ? '#2d6a4f' : '#233044');
+        ctx.lineWidth = isActiveFrame ? 2.2 : 1;
+        ctx.stroke();
+
+        ctx.fillStyle = isActiveFrame ? '#ffffff' : (isMappedFrame ? '#bbf7d0' : '#64748b');
+        ctx.font = (isActiveFrame ? '700 ' : '500 ') + '10px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        let tag = addr + '~' + (addr + 99);
+        if (isKernel) tag += ' (内核)';
+        else if (isMappedFrame) tag += ' (本进程)';
+        else if (isOther) tag += ' (他进程)';
+        ctx.fillText(tag, rX + rW / 2, y + 16);
+      }
+
+      // 4. 绘制连线：左 -> 中 -> 右
+      // 淡背景连线（显示整体映射结构）
+      for (let i = 0; i < 3; i++) {
+        if (i === activeVPage) continue;
+        const pIdx = table[i] / 100;
+        ctx.save();
+        ctx.strokeStyle = 'rgba(74, 222, 128, 0.25)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(mX + mW + 2, ptCenters[i]);
+        ctx.lineTo(rX - 2, pCenters[pIdx]);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 激活翻译路径高亮连线
+      const vy = vCenters[activeVPage];
+      const py = ptCenters[activeVPage];
+      if (activePBase !== null) {
+        drawArrow(ctx, lX + lW + 4, vy, mX - 4, py, '#58c4dd', 2.4);
+        const pIdx = activePBase / 100;
+        ctx.save();
+        ctx.shadowColor = '#4ade80';
+        ctx.shadowBlur = 10;
+        drawArrow(ctx, mX + mW + 4, py, rX - 4, pCenters[pIdx], '#4ade80', 2.6);
+        ctx.restore();
+      } else {
+        drawArrow(ctx, lX + lW + 4, vy, mX - 4, py, '#ff6b6b', 2.6);
+        ctx.fillStyle = '#ff6b6b';
+        ctx.font = '700 11px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('⛔ 缺页中断!', (mX + mW + rX) / 2, py - 8);
+        ctx.fillText('SIGSEGV', (mX + mW + rX) / 2, py + 10);
+      }
+    }
+
+    // Canvas #1 点击虚拟页直接跳转
+    document.getElementById('canvas-8-1').addEventListener('click', function (ev) {
+      const rect = this.getBoundingClientRect();
+      const mx = ev.clientX - rect.left;
+      const my = ev.clientY - rect.top;
+      for (let i = 0; i < m81VPageRects.length; i++) {
+        const b = m81VPageRects[i];
+        if (mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h) {
+          setM81Addr(b.page * 100 + 20);
+          break;
+        }
+      }
+    });
+
+    // Part B: segv.c 逐步模拟
+    let segvTimers = [];
+    function runSegvSimulation() {
+      segvTimers.forEach(clearTimeout);
+      const term = document.getElementById('m81-segv-term');
+      term.innerHTML = '<div class="text-gray-500">$ ./segv</div>';
+      const steps = [
+        { delay: 220, html: '<div class="text-accentCyan">before invalid access</div>' },
+        { delay: 700, html: '<div class="text-accentGold">[CPU] 执行 *p = 0 (访问虚拟地址 NULL = 0x0) → 页表无映射，触发缺页中断！</div>' },
+        { delay: 1200, html: '<div class="text-accentViolet">[Kernel] 缺页中断机构判定为非法访问 → 向进程发送 SIGSEGV 信号</div>' },
+        { delay: 1650, html: '<div class="font-bold text-accentCoral">Segmentation fault (core dumped)</div><div class="mt-1 text-gray-500">// 进程已被强行终止，puts("after invalid access") 永远不会执行！</div>' }
+      ];
+      segvTimers = steps.map(function (st, i) {
+        return setTimeout(function () {
+          term.innerHTML += st.html;
+          if (i === steps.length - 1) {
+            missions.m1FaultSeen = true;
+            updateMissionUI();
+          }
+        }, st.delay);
+      });
+    }
+
+    // =========================================================================
+    // MODULE 8.2: 多进程页表隔离、内核态专用位与多任务解耦 (Canvas #2)
+    // =========================================================================
+    let m82Tab = 'iso'; // 'iso' | 'kern' | 'multi'
+    let m82Ring = 'user'; // 'user' | 'kernel'
+    let m82IsoTried = false;
+    let m82KernResult = 'idle'; // 'idle' | 'blocked' | 'allowed'
+
+    function setM82Tab(tab) {
+      m82Tab = tab;
+      m82IsoTried = false;
+      m82KernResult = 'idle';
+
+      ['iso', 'kern', 'multi'].forEach(function (k) {
+        const b = document.getElementById('m82-tab-' + k);
+        const ctrl = document.getElementById('m82-ctrl-' + k);
+        if (k === tab) {
+          b.className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-2 text-xs font-semibold transition';
+          ctrl.classList.remove('hidden');
+          if (k === 'kern') ctrl.classList.add('flex');
+        } else {
+          b.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentCyan/50';
+          ctrl.classList.add('hidden');
+          ctrl.classList.remove('flex');
+        }
+      });
+      updateM82Explain();
+      drawCanvas82();
+    }
+
+    function tryM82CrossRead() {
+      m82IsoTried = true;
+      updateM82Explain();
+      drawCanvas82();
+    }
+
+    function setM82Ring(ring) {
+      m82Ring = ring;
+      m82KernResult = 'idle';
+      const bu = document.getElementById('m82-ring-user');
+      const bk = document.getElementById('m82-ring-kern');
+      if (ring === 'user') {
+        bu.className = 'tab-btn-active rounded-lg border border-accentCyan px-2.5 py-1.5 font-mono text-xs font-bold transition';
+        bk.className = 'rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs font-bold text-gray-300 transition hover:border-accentViolet';
+      } else {
+        bu.className = 'rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs font-bold text-gray-300 transition hover:border-accentCyan';
+        bk.className = 'rounded-lg border border-accentViolet bg-accentViolet/20 px-2.5 py-1.5 font-mono text-xs font-bold text-accentViolet transition';
+      }
+      updateM82Explain();
+      drawCanvas82();
+    }
+
+    function tryM82KernelAccess() {
+      if (m82Ring === 'user') {
+        m82KernResult = 'blocked';
+        missions.m2UserTried = true;
+      } else {
+        m82KernResult = 'allowed';
+        missions.m2KernTried = true;
+      }
+      updateMissionUI();
+      updateM82Explain();
+      drawCanvas82();
+    }
+
+    function updateM82Explain() {
+      const bar = document.getElementById('m82-explain-bar');
+      if (m82Tab === 'iso') {
+        if (m82IsoTried) {
+          bar.className = 'mt-3 rounded-lg border border-accentCoral/50 bg-accentCoral/10 p-3 text-xs font-semibold leading-relaxed text-red-200';
+          bar.textContent = '进程 A 的指针按 A 的页表翻译。图中 A 没有映射 B 的私有页（物理地址 800~999），因此读不到这段数据。';
+        } else {
+          bar.className = 'mt-3 rounded-lg border border-borderDark bg-cardDark p-3 text-xs leading-relaxed text-gray-300';
+          bar.textContent = '图中 A、B 各有自己的页表。点击右上角「🕵️ 尝试让进程 A 读取进程 B 数据」验证跨进程隔离。';
+        }
+      } else if (m82Tab === 'kern') {
+        if (m82KernResult === 'blocked') {
+          bar.className = 'mt-3 rounded-lg border border-accentCoral/50 bg-accentCoral/10 p-3 text-xs font-semibold leading-relaxed text-red-200';
+          bar.textContent = '⛔ [Ring 3 硬件拦截!] 在本例中，虚拟地址 0~299 对应内核页，页表项标有「内核模式专用 = ○」，用户态访问立即触发保护异常与 SIGSEGV！';
+        } else if (m82KernResult === 'allowed') {
+          bar.className = 'mt-3 rounded-lg border border-accentEmerald/50 bg-accentEmerald/10 p-3 text-xs font-semibold leading-relaxed text-emerald-200';
+          bar.textContent = '✅ [Ring 0 安全放行!] 当前 CPU 处于内核模式（如响应系统调用时），硬件校验通过「内核模式专用 = ○」权限位，允许安全读写内核数据结构！';
+        } else {
+          bar.className = 'mt-3 rounded-lg border border-borderDark bg-cardDark p-3 text-xs leading-relaxed text-gray-300';
+          bar.textContent = '图 5-26：页表项不仅记录地址映射，还包含权限位。请分别在用户模式与内核模式下点击「▶ 尝试访问虚拟地址 0~299」。';
+        }
+      } else {
+        bar.className = 'mt-3 rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-3 text-xs leading-relaxed text-emerald-200';
+        bar.textContent = '✅ 完美多任务（图 5-27）：进程 A、B、C 可以使用相同的虚拟地址，由各自页表自动映射到互不重叠的物理区域，彻底解决 L07 的程序双开地址冲突！';
+      }
+    }
+
+    function drawCanvas82() {
+      const canvas = document.getElementById('canvas-8-2');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      if (m82Tab === 'iso') {
+        // 左：进程A + 页表A；中：进程B + 页表B；右：物理内存
+        const colW = w * 0.26;
+        const c1X = w * 0.03, c2X = w * 0.36, c3X = w * 0.71;
+
+        // 进程 A 页表
+        drawRoundedRect(ctx, c1X, 34, colW, 250, 8);
+        ctx.fillStyle = '#141b26'; ctx.fill();
+        ctx.strokeStyle = '#58c4dd'; ctx.lineWidth = 1.6; ctx.stroke();
+        ctx.fillStyle = '#58c4dd'; ctx.font = '700 11.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('进程 A 专属页表', c1X + colW / 2, 56);
+        ['0~99 → 500~599', '100~199 → 600~699', '200~299 → 700~799'].forEach(function (t, i) {
+          drawRoundedRect(ctx, c1X + 10, 74 + i * 44, colW - 20, 34, 5);
+          ctx.fillStyle = 'rgba(88,196,221,0.14)'; ctx.fill();
+          ctx.fillStyle = '#e2e8f0'; ctx.font = '600 10.5px "JetBrains Mono", monospace';
+          ctx.fillText(t, c1X + colW / 2, 95 + i * 44);
+        });
+        ctx.fillStyle = m82IsoTried ? '#ff6b6b' : '#64748b';
+        ctx.font = '700 10.5px Inter, sans-serif';
+        ctx.fillText(m82IsoTried ? '⛔ 无 800~999 条目！根本看不到' : '仅包含进程 A 自身页面', c1X + colW / 2, 236);
+
+        // 进程 B 页表
+        drawRoundedRect(ctx, c2X, 34, colW, 250, 8);
+        ctx.fillStyle = '#141b26'; ctx.fill();
+        ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 1.6; ctx.stroke();
+        ctx.fillStyle = '#4ade80'; ctx.font = '700 11.5px "JetBrains Mono", monospace';
+        ctx.fillText('进程 B 专属页表', c2X + colW / 2, 56);
+        ['0~99 → 800~899', '100~199 → 900~999'].forEach(function (t, i) {
+          drawRoundedRect(ctx, c2X + 10, 74 + i * 44, colW - 20, 34, 5);
+          ctx.fillStyle = 'rgba(74,222,128,0.14)'; ctx.fill();
+          ctx.fillStyle = '#e2e8f0'; ctx.font = '600 10.5px "JetBrains Mono", monospace';
+          ctx.fillText(t, c2X + colW / 2, 95 + i * 44);
+        });
+        ctx.fillStyle = '#64748b'; ctx.font = '600 10.5px Inter, sans-serif';
+        ctx.fillText('与进程 A 完全独立隔离', c2X + colW / 2, 236);
+
+        // 物理内存
+        drawRoundedRect(ctx, c3X, 34, colW, 250, 8);
+        ctx.fillStyle = '#0f1622'; ctx.fill();
+        ctx.strokeStyle = '#334663'; ctx.lineWidth = 1.5; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 11.5px "JetBrains Mono", monospace';
+        ctx.fillText('物理地址 0~999', c3X + colW / 2, 56);
+
+        const pBlocks = [
+          { y: 72, h: 48, lbl: '内核内存 (0~299)', c: '#c084fc', bg: 'rgba(192,132,252,0.18)' },
+          { y: 126, h: 72, lbl: '进程 A (500~799)', c: '#58c4dd', bg: 'rgba(88,196,221,0.22)' },
+          { y: 204, h: 68, lbl: '进程 B (800~999)', c: '#4ade80', bg: 'rgba(74,222,128,0.22)' }
+        ];
+        pBlocks.forEach(function (b) {
+          drawRoundedRect(ctx, c3X + 8, b.y, colW - 16, b.h, 5);
+          ctx.fillStyle = b.bg; ctx.fill();
+          ctx.strokeStyle = b.c; ctx.lineWidth = 1.4; ctx.stroke();
+          ctx.fillStyle = '#ffffff'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+          ctx.fillText(b.lbl, c3X + colW / 2, b.y + b.h / 2 + 4);
+        });
+
+        // 隔离连线
+        drawArrow(ctx, c2X + colW + 4, 115, c3X - 4, 238, '#4ade80', 1.8);
+        if (m82IsoTried) {
+          ctx.save();
+          ctx.strokeStyle = '#ff6b6b'; ctx.setLineDash([5, 4]); ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          ctx.moveTo(c1X + colW / 2, 286);
+          ctx.quadraticCurveTo(w * 0.48, 330, c3X + colW / 2, 276);
+          ctx.stroke();
+          ctx.restore();
+          ctx.fillStyle = '#ff6b6b'; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+          ctx.fillText('⛔ 进程 A 页表无权指向进程 B（物理 800~999 不可见！）', w * 0.48, 326);
+        }
+      } else if (m82Tab === 'kern') {
+        // 图 5-26 内核模式专用权限位表
+        const lX = w * 0.04, lW = w * 0.50;
+        const rX = w * 0.62, rW = w * 0.34;
+
+        ctx.fillStyle = '#c084fc'; ctx.font = '700 12px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+        ctx.fillText('页表项权限位（图 5-26 · 当前 CPU：' + (m82Ring === 'user' ? 'Ring 3 用户模式' : 'Ring 0 内核模式') + '）', lX, 24);
+
+        const rows = [
+          { v: '0~99', p: '0~99', k: '○ (仅内核)', isK: true },
+          { v: '100~199', p: '100~199', k: '○ (仅内核)', isK: true },
+          { v: '200~299', p: '200~299', k: '○ (仅内核)', isK: true },
+          { v: '300~399', p: '500~599', k: '× (用户可访)', isK: false },
+          { v: '400~499', p: '600~699', k: '× (用户可访)', isK: false },
+          { v: '500~599', p: '700~799', k: '× (用户可访)', isK: false }
+        ];
+
+        // 表头
+        drawRoundedRect(ctx, lX, 38, lW, 28, 5);
+        ctx.fillStyle = '#141b26'; ctx.fill();
+        ctx.fillStyle = '#9ca3af'; ctx.font = '700 10.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('虚拟地址', lX + lW * 0.17, 56);
+        ctx.fillText('物理地址', lX + lW * 0.50, 56);
+        ctx.fillText('内核模式专用', lX + lW * 0.83, 56);
+
+        rows.forEach(function (r, i) {
+          const y = 72 + i * 38;
+          drawRoundedRect(ctx, lX, y, lW, 32, 5);
+          if (r.isK && m82KernResult === 'blocked') ctx.fillStyle = 'rgba(255,107,107,0.24)';
+          else if (r.isK && m82KernResult === 'allowed') ctx.fillStyle = 'rgba(74,222,128,0.24)';
+          else ctx.fillStyle = r.isK ? 'rgba(192,132,252,0.14)' : 'rgba(88,196,221,0.1)';
+          ctx.fill();
+          ctx.strokeStyle = r.isK ? (m82KernResult === 'blocked' ? '#ff6b6b' : (m82KernResult === 'allowed' ? '#4ade80' : '#c084fc')) : '#233044';
+          ctx.lineWidth = r.isK && m82KernResult !== 'idle' ? 2 : 1.1;
+          ctx.stroke();
+
+          ctx.fillStyle = '#ffffff'; ctx.font = '600 10.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+          ctx.fillText(r.v, lX + lW * 0.17, y + 20);
+          ctx.fillText(r.p, lX + lW * 0.50, y + 20);
+          ctx.fillStyle = r.isK ? '#c084fc' : '#58c4dd';
+          ctx.fillText(r.k, lX + lW * 0.83, y + 20);
+        });
+
+        // 右侧物理内存与检查结果卡
+        drawRoundedRect(ctx, rX, 38, rW, 130, 8);
+        ctx.fillStyle = m82KernResult === 'blocked' ? 'rgba(255,107,107,0.18)' : (m82KernResult === 'allowed' ? 'rgba(74,222,128,0.18)' : 'rgba(192,132,252,0.14)');
+        ctx.fill();
+        ctx.strokeStyle = m82KernResult === 'blocked' ? '#ff6b6b' : (m82KernResult === 'allowed' ? '#4ade80' : '#c084fc');
+        ctx.lineWidth = 2; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 12px Inter, sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText('物理内存 0~299 (内核专用)', rX + rW / 2, 82);
+        ctx.fillStyle = m82KernResult === 'blocked' ? '#ff6b6b' : (m82KernResult === 'allowed' ? '#4ade80' : '#c084fc');
+        ctx.font = '700 11.5px "JetBrains Mono", monospace';
+        ctx.fillText(
+          m82KernResult === 'blocked' ? '⛔ Ring 3 拦截 (SIGSEGV)' : (m82KernResult === 'allowed' ? '✅ Ring 0 校验放行' : '等待测试访问...'),
+          rX + rW / 2,
+          118
+        );
+
+        drawRoundedRect(ctx, rX, 184, rW, 112, 8);
+        ctx.fillStyle = 'rgba(88,196,221,0.12)'; ctx.fill();
+        ctx.strokeStyle = '#58c4dd'; ctx.lineWidth = 1.4; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 12px Inter, sans-serif';
+        ctx.fillText('物理内存 500~799 (进程 A)', rX + rW / 2, 232);
+        ctx.fillStyle = '#58c4dd'; ctx.font = '11px "JetBrains Mono", monospace';
+        ctx.fillText('用户态可自由读写', rX + rW / 2, 256);
+
+        drawArrow(ctx, lX + lW + 6, 126, rX - 6, 102, m82KernResult === 'blocked' ? '#ff6b6b' : (m82KernResult === 'allowed' ? '#4ade80' : '#c084fc'), 2.2);
+      } else {
+        // 图 5-27：进程 A / B / C 均使用 0 开始的虚拟空间，映射到物理互不重叠区
+        const lX = w * 0.04, lW = w * 0.36;
+        const rX = w * 0.62, rW = w * 0.34;
+
+        ctx.fillStyle = '#4ade80'; ctx.font = '700 12px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+        ctx.fillText('图 5-27 · 多任务彻底解耦：3 个进程使用相同虚拟地址', lX, 24);
+
+        const procs = [
+          { name: '进程 A (虚拟 0~199)', y: 46, h: 74, c: '#58c4dd', py: 70, ph: 60, pLbl: '物理 200~399 (A)' },
+          { name: '进程 B (虚拟 0~199)', y: 138, h: 74, c: '#f0b429', py: 142, ph: 60, pLbl: '物理 600~799 (B)' },
+          { name: '进程 C (虚拟 0~299)', y: 230, h: 74, c: '#4ade80', py: 214, ph: 76, pLbl: '物理 800~1099 (C)' }
+        ];
+
+        // 右侧物理内存总槽
+        drawRoundedRect(ctx, rX, 46, rW, 258, 8);
+        ctx.fillStyle = '#0f1622'; ctx.fill();
+        ctx.strokeStyle = '#334663'; ctx.lineWidth = 1.5; ctx.stroke();
+
+        procs.forEach(function (pr) {
+          // 左侧虚拟空间
+          drawRoundedRect(ctx, lX, pr.y, lW, pr.h, 8);
+          ctx.fillStyle = '#141b26'; ctx.fill();
+          ctx.strokeStyle = pr.c; ctx.lineWidth = 1.8; ctx.stroke();
+          ctx.fillStyle = pr.c; ctx.font = '700 12px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+          ctx.fillText(pr.name, lX + lW / 2, pr.y + 30);
+          ctx.fillStyle = '#9ca3af'; ctx.font = '10.5px Inter, sans-serif';
+          ctx.fillText('按本进程的页表进行翻译', lX + lW / 2, pr.y + 52);
+
+          // 右侧物理块
+          drawRoundedRect(ctx, rX + 8, pr.py, rW - 16, pr.ph, 6);
+          ctx.fillStyle = 'rgba(20,27,38,0.95)'; ctx.fill();
+          ctx.strokeStyle = pr.c; ctx.lineWidth = 1.8; ctx.stroke();
+          ctx.fillStyle = '#ffffff'; ctx.font = '700 11px "JetBrains Mono", monospace';
+          ctx.fillText(pr.pLbl, rX + rW / 2, pr.py + pr.ph / 2 + 4);
+
+          drawArrow(ctx, lX + lW + 6, pr.y + pr.h / 2, rX - 6, pr.py + pr.ph / 2, pr.c, 2.2);
+        });
+      }
+    }
+
+    // =========================================================================
+    // MODULE 8.3: glibc malloc() 内存池模拟器 (Canvas #3) + mmap.c 100 MiB 对账
+    // =========================================================================
+    let m83Lang = 'c';
+    let m83Pages = 1; // 每页 4096 B
+    let m83AllocBlocks = [{ name: 'var_0', size: 1024, color: '#58c4dd' }];
+    let m83FlashTimer;
+    let m83FlashMmap = false;
+
+    function setM83Lang(lang) {
+      m83Lang = lang;
+      const bc = document.getElementById('m83-lang-c');
+      const bp = document.getElementById('m83-lang-py');
+      if (lang === 'c') {
+        bc.className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-1.5 font-mono text-xs font-semibold transition';
+        bp.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentViolet/60';
+      } else {
+        bc.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan/60';
+        bp.className = 'rounded-lg border border-accentViolet bg-accentViolet/20 px-3 py-1.5 font-mono text-xs font-semibold text-accentViolet transition';
+      }
+      drawCanvas83();
+    }
+
+    function doMalloc(bytes) {
+      const used = m83AllocBlocks.reduce(function (s, b) { return s + b.size; }, 0);
+      const cap = m83Pages * 4096;
+      let expanded = false;
+      if (used + bytes > cap) {
+        if (m83Pages < 4) {
+          m83Pages++;
+          expanded = true;
+          m83FlashMmap = true;
+          missions.m3Expanded = true;
+          updateMissionUI();
+          clearTimeout(m83FlashTimer);
+          m83FlashTimer = setTimeout(function () {
+            m83FlashMmap = false;
+            drawCanvas83();
+          }, 900);
+        } else {
+          // 演示上限 4 页（16384 B）
+          document.getElementById('m83-pool-note').textContent = '本次申请超过四页容量上限，未分配。剩余空间：' + (cap - used) + ' B。';
+          return;
+        }
+      }
+      const colors = ['#58c4dd', '#f0b429', '#4ade80', '#c084fc'];
+      m83AllocBlocks.push({
+        name: (m83Lang === 'c' ? 'var_' : 'obj_') + m83AllocBlocks.length,
+        size: bytes,
+        color: colors[m83AllocBlocks.length % colors.length]
+      });
+      syncM83UI(expanded);
+    }
+
+    function resetMallocPool() {
+      clearTimeout(m83FlashTimer);
+      m83Pages = 1;
+      m83AllocBlocks = [{ name: 'var_0', size: 1024, color: '#58c4dd' }];
+      m83FlashMmap = false;
+      syncM83UI(false);
+    }
+
+    function syncM83UI(expanded) {
+      const used = m83AllocBlocks.reduce(function (s, b) { return s + b.size; }, 0);
+      const cap = m83Pages * 4096;
+      const rem = cap - used;
+
+      document.getElementById('m83-app-bytes').textContent = used.toLocaleString() + ' Bytes';
+      document.getElementById('m83-os-bytes').textContent = cap.toLocaleString() + ' Bytes (' + m83Pages + ' 页)';
+      document.getElementById('m83-mmap-cnt').textContent = m83Pages + ' 次' + (expanded ? ' ⚡ 刚刚扩容!' : '');
+      document.getElementById('m83-pool-note').textContent = expanded
+        ? '⚡ 本例池内余额不足，用 mmap() 向内核批发了第 ' + m83Pages + ' 页 (4096 B)！'
+        : '池内尚余 ' + rem.toLocaleString() + ' B，申请超过余额时需要扩容。';
+
+      if (!missions.m3Expanded) {
+        document.getElementById('m3-step-a').textContent = '○ 步骤 A：让示例内存池扩容 (当前 ' + m83Pages + ' 页)';
+      }
+      drawCanvas83();
+    }
+
+    function drawCanvas83() {
+      const canvas = document.getElementById('canvas-8-3');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      // 三列清晰留白：左区 3%~25% (用户程序)，中区 32%~68% (glibc 内存池)，右区 75%~97% (内核内存管理)
+      const lX = w * 0.03, lW = w * 0.22;
+      const mX = w * 0.32, mW = w * 0.36;
+      const rX = w * 0.75, rW = w * 0.22;
+
+      // 用户态 / 内核态竖虚线 (在 71.5%)
+      ctx.save();
+      ctx.strokeStyle = '#334663'; ctx.setLineDash([5, 5]); ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.moveTo(w * 0.715, 16); ctx.lineTo(w * 0.715, h - 16); ctx.stroke();
+      ctx.restore();
+
+      ctx.font = '700 10.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left'; ctx.fillStyle = '#58c4dd';
+      ctx.fillText('USER MODE (用户模式)', lX, 20);
+      ctx.textAlign = 'right'; ctx.fillStyle = '#c084fc';
+      ctx.fillText('KERNEL MODE (内核模式)', rX + rW, 20);
+
+      // 1. 左列：C 程序 或 Python -> Python 解释器
+      if (m83Lang === 'c') {
+        drawRoundedRect(ctx, lX, 86, lW, 124, 10);
+        ctx.fillStyle = 'rgba(88,196,221,0.14)'; ctx.fill();
+        ctx.strokeStyle = '#58c4dd'; ctx.lineWidth = 1.8; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 12.5px Inter, sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText('C 语言程序', lX + lW / 2, 134);
+        ctx.fillStyle = '#58c4dd'; ctx.font = '600 11px "JetBrains Mono", monospace';
+        ctx.fillText('malloc(字节)', lX + lW / 2, 162);
+      } else {
+        drawRoundedRect(ctx, lX, 58, lW, 66, 8);
+        ctx.fillStyle = 'rgba(88,196,221,0.14)'; ctx.fill();
+        ctx.strokeStyle = '#58c4dd'; ctx.lineWidth = 1.5; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 12px Inter, sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText('Python 脚本', lX + lW / 2, 86);
+        ctx.fillStyle = '#9ca3af'; ctx.font = '10.5px "JetBrains Mono", monospace';
+        ctx.fillText('创建对象', lX + lW / 2, 106);
+
+        drawArrow(ctx, lX + lW / 2, 126, lX + lW / 2, 148, '#c084fc', 1.8);
+
+        drawRoundedRect(ctx, lX, 152, lW, 86, 8);
+        ctx.fillStyle = 'rgba(192,132,252,0.16)'; ctx.fill();
+        ctx.strokeStyle = '#c084fc'; ctx.lineWidth = 1.8; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 11.5px Inter, sans-serif';
+        ctx.fillText('Python 解释器', lX + lW / 2, 184);
+        ctx.fillStyle = '#c084fc'; ctx.font = '600 10.5px "JetBrains Mono", monospace';
+        ctx.fillText('系统分配器路径', lX + lW / 2, 206);
+      }
+
+      // 2. 中列：glibc 内存池（按 4096 B 页切块可视化）
+      drawRoundedRect(ctx, mX, 42, mW, 224, 10);
+      ctx.fillStyle = '#141b26'; ctx.fill();
+      ctx.strokeStyle = m83FlashMmap ? '#f0b429' : '#334663';
+      ctx.lineWidth = m83FlashMmap ? 2.4 : 1.5; ctx.stroke();
+
+      ctx.fillStyle = '#f0b429'; ctx.font = '700 12px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText('glibc 内存池（' + m83Pages + ' 页 = ' + (m83Pages * 4096) + ' B）', mX + mW / 2, 66);
+
+      // 渲染每一页的横向进度槽
+      const totalUsed = m83AllocBlocks.reduce(function (s, b) { return s + b.size; }, 0);
+      let remToDraw = totalUsed;
+      const pageBarW = mW - 28;
+      for (let p = 0; p < m83Pages; p++) {
+        const py = 84 + p * 42;
+        drawRoundedRect(ctx, mX + 14, py, pageBarW, 30, 5);
+        ctx.fillStyle = '#0f1622'; ctx.fill();
+        ctx.strokeStyle = '#2a3a52'; ctx.lineWidth = 1.2; ctx.stroke();
+
+        const filled = Math.min(4096, Math.max(0, remToDraw));
+        remToDraw -= filled;
+        if (filled > 0) {
+          const fw = (filled / 4096) * pageBarW;
+          drawRoundedRect(ctx, mX + 15, py + 1, Math.max(fw - 2, 4), 28, 4);
+          ctx.fillStyle = p === m83Pages - 1 && m83FlashMmap ? 'rgba(240,180,41,0.45)' : 'rgba(88,196,221,0.34)';
+          ctx.fill();
+        }
+        ctx.fillStyle = '#e2e8f0'; ctx.font = '600 10px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('第 ' + (p + 1) + ' 页: ' + filled + ' / 4096 B', mX + mW / 2, py + 19);
+      }
+
+      // 3. 右列：内核内存管理系统
+      drawRoundedRect(ctx, rX, 74, rW, 152, 10);
+      ctx.fillStyle = m83FlashMmap ? 'rgba(240,180,41,0.22)' : 'rgba(192,132,252,0.14)'; ctx.fill();
+      ctx.strokeStyle = m83FlashMmap ? '#f0b429' : '#c084fc';
+      ctx.lineWidth = m83FlashMmap ? 2.4 : 1.8; ctx.stroke();
+      ctx.fillStyle = '#ffffff'; ctx.font = '700 12px Inter, sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('内核内存管理', rX + rW / 2, 134);
+      ctx.fillStyle = '#4ade80'; ctx.font = '600 10.5px "JetBrains Mono", monospace';
+      ctx.fillText('映射一页 (4 KiB)', rX + rW / 2, 162);
+
+      // 双向通信箭头
+      drawArrow(ctx, lX + lW + 4, 150, mX - 4, 150, '#58c4dd', 2);
+      ctx.fillStyle = '#58c4dd'; ctx.font = '600 9.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText('字节零售', (lX + lW + mX) / 2, 140);
+
+      drawArrow(ctx, mX + mW + 4, 150, rX - 4, 150, m83FlashMmap ? '#f0b429' : '#c084fc', m83FlashMmap ? 2.8 : 1.8);
+      ctx.fillStyle = m83FlashMmap ? '#f0b429' : '#c084fc';
+      ctx.fillText(m83FlashMmap ? '⚡ mmap()!' : 'mmap()', (mX + mW + rX) / 2, 140);
+    }
+
+    function revealHexDiff() {
+      document.getElementById('m83-hex-result').classList.remove('hidden');
+      missions.m3HexDone = true;
+      updateMissionUI();
+    }
+
+    // =========================================================================
+    // MODULE 8.4 Part A: 离线排障 CLI 终端模拟器
+    // =========================================================================
+    const cliPresets = {
+      segv: {
+        out: [
+          '$ cc -o segv segv.c && ./segv',
+          'before invalid access',
+          'Segmentation fault'
+        ].join('\n'),
+        exp: '💡 解读：本例中地址 0 没有有效映射。内核向进程发送 SIGSEGV，默认处理会终止进程，因此只看见访问前的输出。'
+      },
+      mmap: {
+        out: [
+          '$ cc -o mmap mmap.c && ./mmap',
+          '*** memory map before memory allocation ***',
+          '( 略 )',
+          '*** succeeded to allocate memory: address = 0x7f06ce1cc000; size = 0x6400000 ***',
+          '*** memory map after memory allocation ***',
+          '7f06ce1cc000-7f06d45cc000 rw-p 00000000 00:00 0',
+          '( 略 )'
+        ].join('\n'),
+        exp: '💡 解读：本例申请了 100 MiB 匿名虚拟地址空间。maps 展示进程的虚拟映射，相邻的兼容映射也可能合并显示。'
+      },
+      pydiff: {
+        out: [
+          '$ python3 -c "print(0x7f06d45cc000 - 0x7f06ce1cc000)"',
+          '104857600'
+        ].join('\n'),
+        exp: '💡 解读：这两个示例地址相差 104,857,600 字节，即 100 MiB。其他运行的起始地址可能不同。'
+      },
+      strace: {
+        out: [
+          '$ strace -e trace=mmap,brk,munmap python3 -c "x=[0]*1000000" 2>&1 | tail -n 4',
+          'brk(0x55d8f2341000)                     = 0x55d8f2341000',
+          'mmap(NULL, 8003584, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0) = 0x7f8b41a5e000',
+          'munmap(0x7f8b41a5e000, 8003584)         = 0',
+          '+++ exited with 0 +++'
+        ].join('\n'),
+        exp: '💡 解读：本次 Python 运行期间出现了申请与释放虚拟内存的系统调用。记录也包含解释器启动和退出时的活动。'
+      }
+    };
+
+    function runCliCmd(key) {
+      const d = cliPresets[key];
+      document.getElementById('cli-output').textContent = d.out;
+      document.getElementById('cli-explain').textContent = d.exp;
+    }
+
+    // =========================================================================
+    // MODULE 8.4 Part B: 安全代码库（字符串数组 + .textContent）
+    // =========================================================================
+    const codeRepo = {
+      segv_c: [
+        '/* 代码清单 5-1：segv 程序 (segv.c) - 原书 5.6 节 */',
+        '/* 编译运行：cc -o segv segv.c && ./segv */',
+        '#include <stdio.h>',
+        '#include <stdlib.h>',
+        '',
+        'int main(void)',
+        '{',
+        '    volatile int *volatile p = NULL;',
+        '    puts("before invalid access");',
+        '    fflush(stdout);',
+        '    /* 故意解引用空指针以演示错误；典型 Linux 环境下会触发 SIGSEGV。 */',
+        '    *p = 0;',
+        '    puts("after invalid access");',
+        '    exit(EXIT_SUCCESS);',
+        '}'
+      ].join('\n'),
+      mmap_c: [
+        '/* 代码清单 5-2：mmap 程序 (mmap.c) - 原书 5.8 节 */',
+        '/* 编译运行：cc -o mmap mmap.c && ./mmap */',
+        '#include <unistd.h>',
+        '#include <sys/mman.h>',
+        '#include <stdio.h>',
+        '#include <stdlib.h>',
+        '#include <err.h>',
+        '',
+        '#define BUFFER_SIZE 1000',
+        '#define ALLOC_SIZE  (100 * 1024 * 1024)',
+        '',
+        'static char command[BUFFER_SIZE];',
+        '',
+        'int main(void)',
+        '{',
+        '    pid_t pid = getpid();',
+        '    snprintf(command, BUFFER_SIZE, "cat /proc/%d/maps", pid);',
+        '',
+        '    puts("*** memory map before memory allocation ***");',
+        '    fflush(stdout);',
+        '    if (system(command) != 0) errx(EXIT_FAILURE, "cannot read process maps");',
+        '',
+        '    void *new_memory = mmap(NULL, ALLOC_SIZE, PROT_READ | PROT_WRITE,',
+        '                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);',
+        '    if (new_memory == MAP_FAILED)',
+        '        err(EXIT_FAILURE, "mmap() failed");',
+        '',
+        '    printf("\\n*** succeeded to allocate memory: address = %p; size = 0x%x ***\\n\\n",',
+        '           new_memory, ALLOC_SIZE);',
+        '',
+        '    puts("*** memory map after memory allocation ***");',
+        '    fflush(stdout);',
+        '    if (system(command) != 0) errx(EXIT_FAILURE, "cannot read process maps");',
+        '',
+        '    if (munmap(new_memory, ALLOC_SIZE) == -1)',
+        '        err(EXIT_FAILURE, "munmap() failed");',
+        '    exit(EXIT_SUCCESS);',
+        '}'
+      ].join('\n'),
+      trace_sh: [
+        '#!/bin/bash',
+        '# malloc_pool_trace.sh - 观察 Python 运行期间的内存系统调用',
+        '',
+        'set -eo pipefail',
+        'echo "=== 1. 追踪创建列表的 Python 程序（节选末尾记录） ==="',
+        'strace -e trace=mmap,brk,munmap python3 -c "x = [0] * 1000000" 2>&1 | tail -n 10',
+        '',
+        'echo ""',
+        'echo "=== 2. 核算示例中的 100 MiB 虚拟地址差值 ==="',
+        'python3 -c "diff = 0x7f06d45cc000 - 0x7f06ce1cc000; print(f\'hex={hex(diff)}, bytes={diff:,}, MiB={diff/(1024*1024):.0f}\')"'
+      ].join('\n')
+    };
+
+    let currentCodeKey = 'segv_c';
+
+    function switchCodeTab(key) {
+      currentCodeKey = key;
+      ['segv_c', 'mmap_c', 'trace_sh'].forEach(function (k) {
+        const el = document.getElementById('code-tab-' + k);
+        if (k === key) el.className = 'code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition';
+        else el.className = 'px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200';
+      });
+      document.getElementById('code-display').textContent = codeRepo[key];
+    }
+
+    let copyFeedbackTimer;
+
+    function copyCurrentCode() {
+      const text = codeRepo[currentCodeKey];
+      const btn = document.getElementById('copy-code-btn');
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      let copied = false;
+      try {
+        ta.select();
+        copied = document.execCommand('copy');
+      } catch {
+        copied = false;
+      } finally {
+        document.body.removeChild(ta);
+      }
+      if (copied) {
+        btn.textContent = '✅ 已复制到剪贴板';
+        btn.className = 'rounded-lg border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-semibold text-accentEmerald transition';
+      } else {
+        btn.textContent = '⚠️ 请手动选择复制';
+        btn.className = 'rounded-lg border border-accentGold/50 bg-accentGold/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentGold transition';
+      }
+      clearTimeout(copyFeedbackTimer);
+      copyFeedbackTimer = setTimeout(function () {
+        btn.textContent = '📋 一键复制代码';
+        btn.className = 'rounded-lg border border-accentCyan/40 bg-accentCyan/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/20';
+      }, 2000);
+    }
+
+    // =========================================================================
+    // MODULE 8.4 Part C: 5 题互动测验
+    // =========================================================================
+    const quizData = [
+      {
+        q: '1. 当进程访问一个已经关联了物理内存的合法虚拟地址时，从虚拟地址到物理地址的转换是由谁执行的？',
+        options: [
+          'A. 每次访存都必须发起系统调用，由 Linux 内核软件逐条查找页表',
+          'B. 由 CPU 硬件（MMU）自动参考页表内容完成转换，无需经过内核处理',
+          'C. 由 C 标准库 glibc 在用户态完成转换',
+          'D. 由外部存储器驱动程序负责转换'
+        ],
+        ans: 1,
+        exp: '原书 5.5 节明确指出：如果访问已映射的虚拟地址，CPU 硬件会自动参考页表将其转换为对应的物理地址，而无需经过内核处理。'
+      },
+      {
+        q: '2. 运行 segv.c 向 NULL 地址写入 0 时，导致进程报 Segmentation fault 异常终止的完整底层机制是？',
+        options: [
+          'A. 编译器禁止把 0 赋值给指针变量',
+          'B. 物理内存耗尽触发了 OOM Killer',
+          'C. 写入零地址触发缺页异常，内核发现该地址没有有效映射，于是向进程发送 SIGSEGV',
+          'D. CPU 自动把 NULL 改写成了随机有效地址'
+        ],
+        ans: 2,
+        exp: '本例中，零地址没有有效映射。CPU 报告异常后，内核发送 SIGSEGV，默认处理方式是终止进程。'
+      },
+      {
+        q: '3. 在本章权限示意图中，用户态访问标记为内核专用的页面时，为什么会被拦截？',
+        options: [
+          'A. 因为程序员写代码时大家都自觉不访问那段地址',
+          'B. 因为内核内存对应的页表项上标有「内核模式专用」权限位，硬件禁止在用户模式 (Ring 3) 下访问',
+          'C. 因为内核内存保存在硬盘里而不在物理内存中',
+          'D. 因为每次切换进程时内核都会把自己的内存加密'
+        ],
+        ans: 1,
+        exp: '对照原书图 5-26：与内核内存对应的页表项注有“内核模式专用”标志，仅允许 CPU 处于内核模式 (Ring 0) 时访问。'
+      },
+      {
+        q: '4. 示例内存池已映射 4096 B，应用累计申请 1024 B。这两个读数为何不同？',
+        options: [
+          'A. Linux 的内存统计命令存在单位换算 Bug',
+          'B. 映射容量还包含未分给应用的池内空间',
+          'C. 因为 Python 进程永远不会释放内存',
+          'D. 因为 Linux 把磁盘容量也算进了进程内存'
+        ],
+        ans: 1,
+        exp: '映射容量包含应用已分配的 1024 B 和池内剩余的 3072 B。要了解实际驻留了多少内存，应查看 RSS。'
+      },
+      {
+        q: '5. 本例的 100 MiB 匿名映射单独占据 maps 的一行。怎样从这行读出大小？',
+        options: [
+          'A. 每次运行的起始地址都完全固定不变，永远是 0x7f06ce1cc000',
+          'B. 结束虚拟地址减去起始虚拟地址，得到 104,857,600 B（100 MiB）',
+          'C. 申请的 100 MiB 地址是真实的物理内存地址',
+          'D. 每次运行的差值也会随机波动，无法精确等于 100 MiB'
+        ],
+        ans: 1,
+        exp: 'ASLR 可能改变起始地址。本例映射单独显示，两端之差就是本次映射长度；如果与相邻映射合并，maps 显示的是合并后的区间。'
+      }
+    ];
+
+    const quizAnswered = {};
+
+    function renderQuiz() {
+      const container = document.getElementById('quiz-container');
+      container.innerHTML = '';
+      quizData.forEach(function (item, qIdx) {
+        const card = document.createElement('div');
+        card.className = 'rounded-xl border border-borderDark bg-cardDark p-4';
+
+        const qTitle = document.createElement('div');
+        qTitle.className = 'mb-3 text-sm font-semibold text-white';
+        qTitle.textContent = item.q;
+        card.appendChild(qTitle);
+
+        const optsWrap = document.createElement('div');
+        optsWrap.className = 'space-y-2';
+
+        const fb = document.createElement('div');
+        fb.className = 'mt-3 hidden rounded-lg border p-3 text-xs leading-relaxed';
+
+        item.options.forEach(function (optText, oIdx) {
+          const btn = document.createElement('button');
+          btn.className = 'w-full rounded-lg border border-borderDark bg-panelDark px-3.5 py-2.5 text-left text-xs text-gray-300 transition hover:border-accentCyan/60 hover:text-white';
+          btn.textContent = optText;
+          btn.onclick = function () {
+            if (quizAnswered[qIdx] !== undefined) return;
+            quizAnswered[qIdx] = (oIdx === item.ans);
+
+            const siblings = optsWrap.querySelectorAll('button');
+            siblings.forEach(function (b, bi) {
+              b.disabled = true;
+              if (bi === item.ans) {
+                b.className = 'w-full rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentEmerald';
+              } else if (bi === oIdx && oIdx !== item.ans) {
+                b.className = 'w-full rounded-lg border border-accentCoral bg-accentCoral/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentCoral';
+              } else {
+                b.className = 'w-full rounded-lg border border-borderDark/60 bg-panelDark/50 px-3.5 py-2.5 text-left text-xs text-gray-500';
+              }
+            });
+
+            fb.classList.remove('hidden');
+            if (oIdx === item.ans) {
+              fb.className = 'mt-3 rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-3 text-xs leading-relaxed text-emerald-200';
+              fb.textContent = '✅ 回答正确！' + item.exp;
+            } else {
+              fb.className = 'mt-3 rounded-lg border border-accentCoral/40 bg-accentCoral/10 p-3 text-xs leading-relaxed text-red-200';
+              fb.textContent = '❌ 回答有误。解析：' + item.exp;
+            }
+
+            const score = Object.values(quizAnswered).filter(Boolean).length;
+            const scoreBadge = document.getElementById('quiz-score-badge');
+            scoreBadge.textContent = '得分: ' + score + ' / ' + quizData.length;
+            if (score === quizData.length) {
+              scoreBadge.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3.5 py-1 font-mono text-xs font-bold text-accentEmerald';
+            }
+          };
+          optsWrap.appendChild(btn);
+        });
+
+        card.appendChild(optsWrap);
+        card.appendChild(fb);
+        container.appendChild(card);
+      });
+    }
+
+    // =========================================================================
+    // DOMContentLoaded 全量初始化与窗口缩放自适应重绘
+    // =========================================================================
+    function redrawAllCanvases() {
+      drawCanvas81();
+      drawCanvas82();
+      drawCanvas83();
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+      setM81Mode('std');
+      setM81Addr(100);
+      setM82Tab('iso');
+      setM82Ring('user');
+      setM83Lang('c');
+      syncM83UI(false);
+      runCliCmd('segv');
+      switchCodeTab('segv_c');
+      renderQuiz();
+      redrawAllCanvases();
+
+      window.addEventListener('resize', function () {
+        redrawAllCanvases();
+      });
+    });
+  </script>
+</body>
+</html>

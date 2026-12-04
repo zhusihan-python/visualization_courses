@@ -1,0 +1,1797 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>L07：物理内存水位、回收与 OOM 危机 | How Linux Works 可视化互动课程</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            bgDark: '#0d1117',
+            cardDark: '#141b26',
+            panelDark: '#0f1622',
+            termDark: '#070a0f',
+            borderDark: '#233044',
+            accentCyan: '#58c4dd',
+            accentGold: '#f0b429',
+            accentEmerald: '#4ade80',
+            accentCoral: '#ff6b6b',
+            accentViolet: '#c084fc'
+          },
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+            mono: ['JetBrains Mono', 'Fira Code', 'Consolas', 'ui-monospace', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      background-color: #0d1117;
+      color: #c9d1d9;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    }
+    /* 自定义暗黑细滚动条 */
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0d1117;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #233044;
+      border-radius: 4px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #334663;
+    }
+    .glow-cyan { box-shadow: 0 0 18px rgba(88, 196, 221, 0.16); }
+    .glow-gold { box-shadow: 0 0 18px rgba(240, 180, 41, 0.15); }
+    .glow-emerald { box-shadow: 0 0 18px rgba(74, 222, 128, 0.18); }
+    .glow-violet { box-shadow: 0 0 18px rgba(192, 132, 252, 0.15); }
+    .glow-coral { box-shadow: 0 0 18px rgba(255, 107, 107, 0.18); }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.25); }
+    }
+    .pulse-dot {
+      animation: pulseDot 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+    }
+    #canvas-7-1, #canvas-7-2, #canvas-7-3 { min-width: 720px; }
+    .tab-btn-active {
+      background-color: rgba(88, 196, 221, 0.16);
+      border-color: #58c4dd;
+      color: #58c4dd;
+    }
+    .code-tab-active {
+      background-color: #141b26;
+      color: #58c4dd;
+      border-bottom: 2px solid #58c4dd;
+    }
+    input[type="range"] {
+      accent-color: #58c4dd;
+    }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-accentCyan/30 selection:text-white">
+
+  <!-- ===================================================================== -->
+  <!-- 1. 吸顶导航栏 (Sticky Header)                                          -->
+  <!-- ===================================================================== -->
+  <header class="sticky top-0 z-50 border-b border-borderDark bg-bgDark/90 backdrop-blur-md">
+    <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+      <div class="flex items-center gap-3">
+        <span class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-2.5 py-0.5 font-mono text-xs font-bold tracking-wider text-accentCyan">
+          L07 · CHAPTER 5 (上)
+        </span>
+        <span class="text-sm font-bold text-white sm:text-base">
+          物理内存水位、回收与 OOM 危机
+        </span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 sm:gap-4">
+        <nav class="hidden items-center gap-3 text-xs font-medium text-gray-400 md:flex">
+          <a href="#sec-7-1" class="transition hover:text-accentCyan">7.1 水位与 sar -r</a>
+          <a href="#sec-7-2" class="transition hover:text-accentCyan">7.2 回收与 OOM</a>
+          <a href="#sec-7-3" class="transition hover:text-accentCyan">7.3 直接寻址模型</a>
+          <a href="#sec-7-4" class="transition hover:text-accentCyan">7.4 实战与测验</a>
+        </nav>
+        <div id="header-mission-pill" class="flex items-center gap-1.5 rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold transition-all duration-300">
+          <span id="header-mission-dot" class="h-2 w-2 rounded-full bg-accentGold"></span>
+          <span id="header-mission-text">实验任务: 0 / 3</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ===================================================================== -->
+  <!-- 2. 首屏概览区 (Hero Section)                                           -->
+  <!-- ===================================================================== -->
+  <section class="relative overflow-hidden border-b border-borderDark bg-gradient-to-b from-[#111927] via-bgDark to-bgDark">
+    <div class="pointer-events-none absolute -left-24 -top-24 h-80 w-80 rounded-full bg-accentEmerald/10 blur-3xl"></div>
+    <div class="pointer-events-none absolute -right-24 top-10 h-80 w-80 rounded-full bg-accentCoral/10 blur-3xl"></div>
+
+    <div class="relative mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16">
+      <div class="mb-4 inline-flex items-center gap-2 rounded-full border border-borderDark bg-cardDark/80 px-3.5 py-1.5 font-mono text-xs text-accentEmerald">
+        <span class="pulse-dot h-2 w-2 rounded-full bg-accentEmerald"></span>
+        <span>HOW LINUX WORKS · 第三篇：内存管理机制（原书第 5 章 5.1 ~ 5.3 节）</span>
+      </div>
+
+      <h1 class="mb-4 text-3xl font-extrabold tracking-tight text-white sm:text-4xl lg:text-5xl">
+        物理内存水位、回收与 OOM 危机
+        <span class="mt-2 block bg-gradient-to-r from-accentEmerald via-accentGold to-accentCoral bg-clip-text text-xl font-bold text-transparent sm:text-2xl lg:text-3xl">
+          —— 空闲内存很少时，系统为什么还能继续分配？
+        </span>
+      </h1>
+      <p class="mb-8 max-w-3xl text-sm leading-relaxed text-gray-300 sm:text-base">
+        线上巡检时看到 <span class="font-mono text-accentCyan">free</span> 命令里的空闲内存所剩无几，你是不是曾被吓得差点立刻重启服务器？本讲带你剖开 32 GiB 物理内存的简化模型，亲手压满内存触发可怕的 <span class="font-mono text-accentCoral">OOM Killer</span>，并用一个直接寻址的简化模型，观察碎片、越界写入和双开时的地址冲突，为下一讲虚拟内存登场铺平道路。
+      </p>
+
+      <!-- 4 张 KPI 黄金胶囊卡片 -->
+      <div class="mb-8 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="glow-emerald rounded-xl border border-accentEmerald/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentEmerald">Real Availability</div>
+          <div class="text-lg font-bold text-white">available ≠ free</div>
+          <p class="mt-1 text-xs text-gray-400">free 是当前空闲量，available 估计不必换出内存就能供新程序使用的容量。</p>
+        </div>
+        <div class="glow-gold rounded-xl border border-accentGold/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentGold">Reclaim Priority</div>
+          <div class="text-lg font-bold text-white">先收 buff/cache 再杀进程</div>
+          <p class="mt-1 text-xs text-gray-400">内存紧张时内核会回收缓存等页面。分配仍无法满足时，可能进入 OOM。</p>
+        </div>
+        <div class="glow-coral rounded-xl border border-accentCoral/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentCoral">Server HA Policy</div>
+          <div class="text-lg font-bold text-white">vm.panic_on_oom 0 vs 1</div>
+          <p class="mt-1 text-xs text-gray-400">全局 OOM 时，默认策略选择进程终止并释放内存；设为 1 可让内核进入 panic。</p>
+        </div>
+        <div class="glow-violet rounded-xl border border-accentViolet/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentViolet">No Virtual Memory</div>
+          <div class="text-lg font-bold text-white">直接寻址的三个局限</div>
+          <p class="mt-1 text-xs text-gray-400">外部内存碎片化、越权踩坏内核数据、固定地址程序的多实例冲突</p>
+        </div>
+      </div>
+
+      <!-- 5 步快速导航条 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark/90 p-3">
+        <div class="mb-2 flex items-center justify-between px-1">
+          <span class="font-mono text-xs text-gray-400">本讲探索路线（点击直达对应实验模块）</span>
+          <span class="font-mono text-xs text-accentCyan">3 个高分屏画布 · 3 项自动通关任务</span>
+        </div>
+        <div class="grid grid-cols-2 gap-2 sm:grid-cols-5">
+          <a href="#sec-7-1" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentEmerald/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentEmerald/15 font-mono font-bold text-accentEmerald">1</span>
+            <span class="truncate text-gray-200 group-hover:text-white">free 水位剖面</span>
+          </a>
+          <a href="#sec-7-1-sar" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCyan/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCyan/15 font-mono font-bold text-accentCyan">2</span>
+            <span class="truncate text-gray-200 group-hover:text-white">sar -r 实时对账</span>
+          </a>
+          <a href="#sec-7-2" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCoral/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCoral/15 font-mono font-bold text-accentCoral">3</span>
+            <span class="truncate text-gray-200 group-hover:text-white">回收与 OOM 剧场</span>
+          </a>
+          <a href="#sec-7-3" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentViolet/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentViolet/15 font-mono font-bold text-accentViolet">4</span>
+            <span class="truncate text-gray-200 group-hover:text-white">直接寻址的三个局限</span>
+          </a>
+          <a href="#sec-7-4" class="col-span-2 group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentGold/60 sm:col-span-1">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentGold/15 font-mono font-bold text-accentGold">5</span>
+            <span class="truncate text-gray-200 group-hover:text-white">CLI 源码与测验</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- 主体实验模块容器                                                        -->
+  <!-- ===================================================================== -->
+  <main class="mx-auto max-w-6xl space-y-10 px-4 py-10 sm:px-6">
+
+    <!-- =================================================================== -->
+    <!-- Module 7.1: free 内存水位剖面与 sar -r 实时对账（原书 5.1 节）         -->
+    <!-- =================================================================== -->
+    <section id="sec-7-1" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentEmerald/15 px-2 py-0.5 font-mono text-xs font-bold text-accentEmerald">MODULE 7.1</span>
+          <span class="font-mono text-xs text-gray-400">原书 5.1 节 · 图 5-1 &amp; 图 5-2</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">free 内存水位剖面与 sar -r 实时对账</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          Linux 会用空闲内存缓存文件。拖动滑块，看看 <span class="font-mono text-white">free</span> 很低时，还有多少内存可供新程序使用。为方便计算，本图假设缓存约有九成可回收。实际的 <span class="font-mono text-accentEmerald">available</span> 由内核根据空闲页、可回收内存和保留水位估算。
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Retina Canvas (图 5-2 32 GiB 物理内存堆叠条) -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <!-- 滑块与快捷预设 -->
+        <div class="mb-4 grid grid-cols-1 gap-3 rounded-lg border border-borderDark bg-cardDark p-3.5 md:grid-cols-12">
+          <div class="md:col-span-4">
+            <div class="mb-1 flex justify-between font-mono text-xs">
+              <span class="text-accentCyan">进程已用 (不可释放)</span>
+              <span id="m71-proc-val" class="font-bold text-white">6.0 GiB</span>
+            </div>
+            <input id="m71-proc-slider" type="range" min="1" max="24" step="0.5" value="6" oninput="onM71Change('proc')" class="w-full cursor-pointer" />
+          </div>
+          <div class="md:col-span-4">
+            <div class="mb-1 flex justify-between font-mono text-xs">
+              <span class="text-accentEmerald">buff/cache (约 90% 可释放)</span>
+              <span id="m71-cache-val" class="font-bold text-white">10.0 GiB</span>
+            </div>
+            <input id="m71-cache-slider" type="range" min="0.5" max="24" step="0.5" value="10" oninput="onM71Change('cache')" class="w-full cursor-pointer" />
+          </div>
+          <div class="flex flex-wrap items-center justify-end gap-2 md:col-span-4">
+            <button onclick="applyM71Preset('fresh')" class="rounded-lg border border-borderDark bg-panelDark px-2.5 py-1.5 font-mono text-xs text-gray-300 transition hover:border-accentCyan">刚开机</button>
+            <button onclick="applyM71Preset('cached')" class="rounded-lg border border-accentEmerald/50 bg-accentEmerald/10 px-2.5 py-1.5 font-mono text-xs font-semibold text-accentEmerald transition hover:bg-accentEmerald/20">高缓存(低free)</button>
+            <button onclick="applyM71Preset('tight')" class="rounded-lg border border-accentCoral/50 bg-accentCoral/10 px-2.5 py-1.5 font-mono text-xs font-semibold text-accentCoral transition hover:bg-accentCoral/20">可用较少</button>
+          </div>
+        </div>
+
+        <!-- Canvas #1 -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-7-1" class="h-[250px]"></canvas>
+        </div>
+
+        <!-- 模拟 free 命令实时输出 (KiB 单位) -->
+        <div class="mt-4 rounded-xl border border-borderDark bg-termDark p-3.5 font-mono text-xs">
+          <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <span class="font-bold text-accentCyan">$ free -k（模拟输出，单位 KiB）</span>
+            <span id="m71-health-badge" class="rounded bg-accentEmerald/15 px-2 py-0.5 text-[11px] font-bold text-accentEmerald">本例 available 充裕</span>
+          </div>
+          <div class="overflow-x-auto">
+            <pre id="m71-free-out" class="leading-relaxed text-gray-200"></pre>
+          </div>
+        </div>
+      </div>
+
+      <!-- Part B: free ↔ sar -r 实时对账表 -->
+      <div id="sec-7-1-sar" class="scroll-mt-24 mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part B · free 与 sar -r 监控字段实时对照表（原书 5.1 节）</h3>
+          <span class="font-mono text-xs text-gray-400">按秒周期采集请使用：sar -r 1</span>
+        </div>
+        <div class="overflow-x-auto rounded-lg border border-borderDark bg-termDark">
+          <table class="w-full text-left font-mono text-xs">
+            <thead>
+              <tr class="border-b border-borderDark bg-cardDark/70 text-gray-400">
+                <th class="px-4 py-2.5">free 命令字段</th>
+                <th class="px-4 py-2.5">sar -r 对应字段</th>
+                <th class="px-4 py-2.5">当前模拟数值 (KiB)</th>
+                <th class="px-4 py-2.5">工程运维含义</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-borderDark/60 text-gray-300">
+              <tr>
+                <td class="px-4 py-2.5 font-bold text-white">total</td>
+                <td class="px-4 py-2.5 text-gray-500">—</td>
+                <td id="m71-tbl-total" class="px-4 py-2.5 text-white">33554432</td>
+                <td class="px-4 py-2.5 font-sans text-gray-400">内核统计的可用物理内存总量（本例 32 GiB）</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-2.5 font-bold text-accentGold">free</td>
+                <td class="px-4 py-2.5 font-bold text-accentGold">kbmemfree</td>
+                <td id="m71-tbl-free" class="px-4 py-2.5 text-accentGold">14680064</td>
+                <td class="px-4 py-2.5 font-sans text-gray-400">表面上的完全空闲内存，偏低不代表内存不足</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-2.5 font-bold text-accentCyan">buff/cache</td>
+                <td class="px-4 py-2.5 font-bold text-accentCyan">参考 kbbuffers、kbcached</td>
+                <td id="m71-tbl-cache" class="px-4 py-2.5 text-accentCyan">10485760</td>
+                <td class="px-4 py-2.5 font-sans text-gray-400">除缓冲区和页面缓存外，还计入可回收的内核对象缓存（SReclaimable）</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-2.5 font-bold text-accentEmerald">available</td>
+                <td class="px-4 py-2.5 text-gray-500">kbavail</td>
+                <td id="m71-tbl-avail" class="px-4 py-2.5 font-bold text-accentEmerald">24117248</td>
+                <td class="px-4 py-2.5 font-sans text-gray-400">估计无需换出内存就能供新程序使用的容量</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 随堂实验任务 1 -->
+      <div id="mission-1-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">1</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #1：识破“free 快归零却很稳”的假警报</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请拖动滑块（或点击预设）将 <strong>buff/cache 调至 ≥ 12 GiB</strong> 且把表面 <strong>free 压低至 ≤ 4 GiB</strong>，观察 <span class="font-mono text-accentEmerald">available</span> 依然充裕！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m1-cond-a" class="text-gray-400">○ buff/cache ≥ 12.0 GiB (当前 10.0 GiB)</span>
+              <span id="m1-cond-b" class="text-gray-400">○ free ≤ 4.0 GiB (当前 14.0 GiB)</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-1-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 7.2: 内存回收与 OOM Killer 故障注入剧场（原书 5.2 节）          -->
+    <!-- =================================================================== -->
+    <section id="sec-7-2" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentCoral/15 px-2 py-0.5 font-mono text-xs font-bold text-accentCoral">MODULE 7.2</span>
+          <span class="font-mono text-xs text-gray-400">Fault Injection · 原书 5.2 节（图 5-3 ~ 5-6）</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">内存回收与 OOM Killer 故障注入剧场</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          这里模拟一台无交换空间的机器。每次点击，业务进程申请并实际使用一批内存。空闲空间不足时先回收缓存，仍不够就演示<strong>全局 OOM（内存不足）</strong>。实际系统可提前回收内存，<span class="font-mono text-white">available</span> 是估算值。
+        </p>
+      </div>
+
+      <!-- Part A: 策略切换 + 压力注入控制台 + Canvas #2 -->
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <!-- 策略开关 -->
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap gap-2">
+            <button id="m72-pol-0" onclick="setOomPolicy(0)" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-2 font-mono text-xs font-semibold transition">
+              vm.panic_on_oom = 0（默认：运行 OOM Killer）
+            </button>
+            <button id="m72-pol-1" onclick="setOomPolicy(1)" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCoral/60">
+              vm.panic_on_oom = 1（全局 OOM：触发 Kernel Panic）
+            </button>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button id="m72-alloc" onclick="allocOomMem(4)" class="disabled:opacity-50 disabled:cursor-not-allowed rounded-lg border border-accentGold/60 bg-accentGold/15 px-3 py-2 font-mono text-xs font-bold text-accentGold transition hover:bg-accentGold/25 active:scale-95">
+              +4 GiB 业务进程申请
+            </button>
+            <button id="m72-pressure" onclick="triggerDirectOom()" class="disabled:opacity-50 disabled:cursor-not-allowed rounded-lg border border-accentCoral/60 bg-accentCoral/20 px-3 py-2 font-mono text-xs font-bold text-white transition hover:bg-accentCoral/30 active:scale-95">
+              ⚡ 一键压满触发 OOM
+            </button>
+            <button onclick="resetOomSim()" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs text-gray-300 transition hover:text-white">
+              ↺ 重置内存
+            </button>
+          </div>
+        </div>
+
+        <!-- Canvas #2 -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-7-2" class="h-[310px]"></canvas>
+        </div>
+
+        <!-- 内核事件日志与商用架构解释 -->
+        <div class="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-12">
+          <div class="rounded-xl border border-borderDark bg-termDark p-3.5 font-mono text-xs lg:col-span-7">
+            <div class="mb-1.5 flex items-center justify-between text-gray-500">
+              <span>模拟内存事件日志</span>
+              <span id="m72-phase-badge" class="rounded bg-accentEmerald/15 px-2 py-0.5 text-[11px] font-bold text-accentEmerald">阶段：正常分配</span>
+            </div>
+            <div id="m72-log" class="max-h-[120px] space-y-1 overflow-y-auto leading-relaxed text-gray-300"></div>
+          </div>
+          <div class="rounded-xl border border-borderDark bg-cardDark p-3.5 text-xs leading-relaxed text-gray-300 lg:col-span-5">
+            <div class="mb-1.5 font-mono text-xs font-bold text-accentGold">🏢 哪种情况下会选择 panic？</div>
+            <p>
+              默认策略会参考内存占用和 <strong>oom_score_adj</strong> 等因素选择进程。本实验简化为终止占用最多的业务进程。已配置故障转移的集群也可以选择让节点在全局 OOM 时 panic，由集群检测故障并接管服务。
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <!-- 随堂实验任务 2 -->
+      <div id="mission-2-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">2</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #2：对比两种 OOM 应对策略</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请分别在 <strong>vm.panic_on_oom = 0</strong>（OOM Killer 强杀）与 <strong>vm.panic_on_oom = 1</strong>（Kernel Panic）两种策略下各触发一次 OOM 现场！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m2-step-a" class="text-gray-400">○ 策略 0：触发 OOM Killer 强杀进程</span>
+              <span id="m2-step-b" class="text-gray-400">○ 策略 1：触发全局 OOM 引发的 Kernel Panic</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-2-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 7.3: 直接使用物理地址的三个实验（原书 5.3 节）                  -->
+    <!-- =================================================================== -->
+    <section id="sec-7-3" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentViolet/15 px-2 py-0.5 font-mono text-xs font-bold text-accentViolet">MODULE 7.3</span>
+          <span class="font-mono text-xs text-gray-400">原书 5.3 节 · 图 5-7 ~ 5-10</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">直接使用物理地址的三个实验</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          假设程序直接使用物理地址，每次申请都需要一块连续空间，硬件不检查访问范围，装载程序也不调整指令中的固定地址。切换三个场景，看看这些限制分别会造成什么问题。
+        </p>
+      </div>
+
+      <!-- Part A: 三大绝症 Tab + High-DPI Canvas #3 -->
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap gap-2">
+            <button id="m73-tab-frag" onclick="setM73Tab('frag')" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-2 text-xs font-semibold transition">
+              ① 内存碎片化（图 5-8）
+            </button>
+            <button id="m73-tab-corrupt" onclick="setM73Tab('corrupt')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentCoral/60">
+              ② 越权踩坏内核（图 5-9）
+            </button>
+            <button id="m73-tab-multi" onclick="setM73Tab('multi')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentGold/60">
+              ③ 双开时读错地址（图 5-10）
+            </button>
+          </div>
+          <button id="m73-action-btn" onclick="triggerM73Disaster()" class="rounded-lg border border-accentCoral/60 bg-accentCoral/20 px-4 py-2 font-mono text-xs font-bold text-white shadow transition hover:bg-accentCoral/30 active:scale-95">
+            💥 申请 250B 连续数组
+          </button>
+        </div>
+
+        <!-- Canvas #3 -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-7-3" class="h-[310px]"></canvas>
+        </div>
+
+        <!-- 灾难根因解析框 -->
+        <div id="m73-explain-box" class="mt-4 rounded-xl border border-borderDark bg-cardDark p-3.5 text-xs leading-relaxed text-gray-300"></div>
+      </div>
+
+      <!-- 随堂实验任务 3 + L08 预告 -->
+      <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div id="mission-3-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300 lg:col-span-8">
+          <div class="flex items-start gap-3">
+            <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">3</span>
+            <div>
+              <div class="text-sm font-bold text-white">随堂实验任务 #3：亲历直接寻址的三个局限</div>
+              <p class="mt-0.5 text-xs text-gray-300">请分别在上方 3 个标签页点击红色故障按钮，触发碎片分配失败、越权踩坏内核与程序双开冲突。</p>
+              <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+                <span id="m3-step-a" class="text-gray-400">○ ① 触发碎片分配失败</span>
+                <span id="m3-step-b" class="text-gray-400">○ ② 触发越权踩坏内核</span>
+                <span id="m3-step-c" class="text-gray-400">○ ③ 触发双开地址冲突</span>
+              </div>
+            </div>
+          </div>
+          <span id="mission-3-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+            进行中 (0/3)
+          </span>
+        </div>
+
+        <!-- 下一讲预告卡 -->
+        <div class="rounded-xl border border-accentViolet/40 bg-accentViolet/10 p-4 lg:col-span-4">
+          <div class="mb-1 font-mono text-xs font-bold text-accentViolet">🔮 下集预告 · L08 虚拟内存</div>
+          <p class="text-xs leading-relaxed text-gray-300">
+            下一讲 <strong>L08：虚拟内存、页表翻译与 malloc 池</strong> 会演示页表如何把分散的物理页映射成连续的虚拟地址，以及不同进程如何使用相同的虚拟地址访问各自的数据。
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 7.4: 章末实战 CLI、完整源码库、5 题测验与 12 条总结矩阵          -->
+    <!-- =================================================================== -->
+    <section id="sec-7-4" class="scroll-mt-20 space-y-6 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div>
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentGold/15 px-2 py-0.5 font-mono text-xs font-bold text-accentGold">MODULE 7.4</span>
+          <span class="font-mono text-xs text-gray-400">CLI 排障 · 完整源码库 · 5 题测验 · 总结矩阵</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">离线 Linux 排障终端、实证源码库与随堂测验</h2>
+      </div>
+
+      <!-- Part A: 离线排障 CLI 终端 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part A · 离线 Linux 内存排障终端（点击命令立即执行）</h3>
+          <span class="font-mono text-xs text-gray-500">ubuntu@how-linux-works:~/ch05$</span>
+        </div>
+        <div class="mb-3 flex flex-wrap gap-2">
+          <button onclick="runCliCmd('free')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentEmerald transition hover:border-accentEmerald">
+            $ free
+          </button>
+          <button onclick="runCliCmd('sarr')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentCyan transition hover:border-accentCyan">
+            $ sar -r 1 3
+          </button>
+          <button onclick="runCliCmd('oom')" class="rounded-lg border border-accentCoral/50 bg-accentCoral/10 px-3 py-1.5 font-mono text-xs text-accentCoral transition hover:bg-accentCoral/20">
+            $ dmesg | grep -Ei "oom|out of memory|killed process"
+          </button>
+          <button onclick="runCliCmd('sysctl')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentGold transition hover:border-accentGold">
+            $ sysctl vm.panic_on_oom
+          </button>
+        </div>
+        <div class="rounded-xl border border-borderDark bg-termDark p-4 font-mono text-xs leading-relaxed">
+          <pre id="cli-output" class="overflow-x-auto whitespace-pre text-gray-200"></pre>
+          <div id="cli-explain" class="mt-3 border-t border-borderDark/80 pt-2.5 text-accentGold"></div>
+        </div>
+      </div>
+
+      <!-- Part B: 多标签完整代码库 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part B · 内存观测与碎片模拟源码库</h3>
+          <button id="copy-code-btn" onclick="copyCurrentCode()" class="rounded-lg border border-accentCyan/40 bg-accentCyan/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/20">
+            📋 一键复制代码
+          </button>
+        </div>
+
+        <div class="flex flex-wrap rounded-t-lg border-b border-borderDark bg-termDark/70">
+          <button onclick="switchCodeTab('mem_alloc_c')" id="code-tab-mem_alloc_c" class="code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition">
+            mem_alloc_demo.c
+          </button>
+          <button onclick="switchCodeTab('inspect_sh')" id="code-tab-inspect_sh" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            inspect_mem_oom.sh
+          </button>
+          <button onclick="switchCodeTab('frag_py')" id="code-tab-frag_py" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            frag_simulator.py
+          </button>
+        </div>
+        <div class="overflow-x-auto rounded-b-lg border border-t-0 border-borderDark bg-termDark p-4">
+          <pre class="font-mono text-xs leading-relaxed text-gray-200"><code id="code-display"></code></pre>
+        </div>
+      </div>
+
+      <!-- Part C: 5 题互动测验 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4 sm:p-5">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part C · 5 题随堂互动测验（含读 free / sar -r 输出排障题）</h3>
+            <p class="text-xs text-gray-400">检验你对内存水位、OOM 策略与直接寻址的三个局限的掌握程度</p>
+          </div>
+          <div id="quiz-score-badge" class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-3.5 py-1 font-mono text-xs font-bold text-accentCyan">
+            得分: 0 / 5
+          </div>
+        </div>
+        <div id="quiz-container" class="space-y-4"></div>
+      </div>
+
+      <!-- Part D: 12 条核心要点总结矩阵 -->
+      <div>
+        <h3 class="mb-3 text-sm font-bold text-white">Part D · L07 核心要点速查矩阵（12 条）</h3>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">01 · free 只是表面空闲</div>
+            <p class="text-xs text-gray-400">Linux 会积极把空闲内存用作文件缓存，因此 free 值偏低完全正常，不能单凭 free 报警。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">02 · available 估计可用容量</div>
+            <p class="text-xs text-gray-400">available 是无需换出内存即可供新程序使用的估计量，计算时会考虑缓存和保留水位。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">03 · buff/cache 的双重身份</div>
+            <p class="text-xs text-gray-400">包括缓冲区、页面缓存及可回收的内核对象缓存。内存紧张时，其中一部分可供回收。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">04 · free 与 sar -r 字段映射</div>
+            <p class="text-xs text-gray-400">free 对应 kbmemfree，available 对应 kbavail。buff/cache 还含可回收的内核对象缓存，只加 kbbuffers 和 kbcached 可能偏小。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">05 · 内存紧缺的递进防线</div>
+            <p class="text-xs text-gray-400">内存紧张时内核会尝试回收页面。如果仍无法满足分配，可能触发 OOM。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">06 · OOM Killer 如何选择进程</div>
+            <p class="text-xs text-gray-400">默认策略会参考候选进程的内存用量、oom_score_adj 等因素，选择并终止进程以释放内存。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">07 · vm.panic_on_oom = 1 策略</div>
+            <p class="text-xs text-gray-400">设为 1 时，全局 OOM 会触发内核 panic。节点重启和集群故障转移取决于其他配置。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">08 · 内存分配的两个时机</div>
+            <p class="text-xs text-gray-400">内核主要在「创建进程时」与「进程运行中动态申请内存时」为进程划拨内存区域。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">09 · 绝症一：外部内存碎片化</div>
+            <p class="text-xs text-gray-400">反复申请释放留下大量零散空洞，即使总空闲足够，也无法分配大于单个空洞的连续数组。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">10 · 绝症二：越权访问与损毁</div>
+            <p class="text-xs text-gray-400">本例没有访问保护。进程可以越界读取其他任务的数据，也可能误写内核内存，导致系统故障。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">11 · 绝症三：难以执行多任务</div>
+            <p class="text-xs text-gray-400">固定地址程序搬到新位置后，若指令中的地址未经调整，第二个实例就会读到第一个实例的数据。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">12 · 虚拟内存的必然登场</div>
+            <p class="text-xs text-gray-400">通过页表和访问权限，进程可以拥有独立的虚拟地址空间，连续的虚拟地址也可以对应分散的物理页。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- 页脚 (Footer)                                                         -->
+  <!-- ===================================================================== -->
+  <footer class="border-t border-borderDark bg-panelDark/50 py-8 text-center">
+    <div class="mx-auto max-w-6xl px-4">
+      <div class="font-mono text-xs font-semibold text-accentCyan">
+        《How Linux Works》L07 · 3Blue1Brown 工程美学标准
+      </div>
+      <p class="mt-1.5 text-xs text-gray-500">
+        物理内存水位、回收与 OOM 危机（原书第 5 章 5.1~5.3 节） · 下一讲：L08 虚拟内存、页表翻译与 malloc 池
+      </p>
+    </div>
+  </footer>
+
+  <!-- ===================================================================== -->
+  <!-- 核心交互与高分屏 Retina Canvas 引擎脚本                                 -->
+  <!-- ===================================================================== -->
+  <script>
+    // =========================================================================
+    // 0. 通用工具函数：High-DPI Canvas 初始化 & 兼容圆角矩形 & 箭头
+    // =========================================================================
+    function setupCanvas(canvas) {
+      if (!canvas) return null;
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      const width = Math.max(rect.width || 600, 280);
+      const height = rect.height || 260;
+      canvas.width = width * dpr;
+      canvas.height = height * dpr;
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.scale(dpr, dpr);
+      return { ctx, width, height };
+    }
+
+    function drawRoundedRect(ctx, x, y, w, h, r) {
+      const radius = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.lineTo(x + w - radius, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+      ctx.lineTo(x + w, y + h - radius);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+      ctx.lineTo(x + radius, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+      ctx.lineTo(x, y + radius);
+      ctx.quadraticCurveTo(x, y, x + radius, y);
+      ctx.closePath();
+    }
+
+    function drawArrow(ctx, x1, y1, x2, y2, color, lw) {
+      const headLen = 8;
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = lw || 1.8;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
+      ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // =========================================================================
+    // 全局 3 项随堂实验任务状态管理
+    // =========================================================================
+    const missions = {
+      m1Done: false,
+      m2Pol0Oom: false,
+      m2Pol1Oom: false,
+      m2Done: false,
+      m3Frag: false,
+      m3Corrupt: false,
+      m3Multi: false,
+      m3Done: false
+    };
+
+    function updateMissionUI() {
+      // Mission 1
+      if (missions.m1Done) {
+        const b1 = document.getElementById('mission-1-badge');
+        const c1 = document.getElementById('mission-1-card');
+        b1.textContent = '✅ 任务 1 通关';
+        b1.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c1.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      }
+
+      // Mission 2
+      if (missions.m2Pol0Oom) {
+        const el = document.getElementById('m2-step-a');
+        el.textContent = '✅ 策略 0：已触发 OOM Killer 强杀进程';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m2Pol1Oom) {
+        const el = document.getElementById('m2-step-b');
+        el.textContent = '✅ 策略 1：已触发全局 OOM 引发的 Kernel Panic';
+        el.className = 'text-accentEmerald';
+      }
+      const m2Cnt = (missions.m2Pol0Oom ? 1 : 0) + (missions.m2Pol1Oom ? 1 : 0);
+      const b2 = document.getElementById('mission-2-badge');
+      const c2 = document.getElementById('mission-2-card');
+      if (m2Cnt === 2) {
+        missions.m2Done = true;
+        b2.textContent = '✅ 任务 2 通关';
+        b2.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c2.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b2.textContent = '进行中 (' + m2Cnt + '/2)';
+      }
+
+      // Mission 3
+      if (missions.m3Frag) {
+        const el = document.getElementById('m3-step-a');
+        el.textContent = '✅ ① 已触发碎片分配失败';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m3Corrupt) {
+        const el = document.getElementById('m3-step-b');
+        el.textContent = '✅ ② 已触发越权踩坏内核';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m3Multi) {
+        const el = document.getElementById('m3-step-c');
+        el.textContent = '✅ ③ 已触发双开地址冲突';
+        el.className = 'text-accentEmerald';
+      }
+      const m3Cnt = (missions.m3Frag ? 1 : 0) + (missions.m3Corrupt ? 1 : 0) + (missions.m3Multi ? 1 : 0);
+      const b3 = document.getElementById('mission-3-badge');
+      const c3 = document.getElementById('mission-3-card');
+      if (m3Cnt === 3) {
+        missions.m3Done = true;
+        b3.textContent = '✅ 任务 3 通关';
+        b3.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c3.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300 lg:col-span-8';
+      } else {
+        b3.textContent = '进行中 (' + m3Cnt + '/3)';
+      }
+
+      // Header progress pill
+      const total = (missions.m1Done ? 1 : 0) + (missions.m2Done ? 1 : 0) + (missions.m3Done ? 1 : 0);
+      const pill = document.getElementById('header-mission-pill');
+      const dot = document.getElementById('header-mission-dot');
+      const txt = document.getElementById('header-mission-text');
+      txt.textContent = '实验任务: ' + total + ' / 3';
+      if (total === 3) {
+        pill.className = 'flex items-center gap-1.5 rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald glow-emerald transition-all duration-300';
+        dot.className = 'h-2 w-2 rounded-full bg-accentEmerald';
+      }
+    }
+
+    // =========================================================================
+    // MODULE 7.1: 32 GiB 物理内存堆叠条 + free / sar -r 对账
+    // =========================================================================
+    const M71_TOTAL = 32.0; // GiB
+    const M71_KERNEL = 2.0; // 内核不可释放固定 2 GiB
+    let m71Proc = 6.0;
+    let m71Cache = 10.0;
+
+    function onM71Change(source) {
+      const pSlider = document.getElementById('m71-proc-slider');
+      const cSlider = document.getElementById('m71-cache-slider');
+      m71Proc = parseFloat(pSlider.value);
+      m71Cache = parseFloat(cSlider.value);
+
+      const maxAvail = M71_TOTAL - M71_KERNEL;
+      if (m71Proc + m71Cache > maxAvail) {
+        if (source === 'proc') {
+          m71Cache = Math.max(0.5, Math.round((maxAvail - m71Proc) * 2) / 2);
+          cSlider.value = m71Cache;
+        } else {
+          m71Proc = Math.max(1.0, Math.round((maxAvail - m71Cache) * 2) / 2);
+          pSlider.value = m71Proc;
+        }
+      }
+      syncM71UI();
+    }
+
+    function applyM71Preset(name) {
+      if (name === 'fresh') {
+        m71Proc = 2.0;
+        m71Cache = 2.0;
+      } else if (name === 'cached') {
+        m71Proc = 10.0;
+        m71Cache = 18.0; // free = 2.0 GiB, available ≈ 18.2 GiB
+      } else {
+        m71Proc = 24.0;
+        m71Cache = 4.0; // free = 2.0 GiB, available ≈ 5.6 GiB
+      }
+      document.getElementById('m71-proc-slider').value = m71Proc;
+      document.getElementById('m71-cache-slider').value = m71Cache;
+      syncM71UI();
+    }
+
+    function syncM71UI() {
+      const freeGb = Math.max(0, Math.round((M71_TOTAL - M71_KERNEL - m71Proc - m71Cache) * 10) / 10);
+      const cacheUnrec = Math.round(m71Cache * 0.1 * 10) / 10;
+      const cacheRec = Math.round((m71Cache - cacheUnrec) * 10) / 10;
+      const availGb = Math.round((freeGb + cacheRec) * 10) / 10;
+
+
+      document.getElementById('m71-proc-val').textContent = m71Proc.toFixed(1) + ' GiB';
+      document.getElementById('m71-cache-val').textContent = m71Cache.toFixed(1) + ' GiB';
+
+      // KiB 换算 (1 GiB = 1,048,576 KiB)
+      const KIB_PER_GIB = 1048576;
+      const totKb = Math.round(M71_TOTAL * KIB_PER_GIB);
+      const freeKb = Math.round(freeGb * KIB_PER_GIB);
+      const sharedKb = 18392;
+      const cacheKb = Math.round(m71Cache * KIB_PER_GIB);
+      const availKb = Math.round(availGb * KIB_PER_GIB);
+      const usedKb = totKb - availKb;
+
+      const pad = function (val, len) {
+        const s = String(val);
+        return s.length >= len ? s : ' '.repeat(len - s.length) + s;
+      };
+
+      const freeLines = [
+        '              total        used        free      shared  buff/cache   available',
+        'Mem:     ' + pad(totKb, 10) + '  ' + pad(usedKb, 10) + '  ' + pad(freeKb, 10) + '  ' + pad(sharedKb, 10) + '  ' + pad(cacheKb, 10) + '  ' + pad(availKb, 10),
+        'Swap:             0           0           0'
+      ];
+      document.getElementById('m71-free-out').textContent = freeLines.join('\n');
+
+      // 同步 sar -r 对照表
+      document.getElementById('m71-tbl-total').textContent = totKb;
+      document.getElementById('m71-tbl-free').textContent = freeKb;
+      document.getElementById('m71-tbl-cache').textContent = cacheKb;
+      document.getElementById('m71-tbl-avail').textContent = availKb;
+
+      // 健康状态徽章
+      const hBadge = document.getElementById('m71-health-badge');
+      if (availGb < 6) {
+        hBadge.textContent = '本例可用较少：available = ' + availGb.toFixed(1) + ' GiB';
+        hBadge.className = 'rounded bg-accentCoral/20 px-2 py-0.5 text-[11px] font-bold text-accentCoral';
+      } else if (freeGb <= 4 && m71Cache >= 12) {
+        hBadge.textContent = '缓存充裕：free = ' + freeGb.toFixed(1) + ' GiB，但 available 高达 ' + availGb.toFixed(1) + ' GiB！';
+        hBadge.className = 'rounded bg-accentEmerald/20 px-2 py-0.5 text-[11px] font-bold text-accentEmerald';
+      } else {
+        hBadge.textContent = '本例 available = ' + availGb.toFixed(1) + ' GiB';
+        hBadge.className = 'rounded bg-accentEmerald/15 px-2 py-0.5 text-[11px] font-bold text-accentEmerald';
+      }
+
+      // 随堂任务 1 检查
+      const cA = document.getElementById('m1-cond-a');
+      const cB = document.getElementById('m1-cond-b');
+      const okA = m71Cache >= 12;
+      const okB = freeGb <= 4;
+      cA.textContent = (okA ? '✅' : '○') + ' buff/cache ≥ 12.0 GiB (当前 ' + m71Cache.toFixed(1) + ' GiB)';
+      cA.className = okA ? 'text-accentEmerald' : 'text-gray-400';
+      cB.textContent = (okB ? '✅' : '○') + ' free ≤ 4.0 GiB (当前 ' + freeGb.toFixed(1) + ' GiB)';
+      cB.className = okB ? 'text-accentEmerald' : 'text-gray-400';
+
+      if (okA && okB) {
+        missions.m1Done = true;
+      } else if (!missions.m1Done) {
+        document.getElementById('mission-1-badge').textContent = '进行中 (' + ((okA ? 1 : 0) + (okB ? 1 : 0)) + '/2)';
+      }
+      updateMissionUI();
+      drawCanvas71(freeGb, cacheUnrec, cacheRec, availGb);
+    }
+
+    function drawCanvas71(freeGb, cacheUnrec, cacheRec, availGb) {
+      const canvas = document.getElementById('canvas-7-1');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 24;
+      const padR = 24;
+      const barW = Math.max(w - padL - padR, 200);
+      const barY = 78;
+      const barH = 74;
+
+      const pxOf = function (gb) { return (gb / M71_TOTAL) * barW; };
+
+      // 顶部 total 括号
+      ctx.strokeStyle = '#9ca3af';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(padL, 48); ctx.lineTo(padL, 38);
+      ctx.lineTo(padL + barW, 38); ctx.lineTo(padL + barW, 48);
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 12px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('total = 32.0 GiB (物理内存总量)', padL + barW / 2, 26);
+
+      // 5 个物理区段：[内核不可释放, 进程已用, buff/cache不可释放, buff/cache可释放, free]
+      const segs = [
+        { gb: M71_KERNEL, label: '内核', sub: '不可释放', bg: 'rgba(192,132,252,0.32)', border: '#c084fc', tc: '#e9d5ff' },
+        { gb: m71Proc, label: '进程已用', sub: '不可释放', bg: 'rgba(88,196,221,0.30)', border: '#58c4dd', tc: '#ffffff' },
+        { gb: cacheUnrec, label: '缓存', sub: '不可释', bg: 'rgba(240,180,41,0.28)', border: '#f0b429', tc: '#fde68a' },
+        { gb: cacheRec, label: 'buff/cache', sub: '可释放', bg: 'rgba(74,222,128,0.28)', border: '#4ade80', tc: '#bbf7d0' },
+        { gb: freeGb, label: 'free', sub: '表面空闲', bg: 'rgba(15,22,34,0.9)', border: '#4ade80', tc: '#4ade80', dashed: true }
+      ];
+
+      let curX = padL;
+      let availStartX = padL;
+
+      segs.forEach(function (s, idx) {
+        const sw = pxOf(s.gb);
+        if (idx === 3) availStartX = curX;
+        if (sw > 1) {
+          ctx.save();
+          drawRoundedRect(ctx, curX + 1, barY, Math.max(sw - 2, 2), barH, 5);
+          ctx.fillStyle = s.bg;
+          ctx.fill();
+          if (s.dashed) ctx.setLineDash([4, 3]);
+          ctx.strokeStyle = s.border;
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+          ctx.restore();
+
+          if (sw > 46) {
+            ctx.fillStyle = s.tc;
+            ctx.font = '700 11px "JetBrains Mono", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText(s.label, curX + sw / 2, barY + 28);
+            ctx.fillStyle = '#cbd5e1';
+            ctx.font = '600 10px Inter, sans-serif';
+            const amount = s.gb.toFixed(1) + ' GiB';
+            const detail = amount + ' (' + s.sub + ')';
+            ctx.fillText(ctx.measureText(detail).width < sw - 4 ? detail : amount, curX + sw / 2, barY + 48);
+          } else if (sw > 22) {
+            ctx.fillStyle = s.tc;
+            ctx.font = '700 9.5px "JetBrains Mono", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText(s.gb.toFixed(1), curX + sw / 2, barY + 41);
+          }
+        }
+        curX += sw;
+      });
+
+      // 底部 available 括号 (跨越 buff/cache 可释放 + free)
+      const availEndX = padL + barW;
+      const availW = availEndX - availStartX;
+      if (availW > 8) {
+        const brY = barY + barH + 18;
+        ctx.strokeStyle = '#4ade80';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(availStartX + 2, brY - 8);
+        ctx.lineTo(availStartX + 2, brY);
+        ctx.lineTo(availEndX - 2, brY);
+        ctx.lineTo(availEndX - 2, brY - 8);
+        ctx.stroke();
+
+        ctx.fillStyle = '#4ade80';
+        ctx.font = '700 12px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(
+          'available = ' + availGb.toFixed(1) + ' GiB (模型估算：free ' + freeGb.toFixed(1) + ' GiB + 可释放缓存 ' + cacheRec.toFixed(1) + ' GiB)',
+          w / 2,
+          brY + 20
+        );
+      }
+
+      // 底部左侧不可释放区标注
+      ctx.fillStyle = '#9ca3af';
+      ctx.font = '600 10.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText('← 本模型已用：' + (M71_TOTAL - availGb).toFixed(1) + ' GiB', padL, h - 12);
+    }
+
+    // =========================================================================
+    // MODULE 7.2: 内存回收与 OOM Killer 故障注入剧场
+    // =========================================================================
+    let oomPolicy = 0; // 0 = OOM Killer, 1 = Kernel Panic
+    let oomState;
+
+    function setOomPolicy(p) {
+      if (oomPolicy === p) return;
+      oomPolicy = p;
+      const b0 = document.getElementById('m72-pol-0');
+      const b1 = document.getElementById('m72-pol-1');
+      if (p === 0) {
+        b0.className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-2 font-mono text-xs font-semibold transition';
+        b1.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCoral/60';
+      } else {
+        b0.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan/60';
+        b1.className = 'rounded-lg border border-accentCoral bg-accentCoral/20 px-3 py-2 font-mono text-xs font-bold text-accentCoral transition';
+      }
+      resetOomSim();
+    }
+
+    function resetOomSim() {
+      oomState = {
+        nextPid: 8800,
+        kernel: 2,
+        procs: [
+          { name: 'sshd/sys', pid: 1024, gb: 2 },
+          { name: 'db-cache', pid: 4120, gb: 4 }
+        ],
+        cacheUnrec: 2,
+        cacheRec: 12,
+        free: 10,
+        phase: 'normal',
+        killedTarget: null,
+        logs: ['[0.0s] 系统就绪：总内存 32 GiB，当前 free = 10 GiB，可释放 buff/cache = 12 GiB，策略 vm.panic_on_oom = ' + oomPolicy]
+      };
+      renderOomUI();
+    }
+
+    function allocOomMem(reqGb) {
+      if (oomState.phase === 'panic') return;
+      const reclaimed = Math.min(oomState.cacheRec, Math.max(0, reqGb - oomState.free));
+      oomState.cacheRec -= reclaimed;
+      oomState.free += reclaimed;
+
+      if (oomState.free >= reqGb) {
+        const pid = oomState.nextPid++;
+        oomState.free -= reqGb;
+        oomState.procs.push({ name: 'app-worker', pid, gb: reqGb });
+        oomState.phase = reclaimed ? 'reclaim' : 'normal';
+        const source = reclaimed ? '[RECLAIM] 回收了 ' + reclaimed + ' GiB 缓存。' : '[OK] ';
+        oomState.logs.unshift(source + 'PID ' + pid + ' 获得 ' + reqGb + ' GiB，剩余 free=' + oomState.free + ' GiB。');
+      } else {
+        const shortage = '回收后仅有 ' + oomState.free + ' GiB，本次 ' + reqGb + ' GiB 申请未分配。';
+        if (oomPolicy === 0) {
+          // 本实验按占用量选择业务进程，保留系统服务。
+          let victimIdx = 1;
+          for (let i = 2; i < oomState.procs.length; i++) {
+            if (oomState.procs[i].gb >= oomState.procs[victimIdx].gb) victimIdx = i;
+          }
+          const victim = oomState.procs.splice(victimIdx, 1)[0];
+          oomState.free += victim.gb;
+          oomState.phase = 'killed';
+          oomState.killedTarget = victim;
+          oomState.logs.unshift('[OOM KILLER] ' + shortage + '终止 ' + victim.name + ' (PID ' + victim.pid + ')，释放 ' + victim.gb + ' GiB。可以再次申请。');
+          missions.m2Pol0Oom = true;
+        } else {
+          oomState.phase = 'panic';
+          oomState.logs.unshift('[KERNEL PANIC] ' + shortage + '全局 OOM 触发 panic，模拟节点停止运行。');
+          missions.m2Pol1Oom = true;
+        }
+        updateMissionUI();
+      }
+      renderOomUI();
+    }
+
+    function triggerDirectOom() {
+      if (oomState.phase === 'panic') return;
+      do {
+        allocOomMem(6);
+      } while (oomState.phase !== 'killed' && oomState.phase !== 'panic');
+    }
+
+    function renderOomUI() {
+      document.getElementById('m72-alloc').disabled = oomState.phase === 'panic';
+      document.getElementById('m72-pressure').disabled = oomState.phase === 'panic';
+      const badge = document.getElementById('m72-phase-badge');
+      if (oomState.phase === 'normal') {
+        badge.textContent = '阶段：正常扣减 free';
+        badge.className = 'rounded bg-accentEmerald/15 px-2 py-0.5 text-[11px] font-bold text-accentEmerald';
+      } else if (oomState.phase === 'reclaim') {
+        badge.textContent = '阶段：内核紧急回收 buff/cache';
+        badge.className = 'rounded bg-accentGold/20 px-2 py-0.5 text-[11px] font-bold text-accentGold';
+      } else if (oomState.phase === 'killed') {
+        badge.textContent = '🚨 OOM Killer 已强杀进程！';
+        badge.className = 'rounded bg-accentCoral/20 px-2 py-0.5 text-[11px] font-bold text-accentCoral';
+      } else {
+        badge.textContent = '💥 KERNEL PANIC 节点已宕机！';
+        badge.className = 'rounded bg-accentCoral px-2 py-0.5 text-[11px] font-bold text-bgDark';
+      }
+
+      const logEl = document.getElementById('m72-log');
+      logEl.innerHTML = oomState.logs.map(function (line, i) {
+        const cls = line.indexOf('[OOM') === 0 || line.indexOf('[KERNEL') === 0 || line.indexOf('[PANIC') === 0
+          ? 'text-accentCoral font-bold'
+          : (line.indexOf('[RECLAIM') === 0 ? 'text-accentGold' : (i === 0 ? 'text-accentCyan' : 'text-gray-400'));
+        return '<div class="' + cls + '">' + line + '</div>';
+      }).join('');
+
+      drawCanvas72();
+    }
+
+    function drawCanvas72() {
+      const canvas = document.getElementById('canvas-7-2');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 24, padR = 24;
+      const barW = Math.max(w - padL - padR, 200);
+      const barY = 74, barH = 72;
+      const pxOf = function (gb) { return (gb / 32) * barW; };
+
+      // 顶部状态说明
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '700 12px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText('32 GiB 物理内存演进现场（当前策略：vm.panic_on_oom = ' + oomPolicy + '）', padL, 26);
+
+      // 计算总进程占比
+      const procTotal = oomState.procs.reduce(function (s, p) { return s + p.gb; }, 0);
+      let curX = padL;
+
+      // 1. 内核
+      const kw = pxOf(oomState.kernel);
+      drawRoundedRect(ctx, curX + 1, barY, kw - 2, barH, 5);
+      ctx.fillStyle = 'rgba(192,132,252,0.3)'; ctx.fill();
+      ctx.strokeStyle = '#c084fc'; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.fillStyle = '#e9d5ff'; ctx.font = '700 10px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText('内核', curX + kw / 2, barY + 40);
+      curX += kw;
+
+      // 2. 各业务进程块
+      oomState.procs.forEach(function (pr, idx) {
+        const pw = pxOf(pr.gb);
+        drawRoundedRect(ctx, curX + 1, barY, Math.max(pw - 2, 4), barH, 5);
+        ctx.fillStyle = idx === 0 ? 'rgba(88,196,221,0.22)' : 'rgba(88,196,221,0.34)';
+        ctx.fill();
+        ctx.strokeStyle = '#58c4dd'; ctx.lineWidth = 1.5; ctx.stroke();
+        if (pw > 38) {
+          ctx.fillStyle = '#ffffff'; ctx.font = '700 10px "JetBrains Mono", monospace';
+          ctx.fillText(pr.name, curX + pw / 2, barY + 30);
+          ctx.fillStyle = '#58c4dd'; ctx.fillText(pr.gb + ' GiB', curX + pw / 2, barY + 48);
+        }
+        curX += pw;
+      });
+
+      // 3. buff/cache 不可释放 + 可释放
+      const cuw = pxOf(oomState.cacheUnrec);
+      drawRoundedRect(ctx, curX + 1, barY, cuw - 2, barH, 5);
+      ctx.fillStyle = 'rgba(240,180,41,0.28)'; ctx.fill();
+      ctx.strokeStyle = '#f0b429'; ctx.stroke();
+      curX += cuw;
+
+      if (oomState.cacheRec > 0) {
+        const crw = pxOf(oomState.cacheRec);
+        drawRoundedRect(ctx, curX + 1, barY, crw - 2, barH, 5);
+        ctx.fillStyle = 'rgba(74,222,128,0.28)'; ctx.fill();
+        ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 1.6; ctx.stroke();
+        if (crw > 46) {
+          ctx.fillStyle = '#bbf7d0'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+          ctx.fillText('可释放缓存', curX + crw / 2, barY + 30);
+          ctx.fillText(oomState.cacheRec + ' GiB', curX + crw / 2, barY + 48);
+        }
+        curX += crw;
+      }
+
+      // 4. free 空闲区
+      if (oomState.free > 0) {
+        const fw = pxOf(oomState.free);
+        ctx.save();
+        drawRoundedRect(ctx, curX + 1, barY, fw - 2, barH, 5);
+        ctx.fillStyle = 'rgba(15,22,34,0.9)'; ctx.fill();
+        ctx.setLineDash([4, 3]);
+        ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 1.6; ctx.stroke();
+        ctx.restore();
+        if (fw > 38) {
+          ctx.fillStyle = '#4ade80'; ctx.font = '700 11px "JetBrains Mono", monospace';
+          ctx.fillText('free ' + oomState.free + ' GiB', curX + fw / 2, barY + 40);
+        }
+      }
+
+      // 下半区：根据当前阶段绘制直观剧场反馈
+      const cardY = 172;
+      const cardH = 114;
+      drawRoundedRect(ctx, padL, cardY, barW, cardH, 10);
+
+      if (oomState.phase === 'normal') {
+        ctx.fillStyle = 'rgba(20, 27, 38, 0.85)'; ctx.fill();
+        ctx.strokeStyle = '#233044'; ctx.lineWidth = 1.2; ctx.stroke();
+        ctx.fillStyle = '#4ade80'; ctx.font = '700 13px Inter, sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText('状态 ①：本次正常分配（进程总用 ' + procTotal + ' GiB | 可用 available = ' + (oomState.free + oomState.cacheRec) + ' GiB）', w / 2, cardY + 42);
+        ctx.fillStyle = '#9ca3af'; ctx.font = '12px Inter, sans-serif';
+        ctx.fillText('继续点击「+4 GiB 业务进程申请」，先耗尽 free，再观察内核如何回收 buff/cache！', w / 2, cardY + 74);
+      } else if (oomState.phase === 'reclaim') {
+        ctx.fillStyle = 'rgba(240, 180, 41, 0.1)'; ctx.fill();
+        ctx.strokeStyle = '#f0b429'; ctx.lineWidth = 1.8; ctx.stroke();
+        ctx.fillStyle = '#f0b429'; ctx.font = '700 13px Inter, sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText('♻️ 状态 ②：已回收部分缓存，本次申请成功（图 5-4）', w / 2, cardY + 42);
+        ctx.fillStyle = '#fde68a'; ctx.font = '12px Inter, sans-serif';
+        ctx.fillText('剩余可释放缓存仅 ' + oomState.cacheRec + ' GiB，继续申请可以观察下一次分配结果。', w / 2, cardY + 74);
+      } else if (oomState.phase === 'killed') {
+        ctx.fillStyle = 'rgba(255, 107, 107, 0.14)'; ctx.fill();
+        ctx.strokeStyle = '#ff6b6b'; ctx.lineWidth = 2.2; ctx.stroke();
+        ctx.fillStyle = '#ff6b6b'; ctx.font = '700 14px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('💀 OOM KILLER 已出手！强杀 ' + oomState.killedTarget.name + ' (PID ' + oomState.killedTarget.pid + ') 释放 ' + oomState.killedTarget.gb + ' GiB（图 5-6）', w / 2, cardY + 42);
+        ctx.fillStyle = '#fecaca'; ctx.font = '12px Inter, sans-serif';
+        ctx.fillText('系统保住了内核不崩溃，但线上可能已丢失关键业务进程。试着切换 vm.panic_on_oom = 1 对比！', w / 2, cardY + 74);
+      } else {
+        ctx.fillStyle = 'rgba(255, 107, 107, 0.25)'; ctx.fill();
+        ctx.strokeStyle = '#ff6b6b'; ctx.lineWidth = 2.8; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 15px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('💥 KERNEL PANIC - NOT SYNCING: OUT OF MEMORY (panic_on_oom=1)', w / 2, cardY + 42);
+        ctx.fillStyle = '#fecaca'; ctx.font = '12px Inter, sans-serif';
+        ctx.fillText('模拟节点已停止运行。点击「重置内存」重新开始实验。', w / 2, cardY + 74);
+      }
+    }
+
+    // =========================================================================
+    // MODULE 7.3: 直接使用物理地址的三个实验 (Canvas #3)
+    // =========================================================================
+    let m73Tab = 'frag'; // 'frag' | 'corrupt' | 'multi'
+    let m73Triggered = { frag: false, corrupt: false, multi: false };
+
+    const m73Meta = {
+      frag: {
+        btn: '💥 申请 250B 连续数组',
+        idleExp: '【图 5-8 内存碎片化】经过反复申请与释放，物理内存 0~1000B 中共有 300B 空闲，但分散在 400~500、700~800、900~1000 三个 100B 空洞中。点击按钮尝试申请一个 250B 的连续数组！',
+        hitExp: '❌ 分配彻底失败！虽然总空闲内存高达 300B，但最大连续空洞只有 100B！物理直连下进程无法把 3 块碎片拼成一个连续数组使用。'
+      },
+      corrupt: {
+        btn: '🐛 向内核区 0x050 写入脏数据',
+        idleExp: '【图 5-9 越权访问与损毁】在这个没有访问保护的模型中，进程 A 可以直接用物理地址访问内存任何角落。点击按钮模拟进程 A 因指针 Bug 向内核区 0x050 写入脏数据！',
+        hitExp: '进程 A 越界写入了内核的数据。内核随后使用这份错误数据时，系统可能崩溃。'
+      },
+      multi: {
+        btn: '🚀 再次启动同一程序（双开）',
+        idleExp: '【图 5-10 难以执行多任务】程序 A 编译时已写死：代码段必须放在物理地址 300~400，数据段放在 400~600（机器指令 load m400 r0 直接写死地址 400）。点击按钮尝试双开第二个实例！',
+        hitExp: '实例 2 的数据起点是 900，但指令仍从地址 400 读取实例 1 的数据。读取操作本身不会改写该地址。'
+      }
+    };
+
+    function setM73Tab(tab) {
+      m73Tab = tab;
+      ['frag', 'corrupt', 'multi'].forEach(function (k) {
+        const b = document.getElementById('m73-tab-' + k);
+        if (k === tab) b.className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-2 text-xs font-semibold transition';
+        else b.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentCyan/50';
+      });
+      document.getElementById('m73-action-btn').textContent = m73Meta[tab].btn;
+      updateM73Explain();
+      drawCanvas73();
+    }
+
+    function triggerM73Disaster() {
+      m73Triggered[m73Tab] = true;
+      if (m73Tab === 'frag') missions.m3Frag = true;
+      if (m73Tab === 'corrupt') missions.m3Corrupt = true;
+      if (m73Tab === 'multi') missions.m3Multi = true;
+      updateM73Explain();
+      updateMissionUI();
+      drawCanvas73();
+    }
+
+    function updateM73Explain() {
+      const box = document.getElementById('m73-explain-box');
+      const hit = m73Triggered[m73Tab];
+      box.textContent = hit ? m73Meta[m73Tab].hitExp : m73Meta[m73Tab].idleExp;
+      box.className = hit
+        ? 'mt-4 rounded-xl border border-accentCoral/50 bg-accentCoral/10 p-3.5 text-xs font-semibold leading-relaxed text-red-200'
+        : 'mt-4 rounded-xl border border-borderDark bg-cardDark p-3.5 text-xs leading-relaxed text-gray-300';
+    }
+
+    function drawCanvas73() {
+      const canvas = document.getElementById('canvas-7-3');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 24, padR = 24;
+      const barW = Math.max(w - padL - padR, 200);
+      const hit = m73Triggered[m73Tab];
+
+      if (m73Tab === 'frag') {
+        ctx.fillStyle = '#e2e8f0';
+        ctx.font = '700 12px "JetBrains Mono", monospace';
+        ctx.textAlign = 'left';
+        ctx.fillText('物理内存 0 ~ 1000 字节（总空闲 = 300B，但分散为 3 个 100B 碎片）', padL, 26);
+
+        const barY = 66, barH = 68;
+        const blocks = [
+          { s: 0, e: 400, label: '内核与其他进程 (400B)', c: '#c084fc', free: false },
+          { s: 400, e: 500, label: '空洞 100B', c: '#4ade80', free: true },
+          { s: 500, e: 700, label: '进程占用 (200B)', c: '#58c4dd', free: false },
+          { s: 700, e: 800, label: '空洞 100B', c: '#4ade80', free: true },
+          { s: 800, e: 900, label: '占用', c: '#58c4dd', free: false },
+          { s: 900, e: 1000, label: '空洞 100B', c: '#4ade80', free: true }
+        ];
+
+        blocks.forEach(function (b) {
+          const x = padL + (b.s / 1000) * barW;
+          const bw = ((b.e - b.s) / 1000) * barW;
+          ctx.save();
+          drawRoundedRect(ctx, x + 1, barY, bw - 2, barH, 5);
+          ctx.fillStyle = b.free ? 'rgba(74,222,128,0.12)' : (b.c === '#c084fc' ? 'rgba(192,132,252,0.25)' : 'rgba(88,196,221,0.24)');
+          ctx.fill();
+          if (b.free) ctx.setLineDash([4, 3]);
+          ctx.strokeStyle = b.c; ctx.lineWidth = 1.6; ctx.stroke();
+          ctx.restore();
+
+          if (bw > 44) {
+            ctx.fillStyle = b.free ? '#4ade80' : '#ffffff';
+            ctx.font = '700 10px "JetBrains Mono", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText(b.label, x + bw / 2, barY + 38);
+          }
+          ctx.fillStyle = '#64748b'; ctx.font = '9.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+          ctx.fillText(b.s + '', x, barY + barH + 16);
+        });
+        ctx.fillText('1000', padL + barW, barY + barH + 16);
+
+        // 下方待分配的 250B 连续数组块
+        const reqW = (250 / 1000) * barW;
+        const reqX = padL + (400 / 1000) * barW;
+        const reqY = 186;
+        drawRoundedRect(ctx, reqX, reqY, reqW, 50, 8);
+        ctx.fillStyle = hit ? 'rgba(255,107,107,0.22)' : 'rgba(240,180,41,0.16)';
+        ctx.fill();
+        ctx.strokeStyle = hit ? '#ff6b6b' : '#f0b429';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.fillStyle = hit ? '#ff6b6b' : '#f0b429';
+        ctx.font = '700 12px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(hit ? '❌ 250B 连续数组塞不进任何 100B 空洞！' : '待分配：250B 连续数组', reqX + reqW / 2, reqY + 30);
+
+        if (hit) {
+          drawArrow(ctx, reqX + reqW / 2, reqY - 4, padL + (450 / 1000) * barW, barY + barH + 22, '#ff6b6b', 2);
+        }
+      } else if (m73Tab === 'corrupt') {
+        ctx.fillStyle = '#e2e8f0';
+        ctx.font = '700 12px "JetBrains Mono", monospace';
+        ctx.textAlign = 'left';
+        ctx.fillText('没有访问保护时，进程可以读写其他区域', padL, 26);
+
+        const barY = 76, barH = 82;
+        const segs = [
+          { s: 0, e: 300, label: hit ? '💥 内核内存已损毁!' : '内核 (地址 0–299)', c: hit ? '#ff6b6b' : '#c084fc' },
+          { s: 300, e: 600, label: '进程 A (地址 300–599)', c: '#58c4dd' },
+          { s: 600, e: 850, label: '进程 B 的内存', c: '#4ade80' },
+          { s: 850, e: 1000, label: '可用', c: '#475569' }
+        ];
+        segs.forEach(function (s) {
+          const x = padL + (s.s / 1000) * barW;
+          const bw = ((s.e - s.s) / 1000) * barW;
+          drawRoundedRect(ctx, x + 2, barY, bw - 4, barH, 7);
+          ctx.fillStyle = s.c === '#ff6b6b' ? 'rgba(255,107,107,0.28)' : 'rgba(20,27,38,0.92)';
+          ctx.fill();
+          ctx.strokeStyle = s.c; ctx.lineWidth = s.c === '#ff6b6b' ? 2.6 : 1.6; ctx.stroke();
+          ctx.fillStyle = s.c === '#ff6b6b' ? '#ffffff' : s.c;
+          ctx.font = '700 11px "JetBrains Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(s.label, x + bw / 2, barY + 45);
+        });
+
+        // 越权写入弧线
+        const fromX = padL + (450 / 1000) * barW;
+        const toX = padL + (0x050 / 1000) * barW;
+        ctx.save();
+        ctx.strokeStyle = hit ? '#ff6b6b' : '#f0b429';
+        ctx.lineWidth = hit ? 2.8 : 1.8;
+        if (!hit) ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(fromX, barY + barH + 4);
+        ctx.quadraticCurveTo((fromX + toX) / 2, barY + barH + 92, toX, barY + barH + 6);
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.fillStyle = hit ? '#ff6b6b' : '#f0b429';
+        ctx.font = '700 12px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(
+          hit ? '向地址 0x050（十进制 80）写入，破坏内核数据' : '进程 A 持有原始物理指针，可无阻拦指向内核 0x050',
+          w / 2,
+          barY + barH + 74
+        );
+      } else {
+        ctx.fillStyle = '#e2e8f0';
+        ctx.font = '700 12px "JetBrains Mono", monospace';
+        ctx.textAlign = 'left';
+        ctx.fillText('双开时的地址冲突：第二个实例仍从固定地址 400 读取数据', padL, 26);
+
+        const barY = 74, barH = 74;
+        const maxAddr = 1200;
+        const xOf = function (a) { return padL + (a / maxAddr) * barW; };
+
+        // 内存底槽
+        drawRoundedRect(ctx, padL, barY, barW, barH, 8);
+        ctx.fillStyle = '#0f1622'; ctx.fill();
+        ctx.strokeStyle = '#233044'; ctx.stroke();
+
+        // 实例 1：300~400 代码, 400~600 数据
+        drawRoundedRect(ctx, xOf(300), barY + 4, xOf(400) - xOf(300) - 2, barH - 8, 5);
+        ctx.fillStyle = 'rgba(88,196,221,0.28)'; ctx.fill(); ctx.strokeStyle = '#58c4dd'; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 10px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('代码1', (xOf(300) + xOf(400)) / 2, barY + 40);
+
+        drawRoundedRect(ctx, xOf(400) + 2, barY + 4, xOf(600) - xOf(400) - 2, barH - 8, 5);
+        ctx.fillStyle = hit ? 'rgba(255,107,107,0.28)' : 'rgba(74,222,128,0.25)';
+        ctx.fill(); ctx.strokeStyle = hit ? '#ff6b6b' : '#4ade80'; ctx.lineWidth = hit ? 2.2 : 1.5; ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText('数据1 (地址 400~600)', (xOf(400) + xOf(600)) / 2, barY + 40);
+
+        if (hit) {
+          // 实例 2 被迫塞在 800~1100
+          drawRoundedRect(ctx, xOf(800), barY + 4, xOf(900) - xOf(800) - 2, barH - 8, 5);
+          ctx.fillStyle = 'rgba(240,180,41,0.28)'; ctx.fill(); ctx.strokeStyle = '#f0b429'; ctx.lineWidth = 2; ctx.stroke();
+          ctx.fillStyle = '#ffffff';
+          ctx.fillText('代码2', (xOf(800) + xOf(900)) / 2, barY + 40);
+
+          drawRoundedRect(ctx, xOf(900) + 2, barY + 4, xOf(1100) - xOf(900) - 2, barH - 8, 5);
+          ctx.fillStyle = 'rgba(100,116,139,0.25)'; ctx.fill(); ctx.strokeStyle = '#64748b'; ctx.stroke();
+          ctx.fillStyle = '#9ca3af';
+          ctx.fillText('数据2 (闲置)', (xOf(900) + xOf(1100)) / 2, barY + 40);
+
+          // 致命硬编码指向线：代码 2 -> 地址 400
+          const c2X = (xOf(800) + xOf(900)) / 2;
+          const d1X = xOf(400);
+          ctx.save();
+          ctx.strokeStyle = '#ff6b6b';
+          ctx.lineWidth = 2.6;
+          ctx.beginPath();
+          ctx.moveTo(c2X, barY + barH + 4);
+          ctx.quadraticCurveTo((c2X + d1X) / 2, barY + barH + 92, d1X, barY + barH + 6);
+          ctx.stroke();
+          ctx.restore();
+
+          ctx.fillStyle = '#ff6b6b';
+          ctx.font = '700 11.5px "JetBrains Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText('代码 2 的 load m400 r0 读取了实例 1 的数据', (c2X + d1X) / 2, barY + barH + 74);
+        } else {
+          ctx.fillStyle = '#64748b'; ctx.font = '11.5px Inter, sans-serif'; ctx.textAlign = 'center';
+          ctx.fillText('空闲区 (600~1200)', (xOf(600) + xOf(1200)) / 2, barY + 40);
+        }
+
+        // 地址刻度
+        [0, 300, 400, 600, 800, 900, 1100].forEach(function (a) {
+          ctx.fillStyle = '#64748b'; ctx.font = '9.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+          ctx.fillText(a + '', xOf(a), barY + barH + 16);
+        });
+      }
+    }
+
+    // =========================================================================
+    // MODULE 7.4 Part A: 离线排障 CLI 终端模拟器
+    // =========================================================================
+    const cliPresets = {
+      free: {
+        out: [
+          '$ free',
+          '              total        used        free      shared  buff/cache   available',
+          'Mem:       32942000      941536    30641272       18392     1963088    32000464',
+          'Swap:             0           0           0'
+        ].join('\n'),
+        exp: '💡 解读（原书 5.1 节）：单位为 KiB。内核可回收部分缓存，因此估计可用的 available 高于当前空闲的 free。本例 used = total − available。'
+      },
+      sarr: {
+        out: [
+          '$ sar -r 1 3',
+          '# 节选 kbmemfree 和 kbavail 两列，单位 KiB',
+          '08:19:40  kbmemfree   kbavail',
+          '08:19:41   28892368  31454208',
+          '08:19:42   28892368  31454208',
+          '08:19:43   28892368  31454208'
+        ].join('\n'),
+        exp: '💡 解读：kbmemfree 对应 free 的 free 列，kbavail 对应 available 列。三次采样中，空闲量和估计可用量都保持稳定。'
+      },
+      oom: {
+        out: [
+          '$ dmesg | grep -Ei "oom|out of memory|killed process"',
+          '[ 4821.904112] app-worker invoked oom-killer: gfp_mask=0x14280ca, order=0, oom_score_adj=0',
+          '[ 4821.908219] Out of memory: Kill process 8842 (app-worker) score 782 or sacrifice child',
+          '[ 4821.909004] Killed process 8842 (app-worker) total-vm:14820120kB, anon-rss:12582912kB'
+        ].join('\n'),
+        exp: '💡 解读：此内核日志表明 OOM Killer 选中并终止了 PID 8842；读取 dmesg 可能需要相应权限。'
+      },
+      sysctl: {
+        out: [
+          '$ sysctl vm.panic_on_oom',
+          'vm.panic_on_oom = 0'
+        ].join('\n'),
+        exp: '💡 解读：本例读取到默认值 0，全局 OOM 时会选择进程终止。设为 1 时，全局 OOM 会触发内核 panic。'
+      }
+    };
+
+    function runCliCmd(key) {
+      const d = cliPresets[key];
+      document.getElementById('cli-output').textContent = d.out;
+      document.getElementById('cli-explain').textContent = d.exp;
+    }
+
+    // =========================================================================
+    // MODULE 7.4 Part B: 安全代码库（字符串数组 + .textContent）
+    // =========================================================================
+    const codeRepo = {
+      mem_alloc_c: [
+        "/* mem_alloc_demo.c：每两秒写入 50 MiB，六轮共 300 MiB。 */",
+        "/* 编译：cc -O2 -o mem_alloc_demo mem_alloc_demo.c */",
+        "/* 另一终端观察进程的 RSS：ps -C mem_alloc_demo -o pid,rss */",
+        "#include <stdio.h>",
+        "#include <stdlib.h>",
+        "#include <unistd.h>",
+        "",
+        "int main(void) {",
+        "    enum { rounds = 6, chunk_mib = 50 };",
+        "    const size_t bytes = (size_t)chunk_mib * 1024 * 1024;",
+        "    long page_size = sysconf(_SC_PAGESIZE);",
+        "    if (page_size <= 0) return EXIT_FAILURE;",
+        "    unsigned char *blocks[rounds];",
+        "    for (int i = 0; i < rounds; i++) {",
+        "        blocks[i] = malloc(bytes);",
+        "        if (!blocks[i]) {",
+        "            perror(\"malloc\");",
+        "            return EXIT_FAILURE;",
+        "        }",
+        "        /* 逐页写入，令内核实际分配内存。volatile 保留这些写入。 */",
+        "        volatile unsigned char *page = blocks[i];",
+        "        for (size_t j = 0; j < bytes; j += (size_t)page_size)",
+        "            page[j] = 1;",
+        "        page[bytes - 1] = 1;",
+        "        printf(\"第 %d 轮，已写入的分配区共 %d MiB\\n\", i + 1, (i + 1) * chunk_mib);",
+        "        fflush(stdout);",
+        "        sleep(2);",
+        "    }",
+        "    for (int i = 0; i < rounds; i++) free(blocks[i]);",
+        "    return EXIT_SUCCESS;",
+        "}"
+      ].join('\n'),
+      inspect_sh: [
+        "#!/bin/bash",
+        "# inspect_mem_oom.sh - 查看内存、OOM 策略和当前可见进程的评分",
+        "echo \"=== 1. 查看内存水位 ===\"",
+        "free -h",
+        "",
+        "echo \"=== 2. 使用 sar -r 采样三次 ===\"",
+        "if command -v sar >/dev/null; then",
+        "    sar -r 1 3",
+        "else",
+        "    echo \"缺少 sysstat，跳过 sar 采样。\"",
+        "fi",
+        "",
+        "echo \"=== 3. 当前 vm.panic_on_oom 策略值 ===\"",
+        "sysctl vm.panic_on_oom",
+        "",
+        "echo \"=== 4. 当前可见进程中 oom_score 最高的五项 ===\"",
+        "for dir in /proc/[0-9]*; do",
+        "    read -r score 2>/dev/null < \"$dir/oom_score\" || continue",
+        "    IFS= read -r name 2>/dev/null < \"$dir/comm\" || continue",
+        "    printf '%4s  PID=%-6s %s\\n' \"$score\" \"${dir##*/}\" \"$name\"",
+        "done | sort -nr | head -n 5"
+      ].join('\n'),
+      frag_py: [
+        '#!/usr/bin/env python3',
+        '# frag_simulator.py - 直观复现原书图 5-8：连续物理分配中的外部碎片',
+        '',
+        'class SimplePhysicalAllocator:',
+        '    def __init__(self, size=1000):',
+        '        # 模拟 0~1000B 物理内存：False=空闲，True=已占用',
+        '        self.mem = [False] * size',
+        '',
+        '    def mark_used(self, start, end):',
+        '        for i in range(start, end):',
+        '            self.mem[i] = True',
+        '',
+        '    def total_free(self):',
+        '        return self.mem.count(False)',
+        '',
+        '    def alloc_contiguous(self, req_bytes):',
+        '        run = 0',
+        '        for i, used in enumerate(self.mem):',
+        '            run = 0 if used else run + 1',
+        '            if run == req_bytes:',
+        '                start = i - req_bytes + 1',
+        '                self.mark_used(start, i + 1)',
+        '                return start',
+        '        return -1  # 找不到足够大的连续空洞！',
+        '',
+        'if __name__ == "__main__":',
+        '    alloc = SimplePhysicalAllocator(1000)',
+        '    # 复现图 5-8 布局：剩余 3 个分散的 100B 空洞 (400-500, 700-800, 900-1000)',
+        '    alloc.mark_used(0, 400)',
+        '    alloc.mark_used(500, 700)',
+        '    alloc.mark_used(800, 900)',
+        '',
+        '    print(f"当前总空闲物理内存: {alloc.total_free()} B")',
+        '    addr = alloc.alloc_contiguous(250)',
+        '    if addr == -1:',
+        '        print("❌ 申请 250B 连续数组失败：虽有 300B 空闲，但最大连续空洞仅 100B！")',
+        '    else:',
+        '        print(f"✅ 分配成功，起始地址: {addr}")'
+      ].join('\n')
+    };
+
+    let currentCodeKey = 'mem_alloc_c';
+
+    function switchCodeTab(key) {
+      currentCodeKey = key;
+      ['mem_alloc_c', 'inspect_sh', 'frag_py'].forEach(function (k) {
+        const el = document.getElementById('code-tab-' + k);
+        if (k === key) el.className = 'code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition';
+        else el.className = 'px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200';
+      });
+      document.getElementById('code-display').textContent = codeRepo[key];
+    }
+
+    let copyFeedbackTimer;
+    function copyCurrentCode() {
+      const text = codeRepo[currentCodeKey];
+      const btn = document.getElementById('copy-code-btn');
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        if (!document.execCommand('copy')) throw new Error('copy failed');
+        btn.textContent = '✅ 已复制到剪贴板';
+        btn.className = 'rounded-lg border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-semibold text-accentEmerald transition';
+      } catch (e) {
+        btn.textContent = '⚠️ 请手动选择复制';
+      }
+      document.body.removeChild(ta);
+      clearTimeout(copyFeedbackTimer);
+      copyFeedbackTimer = setTimeout(function () {
+        btn.textContent = '📋 一键复制代码';
+        btn.className = 'rounded-lg border border-accentCyan/40 bg-accentCyan/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/20';
+      }, 2000);
+    }
+
+    // =========================================================================
+    // MODULE 7.4 Part C: 5 题互动测验（含读 free / sar -r 输出排障题）
+    // =========================================================================
+    const quizData = [
+      {
+        q: '1. 【读表实战】一次内存采样显示 total=32 GiB、free=1.2 GiB、buff/cache=22.8 GiB、available=21.5 GiB，此时应该如何判断？',
+        options: [
+          'A. free 仅剩 1.2 GiB，马上就会触发 OOM 崩溃，必须立刻重启',
+          'B. 当前空闲页较少，但估计还有 21.5 GiB 可供新程序使用',
+          'C. buff/cache 属于内存泄漏，必须立即强杀所有进程',
+          'D. 这说明物理内存条坏了一半'
+        ],
+        ans: 1,
+        exp: '文件缓存会降低 free。此时 available 仍有 21.5 GiB，单凭 free 偏低不能断定内存紧张。'
+      },
+      {
+        q: '2. 【读表实战】将 free 命令与 sar -r 1 的输出字段一一对账时，以下哪组对应关系完全正确？',
+        options: [
+          'A. free ↔ kbcached，buff/cache ↔ kbmemfree',
+          'B. free ↔ kbmemfree，available ↔ kbavail',
+          'C. available ↔ kbactive，total ↔ kbcommit',
+          'D. free 与 sar -r 之间没有任何对应关系'
+        ],
+        ans: 1,
+        exp: 'kbmemfree 是当前空闲量，kbavail 是估计可用量，分别与 free 命令的 free 和 available 对应。'
+      },
+      {
+        q: '3. 在本章无交换空间的模拟中，空闲内存不足以满足业务申请时，系统接下来如何处理？',
+        options: [
+          'A. 立刻启动 OOM Killer 强杀进程，不碰 buff/cache',
+          'B. 直接自动重启计算机',
+          'C. 尝试回收缓存；如果回收后仍不能满足分配，本实验进入全局 OOM，按所选策略处理',
+          'D. 拒绝一切系统调用但保持 buff/cache 不动'
+        ],
+        ans: 2,
+        exp: '本例先尝试回收缓存，再判断能否满足这一批申请。实际 Linux 发生 OOM 时，监控中的 available 仍可能大于零。'
+      },
+      {
+        q: '4. 已配置故障转移的集群为什么可能选择 vm.panic_on_oom=1？',
+        options: [
+          'A. 设为 1 可以让物理内存容量自动翻倍',
+          'B. 设为 1 可以彻底关闭 Linux 的文件缓存功能',
+          'C. 让全局 OOM 的节点进入 panic，以便集群检测到节点故障并接管服务',
+          'D. 因为设为 0 时 Linux 无法运行任何进程'
+        ],
+        ans: 2,
+        exp: '默认策略会选择进程终止。设为 1 可让全局 OOM 触发 panic，后续切流由集群的故障转移机制完成。'
+      },
+      {
+        q: '5. 在本章的简单模型中，程序直接使用物理地址，没有访问保护和地址重定位。以下哪一项与这个模型的局限无关？',
+        options: [
+          'A. 内存碎片化（总空闲 300B 却无法分配 250B 连续数组）',
+          'B. 进程可越权读写内核或其他进程的内存，导致数据损毁或整机崩溃',
+          'C. 使用固定地址的程序双开时，第二个实例可能读错数据',
+          'D. CPU 无法执行加法运算指令'
+        ],
+        ans: 3,
+        exp: '这三个实验分别展示了连续物理分配遇到碎片、缺少保护时的越界写入，以及固定地址程序读取了另一个实例的数据。CPU 仍可执行加法。'
+      }
+    ];
+
+    const quizAnswered = {};
+
+    function renderQuiz() {
+      const container = document.getElementById('quiz-container');
+      container.innerHTML = '';
+      quizData.forEach(function (item, qIdx) {
+        const card = document.createElement('div');
+        card.className = 'rounded-xl border border-borderDark bg-cardDark p-4';
+
+        const qTitle = document.createElement('div');
+        qTitle.className = 'mb-3 text-sm font-semibold text-white';
+        qTitle.textContent = item.q;
+        card.appendChild(qTitle);
+
+        const optsWrap = document.createElement('div');
+        optsWrap.className = 'space-y-2';
+
+        const fb = document.createElement('div');
+        fb.className = 'mt-3 hidden rounded-lg border p-3 text-xs leading-relaxed';
+
+        item.options.forEach(function (optText, oIdx) {
+          const btn = document.createElement('button');
+          btn.className = 'w-full rounded-lg border border-borderDark bg-panelDark px-3.5 py-2.5 text-left text-xs text-gray-300 transition hover:border-accentCyan/60 hover:text-white';
+          btn.textContent = optText;
+          btn.onclick = function () {
+            if (quizAnswered[qIdx] !== undefined) return;
+            quizAnswered[qIdx] = (oIdx === item.ans);
+
+            const siblings = optsWrap.querySelectorAll('button');
+            siblings.forEach(function (b, bi) {
+              b.disabled = true;
+              if (bi === item.ans) {
+                b.className = 'w-full rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentEmerald';
+              } else if (bi === oIdx && oIdx !== item.ans) {
+                b.className = 'w-full rounded-lg border border-accentCoral bg-accentCoral/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentCoral';
+              } else {
+                b.className = 'w-full rounded-lg border border-borderDark/60 bg-panelDark/50 px-3.5 py-2.5 text-left text-xs text-gray-500';
+              }
+            });
+
+            fb.classList.remove('hidden');
+            if (oIdx === item.ans) {
+              fb.className = 'mt-3 rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-3 text-xs leading-relaxed text-emerald-200';
+              fb.textContent = '✅ 回答正确！' + item.exp;
+            } else {
+              fb.className = 'mt-3 rounded-lg border border-accentCoral/40 bg-accentCoral/10 p-3 text-xs leading-relaxed text-red-200';
+              fb.textContent = '❌ 回答有误。解析：' + item.exp;
+            }
+
+            const score = Object.values(quizAnswered).filter(Boolean).length;
+            const scoreBadge = document.getElementById('quiz-score-badge');
+            scoreBadge.textContent = '得分: ' + score + ' / ' + quizData.length;
+            if (score === quizData.length) {
+              scoreBadge.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3.5 py-1 font-mono text-xs font-bold text-accentEmerald';
+            }
+          };
+          optsWrap.appendChild(btn);
+        });
+
+        card.appendChild(optsWrap);
+        card.appendChild(fb);
+        container.appendChild(card);
+      });
+    }
+
+    // =========================================================================
+    // DOMContentLoaded 全量初始化与窗口缩放重绘
+    // =========================================================================
+    function redrawAllCanvases() {
+      syncM71UI();
+      drawCanvas72();
+      drawCanvas73();
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+      syncM71UI();
+      resetOomSim();
+      setM73Tab('frag');
+      runCliCmd('free');
+      switchCodeTab('mem_alloc_c');
+      renderQuiz();
+
+      window.addEventListener('resize', function () {
+        redrawAllCanvases();
+      });
+    });
+  </script>
+</body>
+</html>

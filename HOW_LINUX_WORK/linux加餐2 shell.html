@@ -1,0 +1,1896 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>加餐 2：Linux 管道 |、重定向与 Shell 接线魔法 | How Linux Works</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            bgDark: '#0d1117',
+            cardDark: '#141b26',
+            panelDark: '#0f1622',
+            termDark: '#070a0f',
+            borderDark: '#233044',
+            accentCyan: '#58c4dd',
+            accentGold: '#f0b429',
+            accentEmerald: '#4ade80',
+            accentCoral: '#ff6b6b',
+            accentViolet: '#c084fc'
+          },
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+            mono: ['JetBrains Mono', 'Fira Code', 'Consolas', 'ui-monospace', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      background-color: #0d1117;
+      color: #c9d1d9;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    }
+    /* 自定义 8px 暗黑细滚动条 */
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: #0d1117; }
+    ::-webkit-scrollbar-thumb { background: #233044; border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: #334663; }
+
+    /* 语义柔光 */
+    .glow-cyan { box-shadow: 0 0 18px rgba(88, 196, 221, 0.16); }
+    .glow-gold { box-shadow: 0 0 18px rgba(240, 180, 41, 0.16); }
+    .glow-emerald { box-shadow: 0 0 18px rgba(74, 222, 128, 0.18); }
+    .glow-violet { box-shadow: 0 0 18px rgba(192, 132, 252, 0.18); }
+    .glow-coral { box-shadow: 0 0 18px rgba(255, 107, 107, 0.18); }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.25); }
+    }
+    .pulse-dot { animation: pulseDot 2s cubic-bezier(0.4, 0, 0.6, 1) infinite; }
+    main { overflow-wrap: anywhere; }
+    main pre { max-width: 100%; overflow-x: auto; }
+    .diagram-scroll { min-width: 0; overflow-x: auto; }
+    canvas { display: block; width: 100%; min-width: 820px; }
+    .tab-btn-active {
+      background-color: rgba(88, 196, 221, 0.16);
+      border-color: #58c4dd;
+      color: #58c4dd;
+    }
+    .code-tab-active {
+      background-color: #141b26;
+      color: #58c4dd;
+      border-bottom: 2px solid #58c4dd;
+    }
+    input[type="range"] { accent-color: #58c4dd; }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-accentCyan/30 selection:text-white">
+
+  <!-- ===================================================================== -->
+  <!-- 1. 吸顶导航栏 (Sticky Header)                                          -->
+  <!-- ===================================================================== -->
+  <header class="sticky top-0 z-50 border-b border-borderDark bg-bgDark/90 backdrop-blur-md">
+    <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+      <div class="flex items-center gap-3">
+        <span class="rounded-full border border-accentCyan/50 bg-gradient-to-r from-accentCyan/25 to-accentViolet/25 px-3 py-0.5 font-mono text-xs font-bold tracking-wider text-white">
+          BONUS 2
+        </span>
+        <span class="text-sm font-bold text-white sm:text-base">
+          Linux 管道 |、重定向与 Shell 接线魔法
+        </span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 sm:gap-4">
+        <nav class="hidden items-center gap-3 text-xs font-medium text-gray-400 md:flex">
+          <a href="#sec-b2-1" class="transition hover:text-accentCyan">B2.1 Shell 接线</a>
+          <a href="#sec-b2-2" class="transition hover:text-accentCyan">B2.2 64KB 背压</a>
+          <a href="#sec-b2-3" class="transition hover:text-accentCyan">B2.3 SIGPIPE</a>
+          <a href="#sec-b2-4" class="transition hover:text-accentCyan">B2.4 重定向陷阱</a>
+          <a href="#sec-b2-5" class="transition hover:text-accentCyan">B2.5 实战测验</a>
+        </nav>
+        <div id="header-mission-pill" class="flex items-center gap-1.5 rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold transition-all duration-300">
+          <span id="header-mission-dot" class="h-2 w-2 rounded-full bg-accentGold"></span>
+          <span id="header-mission-text">实验任务: 0 / 3</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ===================================================================== -->
+  <!-- 2. 首屏概览区 (Hero Section)                                           -->
+  <!-- ===================================================================== -->
+  <section class="relative overflow-hidden border-b border-borderDark bg-gradient-to-b from-[#111927] via-bgDark to-bgDark">
+    <div class="pointer-events-none absolute -left-24 -top-24 h-80 w-80 rounded-full bg-accentCyan/15 blur-3xl"></div>
+    <div class="pointer-events-none absolute -right-24 top-10 h-80 w-80 rounded-full bg-accentViolet/15 blur-3xl"></div>
+
+    <div class="relative mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16">
+      <div class="mb-4 inline-flex items-center gap-2 rounded-full border border-borderDark bg-cardDark/80 px-3.5 py-1.5 font-mono text-xs text-accentCyan">
+        <span class="pulse-dot h-2 w-2 rounded-full bg-accentCyan"></span>
+        <span>加餐篇 · 承接 Bonus 1 一切皆文件</span>
+      </div>
+
+      <h1 class="mb-4 text-3xl font-extrabold tracking-tight text-white sm:text-4xl lg:text-5xl">
+        Linux 管道 |、重定向与 Shell 接线魔法
+        <span class="mt-2 block bg-gradient-to-r from-accentCyan via-accentViolet to-accentGold bg-clip-text text-xl font-bold text-transparent sm:text-2xl lg:text-3xl">
+          —— 从 64 KB 内核环形缓冲、SIGPIPE 到 2&gt;&amp;1 指针陷阱
+        </span>
+      </h1>
+      <p class="mb-8 max-w-3xl text-sm leading-relaxed text-gray-300 sm:text-base">
+        上一讲我们理解了 Linux 用统一的文件描述符（<span class="font-mono text-accentCyan">fd</span>）抽象万物的哲学。而管道运算符 <span class="font-mono font-bold text-accentViolet">|</span> 与重定向 <span class="font-mono font-bold text-accentGold">&gt;</span> 正是这一哲学最惊艳的实战结晶：Shell 只需在幕后拨动几下 <span class="font-mono text-accentEmerald">dup2()</span> 开关，就能让素未谋面的工具无缝接力、靠有限容量的管道缓冲实现背压。所有读端关闭后，继续写入会触发 <span class="font-mono text-accentCoral">SIGPIPE</span>。
+      </p>
+
+      <!-- 4 张 KPI 黄金胶囊卡片 -->
+      <div class="mb-8 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="glow-violet rounded-xl border border-accentViolet/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentViolet">Ring Buffer</div>
+          <div class="text-lg font-bold text-white">64 KB 示例管道容量</div>
+          <p class="mt-1 text-xs text-gray-400">本例用 16 个 4 KB 槽演示环形队列，写满自动阻塞上游实现天然背压</p>
+        </div>
+        <div class="glow-gold rounded-xl border border-accentGold/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentGold">Atomic Guarantee</div>
+          <div class="text-lg font-bold text-white">4 KB (PIPE_BUF) 上限</div>
+          <p class="mt-1 text-xs text-gray-400">多进程并发写管道时，单次 ≤ 4096 B 内核保证原子不交错撕裂</p>
+        </div>
+        <div class="glow-emerald rounded-xl border border-accentEmerald/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentEmerald">Zero-Intrusion Wiring</div>
+          <div class="text-lg font-bold text-white">dup2() 零侵入接线</div>
+          <p class="mt-1 text-xs text-gray-400">在 execve() 前替换 fd 0/1/2 指针指向，业务程序全程无感知</p>
+        </div>
+        <div class="glow-coral rounded-xl border border-accentCoral/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentCoral">Broken Pipe Stop</div>
+          <div class="text-lg font-bold text-white">SIGPIPE 与状态 141</div>
+          <p class="mt-1 text-xs text-gray-400">读端关闭后继续写入触发信号 13（128+13=141），秒杀无限输出流</p>
+        </div>
+      </div>
+
+      <!-- 5 步快速导航条 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark/90 p-3">
+        <div class="mb-2 flex items-center justify-between px-1">
+          <span class="font-mono text-xs text-gray-400">本讲探索路线（点击直达对应互动实验室）</span>
+          <span class="font-mono text-xs text-accentCyan">4 个高分屏画布 · 3 项自动通关任务</span>
+        </div>
+        <div class="grid grid-cols-2 gap-2 sm:grid-cols-5">
+          <a href="#sec-b2-1" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCyan/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCyan/15 font-mono font-bold text-accentCyan">1</span>
+            <span class="truncate text-gray-200 group-hover:text-white">Shell 接线剧场</span>
+          </a>
+          <a href="#sec-b2-2" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentViolet/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentViolet/15 font-mono font-bold text-accentViolet">2</span>
+            <span class="truncate text-gray-200 group-hover:text-white">64KB 环形背压</span>
+          </a>
+          <a href="#sec-b2-3" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCoral/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCoral/15 font-mono font-bold text-accentCoral">3</span>
+            <span class="truncate text-gray-200 group-hover:text-white">SIGPIPE 与 pipefail</span>
+          </a>
+          <a href="#sec-b2-4" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentGold/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentGold/15 font-mono font-bold text-accentGold">4</span>
+            <span class="truncate text-gray-200 group-hover:text-white">2&gt;&amp;1 与截断血案</span>
+          </a>
+          <a href="#sec-b2-5" class="col-span-2 group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentEmerald/60 sm:col-span-1">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentEmerald/15 font-mono font-bold text-accentEmerald">5</span>
+            <span class="truncate text-gray-200 group-hover:text-white">CLI 源码与测验</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- 主体互动模块容器                                                        -->
+  <!-- ===================================================================== -->
+  <main class="mx-auto max-w-6xl space-y-10 px-4 py-10 sm:px-6">
+
+    <!-- =================================================================== -->
+    <!-- Module B2.1: Shell 接线剧场 —— pipe() + fork() + dup2()              -->
+    <!-- =================================================================== -->
+    <section id="sec-b2-1" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentCyan/15 px-2 py-0.5 font-mono text-xs font-bold text-accentCyan">MODULE B2.1</span>
+          <span class="font-mono text-xs text-gray-400">Shell 幕后接线 · pipe() + fork() + dup2() + execve()</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">Shell 接线剧场 —— 如何让 ls 与 grep 毫无察觉？</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          敲下 <span class="font-mono text-accentCyan">ls | grep "[.]md$"</span> 时，可以分成下面 5 步理解 Shell 的接线。单步走完下方高分屏剧场，再一键注入经典 Bug——<strong>“忘记关闭多余写端 fd 4”</strong>，看清为什么 <span class="font-mono text-accentCoral">grep</span> 会永久挂死！
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Canvas 5 步接线剧场 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap gap-2">
+            <button onclick="stepB21(-1)" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan">⏮ 上一步</button>
+            <button onclick="stepB21(1)" class="rounded-lg border border-accentCyan/50 bg-accentCyan/15 px-3 py-1.5 font-mono text-xs font-bold text-accentCyan transition hover:bg-accentCyan/25">下一步 ⏭</button>
+            <button id="b21-auto-btn" onclick="toggleB21Auto()" class="rounded-lg border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-bold text-accentEmerald transition hover:bg-accentEmerald/25">▶ 自动播放</button>
+            <button onclick="resetB21()" class="rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs text-gray-400 hover:text-white">↺ 重置</button>
+          </div>
+          <span id="b21-step-badge" class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-3 py-1 font-mono text-xs font-bold text-accentCyan">
+            Step 1 / 5 · pipe(pfd) 建内核管道
+          </span>
+        </div>
+
+        <!-- Canvas #1 -->
+        <div class="diagram-scroll rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-b21" class="h-[340px]"></canvas>
+        </div>
+
+        <div id="b21-desc-bar" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300"></div>
+      </div>
+
+      <!-- Part B: 故障注入诊所 —— 忘记关写端导致永久挂死 -->
+      <div class="mb-5 rounded-xl border border-accentCoral/40 bg-accentCoral/5 p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part B · 故障注入诊所：忘记关闭多余写端（fd 4）的永久挂死</h3>
+            <p class="text-xs text-gray-300">试试看：父进程或右子进程忘了 <span class="font-mono text-accentCoral">close(pfd[1])</span> 会发生什么？</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button onclick="injectB21HangFault()" class="rounded-lg border border-accentCoral bg-accentCoral/25 px-3.5 py-2 font-mono text-xs font-bold text-white shadow transition hover:bg-accentCoral/40 active:scale-95">
+              🐛 故障注入：忘记关闭父进程/右子进程的 fd 4（写端）
+            </button>
+            <button id="b21-recover" disabled onclick="setB21Step(5)" class="disabled:opacity-50 rounded-lg border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-2 font-mono text-xs font-bold text-accentEmerald hover:bg-accentEmerald/25">
+              ✅ 恢复正常关闭
+            </button>
+          </div>
+        </div>
+        <div id="b21-fault-panel" class="rounded-lg border border-borderDark bg-termDark p-3 font-mono text-xs leading-relaxed text-gray-300">
+          <span class="text-gray-500">// 点击上方故障注入按钮，观察为什么 ls 早已退出，grep 却永远卡死在 read(0) 等不到 EOF！</span>
+        </div>
+      </div>
+
+      <!-- 随堂任务 1 -->
+      <div id="mission-1-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">1</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #1：跑通 5 步 Shell 接线并亲历忘关写端挂死</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请在上方完成 5 步接线剧场到达 <strong>Step 5</strong>，并点击触发一次「<strong>🐛 故障注入：忘记关闭 fd 4（写端）</strong>」！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m1-step-a" class="text-gray-400">○ ① 完成 5 步 Shell 接线到达 Step 5</span>
+              <span id="m1-step-b" class="text-gray-400">○ ② 触发忘记关写端永久挂死故障</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-1-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module B2.2: 64 KB 内核环形缓冲区与天然背压实验室                     -->
+    <!-- =================================================================== -->
+    <section id="sec-b2-2" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentViolet/15 px-2 py-0.5 font-mono text-xs font-bold text-accentViolet">MODULE B2.2</span>
+          <span class="font-mono text-xs text-gray-400">pipe_buffer 16 × 4 KB = 64 KB · 天然背压与 PIPE_BUF</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">64 KB 内核环形缓冲区与天然背压（Backpressure）实验室</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          管道并不是把上游数据写进硬盘再给下游读，而是由内核维护内存中的有界队列。本例采用阻塞 I/O，读写端均保持打开，容量设为 <strong>16 页 × 4 KiB = 64 KiB</strong>（图中 KB 按 1024 字节计）。实际容量可用 F_GETPIPE_SZ 查询。拖动下方速率滑块，亲眼见证“写满挂起上游、读空挂起下游”的零配置背压魔法！
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Canvas 环形缓冲区实时动画实验室 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <!-- 3 预设 + 暂停按钮 -->
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap gap-2">
+            <button onclick="applyB22Preset('balanced')" class="rounded-lg border border-accentEmerald/50 bg-accentEmerald/10 px-3 py-1.5 text-xs font-semibold text-accentEmerald transition hover:bg-accentEmerald/20">
+              ⚖️ 读写平衡 (60 / 60)
+            </button>
+            <button onclick="applyB22Preset('full')" class="rounded-lg border border-accentGold/60 bg-accentGold/15 px-3 py-1.5 text-xs font-bold text-accentGold transition hover:bg-accentGold/25">
+              🔥 写爆 64 KB 触发上游背压阻塞
+            </button>
+            <button onclick="applyB22Preset('empty')" class="rounded-lg border border-accentCyan/60 bg-accentCyan/15 px-3 py-1.5 text-xs font-bold text-accentCyan transition hover:bg-accentCyan/25">
+              🧊 读空 0 KB 触发下游阻塞
+            </button>
+          </div>
+          <button id="b22-pause-btn" onclick="toggleB22Pause()" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-bold text-white hover:border-accentCyan">
+            ⏸ 暂停
+          </button>
+        </div>
+
+        <!-- 双速率滑块 -->
+        <div class="mb-4 grid grid-cols-1 gap-3 rounded-lg border border-borderDark bg-cardDark p-3.5 md:grid-cols-2">
+          <div>
+            <div class="mb-1 flex justify-between font-mono text-xs">
+              <span class="text-accentCyan">上游期望写入速率</span>
+              <span id="b22-prod-val" class="font-bold text-accentCyan">60 KB/s</span>
+            </div>
+            <input id="b22-prod-slider" type="range" min="0" max="120" step="5" value="60" oninput="onB22Slider()" class="w-full cursor-pointer" />
+          </div>
+          <div>
+            <div class="mb-1 flex justify-between font-mono text-xs">
+              <span class="text-accentEmerald">下游期望读取速率</span>
+              <span id="b22-cons-val" class="font-bold text-accentEmerald">60 KB/s</span>
+            </div>
+            <input id="b22-cons-slider" type="range" min="0" max="120" step="5" value="60" oninput="onB22Slider()" class="w-full cursor-pointer" />
+          </div>
+        </div>
+
+        <!-- Canvas #2 -->
+        <div class="diagram-scroll rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-b22" class="h-[340px]"></canvas>
+        </div>
+
+        <div id="b22-status-bar" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300">
+          当前水位平稳，上游 write() 与下游 read() 丝滑流转。试着拉大上游速率或把下游降为 0 观察背压阻塞！
+        </div>
+      </div>
+
+      <!-- Part B: PIPE_BUF = 4 KB 原子写对比 & 匿名管道 vs 命名管道 mkfifo -->
+      <div class="mb-5 grid grid-cols-1 gap-4 md:grid-cols-2">
+        <div class="rounded-xl border border-accentGold/35 bg-panelDark p-4">
+          <div class="mb-2 flex items-center justify-between">
+            <span class="font-mono text-xs font-bold text-accentGold">🛡️ 多写者并发：PIPE_BUF = 4096 B (4 KB) 原子写</span>
+            <span class="rounded bg-accentGold/15 px-2 py-0.5 font-mono text-[10px] text-accentGold">Linux 的 PIPE_BUF</span>
+          </div>
+          <div class="space-y-2 text-xs">
+            <div class="rounded-lg border border-accentEmerald/30 bg-cardDark p-2.5">
+              <strong class="font-mono text-accentEmerald">✅ 单次写入 ≤ 4096 B：</strong>
+              <span class="text-gray-300">多个进程同时向同一管道写入时，内核保证每次写入的数据块<strong>原子不可分割</strong>，绝不会出现 <span class="font-mono text-white">AABBAABB</span> 互相穿插。</span>
+            </div>
+            <div class="rounded-lg border border-accentCoral/30 bg-cardDark p-2.5">
+              <strong class="font-mono text-accentCoral">❌ 单次写入 &gt; 4096 B：</strong>
+              <span class="text-gray-300">内核可能拆分写入，多写者的数据可能<strong>交错</strong>成 <span class="font-mono text-accentCoral">AABBAABB</span> 乱码，必须加锁或控制在 4 KB 内！</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="rounded-xl border border-accentViolet/35 bg-panelDark p-4">
+          <div class="mb-2 flex items-center justify-between">
+            <span class="font-mono text-xs font-bold text-accentViolet">🔗 匿名管道 (|) vs 命名管道 (mkfifo)</span>
+            <span class="rounded bg-accentViolet/15 px-2 py-0.5 font-mono text-[10px] text-accentViolet">类型首字母: p</span>
+          </div>
+          <div class="space-y-2 text-xs">
+            <div class="rounded-lg border border-borderDark bg-cardDark p-2.5">
+              <strong class="font-mono text-accentCyan">匿名管道 (pipe())：</strong>
+              <span class="text-gray-300">没有供进程按名称打开的路径。Shell 常让子进程继承管道 fd 来通信。</span>
+            </div>
+            <div class="rounded-lg border border-borderDark bg-cardDark p-2.5">
+              <strong class="font-mono text-accentEmerald">命名管道 (mkfifo /tmp/myfifo)：</strong>
+              <span class="text-gray-300">在文件系统留下一个 <span class="font-mono text-white">p</span> 类型入口节点，允许<strong>有相应权限的无亲缘关系进程</strong>通过路径 <span class="font-mono text-white">open()</span> 接入同一块内核内存缓冲（数据仍不落盘！）。</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 随堂任务 2 -->
+      <div id="mission-2-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">2</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #2：亲历管道双向背压阻塞</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请在上方环形缓冲实验室中分别体验一次「<strong>写满 64 KB 上游背压阻塞</strong>」和一次「<strong>读空 0 KB 下游阻塞</strong>」！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m2-step-a" class="text-gray-400">○ ① 写满 64 KB 触发上游 SLEEP (Blocked on write)</span>
+              <span id="m2-step-b" class="text-gray-400">○ ② 读空 0 KB 触发下游 SLEEP (Blocked on read)</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-2-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module B2.3: SIGPIPE 断管秒杀剧场与 pipefail 静默吞错诊所             -->
+    <!-- =================================================================== -->
+    <section id="sec-b2-3" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentCoral/15 px-2 py-0.5 font-mono text-xs font-bold text-accentCoral">MODULE B2.3</span>
+          <span class="font-mono text-xs text-gray-400">yes | head -n 5 · SIGPIPE · Bash 状态 141 · set -o pipefail</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">SIGPIPE 断管秒杀剧场与 pipefail 静默吞错诊所</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          <span class="font-mono text-white">yes</span> 是一个死循环无限输出 <span class="font-mono text-accentCyan">"y\n"</span> 的程序，为什么敲下 <span class="font-mono text-accentGold">yes | head -n 5</span> 瞬间就停了？以及为什么线上备份脚本没加 <span class="font-mono text-accentCoral">set -o pipefail</span> 会悄悄埋下大雷？
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Canvas 3 yes | head -n 5 动画剧场 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap gap-2">
+            <button onclick="runSigpipeTheater(false)" class="rounded-lg bg-accentCyan px-3.5 py-2 font-mono text-xs font-bold text-bgDark shadow transition hover:bg-cyan-300 active:scale-95">
+              ▶ 运行 yes | head -n 5（默认触发 SIGPIPE）
+            </button>
+            <button onclick="runSigpipeTheater(true)" class="rounded-lg border border-accentGold/60 bg-accentGold/15 px-3.5 py-2 font-mono text-xs font-bold text-accentGold transition hover:bg-accentGold/25 active:scale-95">
+              ⚠️ 对比：如果上游忽略 SIGPIPE (SIG_IGN)
+            </button>
+          </div>
+          <span id="b23-pipestatus-pill" class="rounded-full border border-borderDark bg-termDark px-3 py-1 font-mono text-xs text-gray-300">
+            PIPESTATUS: 等待运行...
+          </span>
+        </div>
+
+        <!-- Canvas #3 -->
+        <div class="diagram-scroll rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-b23" class="h-[290px]"></canvas>
+        </div>
+
+        <div id="b23-desc-bar" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300">
+          点击「▶ 运行 yes | head -n 5」，观察 head 读满 5 行关闭读端后，内核如何向 yes 发射珊瑚红闪电 SIGPIPE (信号 13)！
+        </div>
+      </div>
+
+      <!-- Part B: Bash set -o pipefail 排错诊所 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part B · Bash 生产级排错诊所：用 pipefail 识别上游失败</h3>
+            <p class="text-xs text-gray-400">以夜间定时数据库备份 <span class="font-mono text-white">pg_dump db | gzip &gt; backup.gz</span> 为例：假设 <span class="font-mono text-accentCoral">pg_dump</span> 因断网报错退出码 1，对比两种模式下的 <span class="font-mono text-accentGold">$?</span>！</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button id="b23-pf-off" onclick="setPipefailMode(false)" class="rounded-lg border border-accentCoral bg-accentCoral/15 px-3 py-1.5 font-mono text-xs font-bold text-accentCoral transition">
+              ❌ 默认 Bash（危险：只看最后一个命令）
+            </button>
+            <button id="b23-pf-on" onclick="setPipefailMode(true)" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentEmerald">
+              ✅ set -o pipefail（生产标配）
+            </button>
+          </div>
+        </div>
+
+        <div id="b23-pipefail-box" class="grid grid-cols-1 gap-3 md:grid-cols-12"></div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module B2.4: 重定向顺序实验室 —— > log 2>&1 vs 2>&1 > log 与清空血案  -->
+    <!-- =================================================================== -->
+    <section id="sec-b2-4" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentGold/15 px-2 py-0.5 font-mono text-xs font-bold text-accentGold">MODULE B2.4</span>
+          <span class="font-mono text-xs text-gray-400">从左到右逐项解析 · fd 指针拷贝 · O_TRUNC 清空血案</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">重定向顺序实验室 —— &gt; log 2&gt;&amp;1 vs 2&gt;&amp;1 &gt; log 与清空血案</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          Shell <strong>从左到右</strong>执行重定向，而 <span class="font-mono text-accentGold">2&gt;&amp;1</span> 表示<strong>让 fd 2 指向此刻 fd 1 打开的同一对象</strong>。随后单独改变 fd 1 的去向，fd 2 仍保留原先的去向。切换下方 4 条命令并点击分步解析，彻底记住这条铁律！
+        </p>
+      </div>
+
+      <!-- Part A: 4 命令预设 + 分步解析 + High-DPI Canvas 4 -->
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap gap-2">
+          <button id="b24-cmd-good" onclick="selectB24Cmd('good')" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-2 font-mono text-xs font-bold transition">
+            ✅ cmd &gt; out.log 2&gt;&amp;1
+          </button>
+          <button id="b24-cmd-bad" onclick="selectB24Cmd('bad')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentGold">
+            ⚠️ cmd 2&gt;&amp;1 &gt; out.log
+          </button>
+          <button id="b24-cmd-null" onclick="selectB24Cmd('null')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentViolet">
+            🕳️ cmd &gt; /dev/null 2&gt;&amp;1
+          </button>
+          <button id="b24-cmd-trunc" onclick="selectB24Cmd('trunc')" class="rounded-lg border border-accentCoral/60 bg-accentCoral/15 px-3 py-2 font-mono text-xs font-bold text-accentCoral transition hover:bg-accentCoral/25">
+            ⚡ 故障注入：sort data.txt &gt; data.txt
+          </button>
+        </div>
+
+        <!-- 从左到右分步解析控制栏 -->
+        <div id="b24-step-bar" class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2">
+          <div class="flex flex-wrap gap-1.5">
+            <button id="b24-st-0" onclick="setB24Step(0)" class="rounded border border-borderDark bg-panelDark px-2.5 py-1 font-mono text-xs text-gray-300">Step 0: 初始默认</button>
+            <button id="b24-st-1" onclick="setB24Step(1)" class="rounded border border-borderDark bg-panelDark px-2.5 py-1 font-mono text-xs text-gray-300">Step 1: 解析第 1 个重定向</button>
+            <button id="b24-st-2" onclick="setB24Step(2)" class="tab-btn-active rounded border border-accentCyan px-2.5 py-1 font-mono text-xs font-bold">Step 2: 解析第 2 个重定向 (最终)</button>
+          </div>
+          <span id="b24-step-hint" class="font-mono text-[11px] text-accentGold">从左到右逐项执行 dup2()</span>
+        </div>
+
+        <!-- Canvas #4 -->
+        <div class="diagram-scroll rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-b24" class="h-[310px]"></canvas>
+        </div>
+
+        <div id="b24-desc-bar" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300"></div>
+      </div>
+
+      <!-- 随堂任务 3 -->
+      <div id="mission-3-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">3</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #3：攻克 2&gt;&amp;1 指针陷阱与清空血案</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请在上方分别体验 <strong>cmd &gt; out.log 2&gt;&amp;1</strong>、<strong>cmd 2&gt;&amp;1 &gt; out.log</strong>，并触发一次 <strong>sort data.txt &gt; data.txt</strong> 截断清空血案！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m3-step-a" class="text-gray-400">○ ① 查看 cmd &gt; out.log 2&gt;&amp;1</span>
+              <span id="m3-step-b" class="text-gray-400">○ ② 对比 cmd 2&gt;&amp;1 &gt; out.log 差异</span>
+              <span id="m3-step-c" class="text-gray-400">○ ③ 触发 sort data.txt &gt; data.txt 清空血案</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-3-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/3)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module B2.5: 章末排障 CLI、完整源码库、5 题测验与 12 条总结矩阵         -->
+    <!-- =================================================================== -->
+    <section id="sec-b2-5" class="scroll-mt-20 space-y-6 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div>
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentEmerald/15 px-2 py-0.5 font-mono text-xs font-bold text-accentEmerald">MODULE B2.5</span>
+          <span class="font-mono text-xs text-gray-400">CLI 排障 · 3 份完整实证源码 · 5 题测验 · 12 条总结矩阵</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">离线排障终端、完整源码库与随堂测验</h2>
+      </div>
+
+      <!-- Part A: 离线排障 CLI 终端模拟器 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part A · 离线 Linux 管道与重定向终端（点击预设命令立即执行）</h3>
+          <span class="font-mono text-xs text-gray-500">ubuntu@how-linux-works:~/bonus2$</span>
+        </div>
+        <div class="mb-3 flex flex-wrap gap-2">
+          <button onclick="runCliCmd('yes_head')" class="rounded-lg border border-accentCoral/50 bg-accentCoral/10 px-3 py-1.5 font-mono text-xs text-accentCoral transition hover:bg-accentCoral/20">
+            $ yes | head -n 5; echo "PIPESTATUS=${PIPESTATUS[*]}"
+          </button>
+          <button onclick="runCliCmd('pipefail')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentGold transition hover:border-accentGold">
+            $ bash -c 'false | true; ... pipefail'
+          </button>
+          <button onclick="runCliCmd('proc_pipe')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentCyan transition hover:border-accentCyan">
+            $ sh -c 'readlink /proc/$$/fd/1' | cat
+          </button>
+          <button onclick="runCliCmd('mkfifo')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentEmerald transition hover:border-accentEmerald">
+            $ mkfifo lesson.fifo &amp;&amp; ls -l lesson.fifo &amp;&amp; rm lesson.fifo
+          </button>
+        </div>
+        <div class="rounded-xl border border-borderDark bg-termDark p-4 font-mono text-xs leading-relaxed">
+          <pre id="cli-output" class="overflow-x-auto whitespace-pre-wrap text-gray-200"></pre>
+          <div id="cli-explain" class="mt-3 border-t border-borderDark/80 pt-2.5 text-accentGold"></div>
+        </div>
+      </div>
+
+      <!-- Part B: 多标签完整可复制源码库 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part B · 可独立编译/运行的实证源码库（3 份）</h3>
+          <button id="copy-code-btn" onclick="copyCurrentCode()" class="rounded-lg border border-accentCyan/40 bg-accentCyan/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/20">
+            📋 一键复制代码
+          </button>
+        </div>
+
+        <div class="flex flex-wrap rounded-t-lg border-b border-borderDark bg-termDark/70">
+          <button onclick="switchCodeTab('mini_pipe_c')" id="code-tab-mini_pipe_c" class="code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition">
+            mini_pipe_shell.c
+          </button>
+          <button onclick="switchCodeTab('bp_sigpipe_c')" id="code-tab-bp_sigpipe_c" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            pipe_backpressure_sigpipe.c
+          </button>
+          <button onclick="switchCodeTab('redir_sh')" id="code-tab-redir_sh" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            redir_traps_demo.sh
+          </button>
+        </div>
+        <div class="overflow-x-auto rounded-b-lg border border-t-0 border-borderDark bg-termDark p-4">
+          <pre class="font-mono text-xs leading-relaxed text-gray-200"><code id="code-display"></code></pre>
+        </div>
+      </div>
+
+      <!-- Part C: 5 题即时判分互动测验 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4 sm:p-5">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part C · 5 题随堂互动测验</h3>
+            <p class="text-xs text-gray-400">巩固 dup2 接线、忘关写端挂死、64KB 背压与 PIPE_BUF、SIGPIPE/pipefail 与重定向顺序陷阱</p>
+          </div>
+          <div id="quiz-score-badge" class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-3.5 py-1 font-mono text-xs font-bold text-accentCyan">
+            得分: 0 / 5
+          </div>
+        </div>
+        <div id="quiz-container" class="space-y-4"></div>
+      </div>
+
+      <!-- Part D: 12 条核心要点速查矩阵 -->
+      <div>
+        <h3 class="mb-3 text-sm font-bold text-white">Part D · Bonus 2 核心要点速查矩阵（12 条）</h3>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">01 · pipe() + fork() + dup2()</div>
+            <p class="text-xs text-gray-400">Shell 先建管道，再 fork 两个子进程并用 dup2() 替换 fd 1 与 fd 0，最后 execve() 启动程序。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">02 · fd 表跨 execve() 保留</div>
+            <p class="text-xs text-gray-400">execve() 虽替换程序代码与数据，但默认保留已打开的 fd 表，这正是零侵入接线的根基。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">03 · 必须关闭所有多余写端</div>
+            <p class="text-xs text-gray-400">管道的所有写端都关闭后，读者仍可取走缓冲中的数据。数据读尽后，再读返回 0（EOF）。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">04 · 64 KB 内存环形缓冲</div>
+            <p class="text-xs text-gray-400">本例以 64 KiB 模拟有限的管道容量，实际大小由系统决定（可用 fcntl F_GETPIPE_SZ 查看）。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">05 · 写满阻塞、读空阻塞</div>
+            <p class="text-xs text-gray-400">两端均打开时，阻塞模式的写者在管道满时等待空间，读者在管道空时等待数据，构成天然背压。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">06 · PIPE_BUF (4 KB) 原子写</div>
+            <p class="text-xs text-gray-400">多写者并发写入管道时，单次 ≤ 4096 B 保证原子不交错；超过 4 KB 字节流可能互相撕裂。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">07 · 匿名管道 vs mkfifo</div>
+            <p class="text-xs text-gray-400">匿名管道由 fd 访问，常通过 fork 继承；mkfifo 创建具名入口，有权限的进程可通过路径打开它。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">08 · SIGPIPE 与 EPIPE</div>
+            <p class="text-xs text-gray-400">读端全关后继续写管道会触发 SIGPIPE (13, 退出码 141)；若忽略该信号，write() 返回 -1 且 errno=EPIPE。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">09 · 管道状态与 set -o pipefail</div>
+            <p class="text-xs text-gray-400">默认 Bash 管道仅返回最后一个命令的退出码，会静默吞掉上游 pg_dump 报错；pipefail 返回位置最靠右的非零退出状态，全部成功则返回 0。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">10 · 2&gt;&amp;1 复制当前输出去向</div>
+            <p class="text-xs text-gray-400">Shell 从左到右解析：&gt; out.log 2&gt;&amp;1 使两者全进文件；2&gt;&amp;1 &gt; out.log 则 stderr 保留原 stdout 的去向（本例为终端）。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">11 · 警惕 &gt; 同名文件清空血案</div>
+            <p class="text-xs text-gray-400">sort a.txt &gt; a.txt 会先由 Shell 以 O_TRUNC 将文件截断为 0 B 再启动 sort，导致原数据彻底蒸发。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">12 · 原地修改的安全替代方案</div>
+            <p class="text-xs text-gray-400">原地写回文件应使用工具原生选项（如 sort -o / sed -i）、在同一文件系统写好临时文件后再用 mv 替换，或使用 moreutils 的 sponge。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- 页脚 (Footer)                                                         -->
+  <!-- ===================================================================== -->
+  <footer class="border-t border-borderDark bg-panelDark/50 py-8 text-center">
+    <div class="mx-auto max-w-6xl px-4">
+      <div class="font-mono text-xs font-semibold text-accentCyan">
+        《How Linux Works》可视化互动课程 · Bonus 2：Linux 管道 |、重定向与 Shell 接线魔法
+      </div>
+      <p class="mt-1.5 text-xs text-gray-500">
+        3Blue1Brown 暗黑数理工程美学标准构建 · 零外部依赖离线可运行
+      </p>
+    </div>
+  </footer>
+
+  <!-- ===================================================================== -->
+  <!-- 核心交互与高分屏 Retina Canvas 引擎脚本                                 -->
+  <!-- ===================================================================== -->
+  <script>
+    // =========================================================================
+    // 0. 通用工具函数：High-DPI Canvas 初始化 & 自定义圆角矩形 & 箭头
+    // =========================================================================
+    function setupCanvas(canvas) {
+      if (!canvas) return null;
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      const width = rect.width || 820;
+      const height = rect.height || 300;
+      const pixelWidth = Math.round(width * dpr);
+      const pixelHeight = Math.round(height * dpr);
+      if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+      if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.scale(dpr, dpr);
+      return { ctx, width, height };
+    }
+
+    function drawRoundedRect(ctx, x, y, w, h, r) {
+      const radius = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.lineTo(x + w - radius, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+      ctx.lineTo(x + w, y + h - radius);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+      ctx.lineTo(x + radius, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+      ctx.lineTo(x, y + radius);
+      ctx.quadraticCurveTo(x, y, x + radius, y);
+      ctx.closePath();
+    }
+
+    function drawArrow(ctx, x1, y1, x2, y2, color, lw) {
+      const headLen = 8;
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = lw || 1.8;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
+      ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // =========================================================================
+    // 全局 3 项随堂实验任务状态管理
+    // =========================================================================
+    const missions = {
+      m1Step5: false,
+      m1HangFault: false,
+      m1Done: false,
+      m2FullBlocked: false,
+      m2EmptyBlocked: false,
+      m2Done: false,
+      m3SeenGood: false,
+      m3SeenBad: false,
+      m3SeenTrunc: false,
+      m3Done: false
+    };
+
+    function updateMissionUI() {
+      // Mission 1
+      if (missions.m1Step5) {
+        const el = document.getElementById('m1-step-a');
+        el.textContent = '✅ ① 已完成 5 步 Shell 接线到达 Step 5';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m1HangFault) {
+        const el = document.getElementById('m1-step-b');
+        el.textContent = '✅ ② 已触发忘记关写端永久挂死故障';
+        el.className = 'text-accentEmerald';
+      }
+      const m1Cnt = (missions.m1Step5 ? 1 : 0) + (missions.m1HangFault ? 1 : 0);
+      const b1 = document.getElementById('mission-1-badge');
+      const c1 = document.getElementById('mission-1-card');
+      if (m1Cnt === 2) {
+        missions.m1Done = true;
+        b1.textContent = '✅ 任务 1 通关';
+        b1.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c1.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b1.textContent = '进行中 (' + m1Cnt + '/2)';
+      }
+
+      // Mission 2
+      if (missions.m2FullBlocked) {
+        const el = document.getElementById('m2-step-a');
+        el.textContent = '✅ ① 已触发写满 64 KB 上游背压阻塞';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m2EmptyBlocked) {
+        const el = document.getElementById('m2-step-b');
+        el.textContent = '✅ ② 已触发读空 0 KB 下游阻塞';
+        el.className = 'text-accentEmerald';
+      }
+      const m2Cnt = (missions.m2FullBlocked ? 1 : 0) + (missions.m2EmptyBlocked ? 1 : 0);
+      const b2 = document.getElementById('mission-2-badge');
+      const c2 = document.getElementById('mission-2-card');
+      if (m2Cnt === 2) {
+        missions.m2Done = true;
+        b2.textContent = '✅ 任务 2 通关';
+        b2.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c2.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b2.textContent = '进行中 (' + m2Cnt + '/2)';
+      }
+
+      // Mission 3
+      if (missions.m3SeenGood) {
+        const el = document.getElementById('m3-step-a');
+        el.textContent = '✅ ① 已查看 cmd > out.log 2>&1';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m3SeenBad) {
+        const el = document.getElementById('m3-step-b');
+        el.textContent = '✅ ② 已对比 cmd 2>&1 > out.log 差异';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m3SeenTrunc) {
+        const el = document.getElementById('m3-step-c');
+        el.textContent = '✅ ③ 已触发 sort data.txt > data.txt 清空血案';
+        el.className = 'text-accentEmerald';
+      }
+      const m3Cnt = (missions.m3SeenGood ? 1 : 0) + (missions.m3SeenBad ? 1 : 0) + (missions.m3SeenTrunc ? 1 : 0);
+      const b3 = document.getElementById('mission-3-badge');
+      const c3 = document.getElementById('mission-3-card');
+      if (m3Cnt === 3) {
+        missions.m3Done = true;
+        b3.textContent = '✅ 任务 3 通关';
+        b3.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c3.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b3.textContent = '进行中 (' + m3Cnt + '/3)';
+      }
+
+      // Header Pill
+      const total = (missions.m1Done ? 1 : 0) + (missions.m2Done ? 1 : 0) + (missions.m3Done ? 1 : 0);
+      const pill = document.getElementById('header-mission-pill');
+      const dot = document.getElementById('header-mission-dot');
+      const txt = document.getElementById('header-mission-text');
+      txt.textContent = '实验任务: ' + total + ' / 3';
+      if (total === 3) {
+        pill.className = 'flex items-center gap-1.5 rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald glow-emerald transition-all duration-300';
+        dot.className = 'h-2 w-2 rounded-full bg-accentEmerald';
+      }
+    }
+
+    // =========================================================================
+    // MODULE B2.1: Shell 接线剧场 (Canvas #1) & 忘关写端挂死故障注入
+    // =========================================================================
+    let b21Step = 1; // 1..5, 6=hangFault
+    let b21Timer = null;
+    const b21Visited = new Set();
+    let b21Phase = 0;
+
+    const b21Meta = {
+      1: { badge: 'Step 1 / 5 · pipe(pfd) 建内核管道', desc: 'Step 1：Shell 调用 pipe(pfd)，内核创建管道（本例容量为 64 KiB），Shell 的 fd 表新增 fd 3 (读端) 和 fd 4 (写端)。' },
+      2: { badge: 'Step 2 / 5 · fork() 两个子进程继承 fd', desc: 'Step 2：Shell 连续两次 fork() 创建左子进程（准备跑 ls）与右子进程（准备跑 grep），两者完整继承了父进程的 fd 3 和 fd 4（此时有 3 个 fd 指向写端）。' },
+      3: { badge: 'Step 3 / 5 · dup2() 接线 + 关闭多余 fd', desc: 'Step 3：左子进程调用 dup2(4, 1) 把 stdout 接到写端并分别关闭 fd 3 和 fd 4；右子进程调用 dup2(3, 0) 把 stdin 接到读端并分别关闭 fd 3 和 fd 4。' },
+      4: { badge: 'Step 4 / 5 · 父进程关闭 fd 3、4 + execve()', desc: 'Step 4：父进程 Shell 必须 close(3) 和 close(4)（只剩 ls 的 fd 1 指向写端），随后左右子进程分别 execve("/bin/ls") 与 execve("/bin/grep")，接好的标准输入和输出会保留。' },
+      5: { badge: 'Step 5 / 5 · 字节流穿梭与 EOF 优雅退出', desc: 'Step 5：ls 照常往 fd 1 写文件名，经内核管道流向 grep 的 fd 0；ls 写完退出关闭写端 → 所有写端都已关闭 → grep 读完剩余数据，再读时得到 EOF (返回 0) 优雅退出！' }
+    };
+
+    function setB21Step(s) {
+      b21Step = s;
+      b21Visited.add(s);
+      document.getElementById('b21-recover').disabled = true;
+      document.getElementById('b21-step-badge').textContent = b21Meta[s].badge;
+      document.getElementById('b21-step-badge').className = 'rounded-full border border-accentCyan/40 bg-accentCyan/10 px-3 py-1 font-mono text-xs font-bold text-accentCyan';
+      document.getElementById('b21-desc-bar').textContent = b21Meta[s].desc;
+      document.getElementById('b21-fault-panel').innerHTML = '<span class="text-gray-500">// 当前处于正常接线模式。点击上方故障注入按钮体验「忘记关闭写端 fd 4」导致的永久挂死！</span>';
+      if (s === 5 && b21Visited.size === 5) {
+        missions.m1Step5 = true;
+        updateMissionUI();
+      }
+      drawCanvasB21();
+    }
+
+    function stepB21(delta) {
+      if (b21Timer) toggleB21Auto();
+      const next = b21Step === 6 ? 5 : Math.max(1, Math.min(5, b21Step + delta));
+      setB21Step(next);
+    }
+
+    function resetB21() {
+      if (b21Timer) { clearInterval(b21Timer); b21Timer = null; document.getElementById('b21-auto-btn').textContent = '▶ 自动播放'; }
+      setB21Step(1);
+    }
+
+    function toggleB21Auto() {
+      const btn = document.getElementById('b21-auto-btn');
+      if (b21Timer) {
+        clearInterval(b21Timer);
+        b21Timer = null;
+        btn.textContent = '▶ 自动播放';
+      } else {
+        if (b21Step >= 5) setB21Step(1);
+        btn.textContent = '⏸ 停止播放';
+        b21Timer = setInterval(function () {
+          setB21Step(b21Step + 1);
+          if (b21Step === 5) toggleB21Auto();
+        }, 1800);
+      }
+    }
+
+    function injectB21HangFault() {
+      if (b21Timer) { clearInterval(b21Timer); b21Timer = null; document.getElementById('b21-auto-btn').textContent = '▶ 自动播放'; }
+      b21Step = 6;
+      document.getElementById('b21-recover').disabled = false;
+      const badge = document.getElementById('b21-step-badge');
+      badge.textContent = '💥 故障态：忘记关闭多余写端 fd 4 → grep 永久挂死!';
+      badge.className = 'rounded-full border border-accentCoral/60 bg-accentCoral/20 px-3 py-1 font-mono text-xs font-bold text-accentCoral';
+      document.getElementById('b21-desc-bar').textContent = '💥 虽然 ls 早已运行结束并关闭了自己的 fd 1，但父进程 Shell 和 grep 自己还开着未关闭的 fd 4（还有 2 个 fd 指向写端）！内核认为“未来可能还有人要写”，死活不发 EOF，grep 永远阻塞在 read(0)！';
+      document.getElementById('b21-fault-panel').innerHTML =
+        '<div class="font-bold text-accentCoral">[DEADLOCK HANG] 父进程和 grep 各保留了 1 个写端 fd。</div>' +
+        '<div class="mt-1 text-gray-300">• ls (左子进程)：已退出 (exited)</div>' +
+        '<div class="text-accentCoral">• grep (右子进程)：永远卡在 STAT = S (read(0, ...) 等待永不抵达的 EOF!)</div>' +
+        '<div class="mt-1 text-accentEmerald">铁律：fork() 之后，父进程与所有不负责写的子进程必须立刻 close(pfd[1])！</div>';
+      missions.m1HangFault = true;
+      updateMissionUI();
+      drawCanvasB21();
+    }
+
+    function drawCanvasB21() {
+      const canvas = document.getElementById('canvas-b21');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const isFault = (b21Step === 6);
+      if (isFault) {
+        ctx.fillStyle = 'rgba(255, 107, 107, 0.06)';
+        ctx.fillRect(0, 0, w, h);
+      }
+
+      // 顶部：父进程 Shell (居中)
+      const shW = Math.min(w * 0.44, 290);
+      const shX = w / 2 - shW / 2;
+      drawRoundedRect(ctx, shX, 16, shW, 64, 8);
+      ctx.fillStyle = isFault ? 'rgba(255,107,107,0.16)' : '#141b26';
+      ctx.fill();
+      ctx.strokeStyle = isFault ? '#ff6b6b' : '#58c4dd';
+      ctx.lineWidth = isFault ? 2 : 1.5;
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff'; ctx.font = '700 11.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText('父进程 Shell (bash)', w / 2, 38);
+      ctx.fillStyle = isFault ? '#ff6b6b' : (b21Step >= 4 ? '#4ade80' : '#f0b429');
+      ctx.font = '600 10.5px "JetBrains Mono", monospace';
+      const shFdTxt = isFault
+        ? '⚠️ 忘关 fd 4(写端)! 仍持有引用'
+        : (b21Step >= 4 ? '✅ 已 close(3) & close(4) · wait()' : 'fd 3 (读端) | fd 4 (写端)');
+      ctx.fillText(shFdTxt, w / 2, 62);
+
+      // 中央：管道缓冲（示例 64 KiB）
+      const pipeW = Math.min(w * 0.30, 195);
+      const pipeX = w / 2 - pipeW / 2;
+      const pipeY = 148, pipeH = 112;
+
+      drawRoundedRect(ctx, pipeX, pipeY, pipeW, pipeH, 10);
+      ctx.fillStyle = isFault ? 'rgba(255,107,107,0.14)' : 'rgba(192,132,252,0.14)';
+      ctx.fill();
+      ctx.strokeStyle = isFault ? '#ff6b6b' : '#c084fc';
+      ctx.lineWidth = 2; ctx.stroke();
+
+      ctx.fillStyle = '#e9d5ff'; ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.fillText('管道缓冲（示例 64 KiB）', w / 2, pipeY + 28);
+      const writers = b21Step === 1 ? 1 : (b21Step === 2 ? 3 : (b21Step === 3 ? 2 : (b21Step === 4 ? 1 : (b21Step === 5 ? 0 : 2))));
+      ctx.fillStyle = isFault ? '#ff6b6b' : (writers === 0 ? '#4ade80' : '#f0b429');
+      ctx.font = '700 10.5px "JetBrains Mono", monospace';
+      ctx.fillText('指向写端的 fd 数 = ' + writers, w / 2, pipeY + 56);
+      ctx.fillStyle = '#cbd5e1'; ctx.font = '10px Inter, sans-serif';
+      ctx.fillText(
+        isFault ? '缓冲已空，仍有写端' : (b21Step === 5 ? '数据读尽，再读返回 0' : 'pipe:[inode 84912]'),
+        w / 2,
+        pipeY + 86
+      );
+
+      // Shell -> 管道连线 (Step 1~3 或 Fault)
+      if (b21Step <= 3 || isFault) {
+        drawArrow(ctx, w / 2, 82, w / 2, pipeY - 4, isFault ? '#ff6b6b' : '#f0b429', isFault ? 2.4 : 1.6);
+      }
+
+      // 左右子进程 (Step >= 2 出现)
+      if (b21Step >= 2) {
+        const subW = Math.min(w * 0.28, 185);
+        const lX = w * 0.04;
+        const rX = w - subW - w * 0.04;
+        const subY = 148, subH = 112;
+
+        // 左子进程 (ls)
+        drawRoundedRect(ctx, lX, subY, subW, subH, 8);
+        ctx.fillStyle = (b21Step === 5 || isFault) ? 'rgba(15,22,34,0.6)' : 'rgba(88,196,221,0.14)';
+        ctx.fill();
+        ctx.strokeStyle = (b21Step === 5 || isFault) ? '#475569' : '#58c4dd';
+        ctx.lineWidth = 1.6; ctx.stroke();
+
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 11.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText(b21Step >= 4 ? 'ls 进程 (execve)' : '左子进程 (fork)', lX + subW / 2, subY + 26);
+        ctx.fillStyle = '#58c4dd'; ctx.font = '600 10px "JetBrains Mono", monospace';
+        const lSub = b21Step === 2 ? '继承 fd 3 / fd 4' : (b21Step === 3 ? 'dup2(4,1) · 关闭 fd 3、4' : (b21Step === 4 ? 'fd 1 → 管道写端' : '已退出 (关 fd 1)'));
+        ctx.fillText(lSub, lX + subW / 2, subY + 56);
+        ctx.fillStyle = '#9ca3af'; ctx.font = '10px Inter, sans-serif';
+        ctx.fillText(b21Step > 4 ? '写入已结束' : b21Step === 4 ? 'write(1, "a.md\\n", 5)' : '准备变身 /bin/ls', lX + subW / 2, subY + 86);
+
+        // 右子进程 (grep)
+        drawRoundedRect(ctx, rX, subY, subW, subH, 8);
+        ctx.fillStyle = isFault ? 'rgba(255,107,107,0.18)' : 'rgba(74,222,128,0.14)';
+        ctx.fill();
+        ctx.strokeStyle = isFault ? '#ff6b6b' : '#4ade80';
+        ctx.lineWidth = isFault ? 2.2 : 1.6; ctx.stroke();
+
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 11.5px "JetBrains Mono", monospace';
+        ctx.fillText(b21Step >= 4 ? 'grep 进程 (execve)' : '右子进程 (fork)', rX + subW / 2, subY + 26);
+        ctx.fillStyle = isFault ? '#ff6b6b' : '#4ade80'; ctx.font = '600 10px "JetBrains Mono", monospace';
+        const rSub = b21Step === 2 ? '继承 fd 3 / fd 4' : (b21Step === 3 ? 'dup2(3,0) · 关闭 fd 3、4' : (isFault ? '⚠️ 仍持 fd 4 · 挂死!' : (b21Step === 5 ? '收到 EOF → 退出!' : 'fd 0 ← 管道读端')));
+        ctx.fillText(rSub, rX + subW / 2, subY + 56);
+        ctx.fillStyle = isFault ? '#fca5a5' : '#9ca3af'; ctx.font = '10px Inter, sans-serif';
+        ctx.fillText(isFault ? '永久阻塞在 read(0)...' : (b21Step >= 4 ? 'read(0, buf)' : '准备变身 /bin/grep'), rX + subW / 2, subY + 86);
+
+        // 左右数据连线
+        drawArrow(ctx, lX + subW + 4, subY + 56, pipeX - 4, pipeY + 56, b21Step >= 3 ? '#58c4dd' : '#475569', b21Step >= 3 ? 2.2 : 1.4);
+        drawArrow(ctx, pipeX + pipeW + 4, pipeY + 56, rX - 4, subY + 56, isFault ? '#ff6b6b' : (b21Step >= 3 ? '#4ade80' : '#475569'), b21Step >= 3 ? 2.2 : 1.4);
+
+        // Step 4/5 流动数据包粒子
+        if (b21Step === 4) {
+          const p = (b21Phase % 100) / 100;
+          const sx = lX + subW, ex = rX;
+          const px = sx + (ex - sx) * p;
+          ctx.save();
+          ctx.beginPath(); ctx.arc(px, pipeY + 56, 5.5, 0, Math.PI * 2);
+          ctx.fillStyle = '#4ade80'; ctx.shadowColor = '#4ade80'; ctx.shadowBlur = 12; ctx.fill();
+          ctx.restore();
+        }
+      }
+
+      ctx.fillStyle = '#64748b'; ctx.font = '10.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText('命令行：ls | grep "[.]md$"（fd 表在 fork 时继承，在 execve 时保留）', w / 2, h - 18);
+    }
+
+    // =========================================================================
+    // MODULE B2.2: 64 KB 内核环形缓冲区与背压实验室 (Canvas #2)
+    // =========================================================================
+    let b22ProdRate = 60;
+    let b22ConsRate = 60;
+    let b22Paused = false;
+    let b22UsedKb = 24.0; // 0 ~ 64 KB
+    let b22Head = 6.0;    // 0 ~ 16 槽
+    let b22Tail = 0.0;    // 0 ~ 16 槽
+
+    function applyB22Preset(preset) {
+      b22Paused = false;
+      document.getElementById('b22-pause-btn').textContent = '⏸ 暂停';
+      if (preset === 'balanced') {
+        b22ProdRate = 60; b22ConsRate = 60; b22UsedKb = 28;
+      } else if (preset === 'full') {
+        b22ProdRate = 120; b22ConsRate = 15; b22UsedKb = 52;
+      } else {
+        b22ProdRate = 10; b22ConsRate = 120; b22UsedKb = 12;
+      }
+      b22Tail = 0;
+      b22Head = b22UsedKb / 4;
+      document.getElementById('b22-prod-slider').value = b22ProdRate;
+      document.getElementById('b22-cons-slider').value = b22ConsRate;
+      onB22Slider();
+    }
+
+    function onB22Slider() {
+      b22ProdRate = parseInt(document.getElementById('b22-prod-slider').value, 10);
+      b22ConsRate = parseInt(document.getElementById('b22-cons-slider').value, 10);
+      document.getElementById('b22-prod-val').textContent = b22ProdRate + ' KB/s';
+      document.getElementById('b22-cons-val').textContent = b22ConsRate + ' KB/s';
+      renderB22Ring();
+    }
+
+    function toggleB22Pause() {
+      b22Paused = !b22Paused;
+      document.getElementById('b22-pause-btn').textContent = b22Paused ? '▶ 继续' : '⏸ 暂停';
+      renderB22Ring();
+    }
+
+    function stepB22Ring() {
+      if (b22Paused) return;
+      const dt = 0.05; // 50ms 模拟步
+      const wantWrite = b22ProdRate * dt;
+      const wantRead = b22ConsRate * dt;
+      // 模拟一个时间步内的并行吞吐，写入可利用读者在这一步腾出的空间。
+      const actualRead = Math.min(wantRead, b22UsedKb + wantWrite);
+      const actualWrite = Math.min(wantWrite, 64 - b22UsedKb + actualRead);
+      b22UsedKb += actualWrite - actualRead;
+      b22Tail = (b22Tail + actualRead / 4) % 16;
+      b22Head = (b22Tail + b22UsedKb / 4) % 16;
+      renderB22Ring();
+    }
+
+    function renderB22Ring() {
+      const prodBlocked = b22UsedKb === 64 && b22ProdRate > b22ConsRate;
+      const consBlocked = b22UsedKb === 0 && b22ConsRate > b22ProdRate;
+      const bar = document.getElementById('b22-status-bar');
+      if (b22Paused) {
+        bar.className = 'mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs text-gray-300';
+        bar.textContent = '⏸ 已暂停：当前水位 ' + b22UsedKb.toFixed(1) + ' / 64 KB。继续后按所选速率运行。';
+      } else if (prodBlocked) {
+        bar.className = 'mt-3 rounded-lg border border-accentGold/60 bg-accentGold/15 p-3 font-mono text-xs font-bold leading-relaxed text-amber-100';
+        bar.textContent = '⏸ [上游背压阻塞!] 64 KB 环形缓冲已写满！内核将 Producer 置为 SLEEP (Blocked on write)，需要 Consumer 读走数据才能继续写入。';
+        if (!missions.m2FullBlocked) { missions.m2FullBlocked = true; updateMissionUI(); }
+      } else if (consBlocked) {
+        bar.className = 'mt-3 rounded-lg border border-accentCyan/60 bg-accentCyan/15 p-3 font-mono text-xs font-bold leading-relaxed text-cyan-100';
+        bar.textContent = '⏸ [下游等待阻塞!] 管道缓冲已读空 (0 KB)！内核将 Consumer 置为 SLEEP (Blocked on read)，零 CPU 空转等待新数据到达！';
+        if (!missions.m2EmptyBlocked) { missions.m2EmptyBlocked = true; updateMissionUI(); }
+      } else {
+        bar.className = 'mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300';
+        bar.textContent = (b22ProdRate || b22ConsRate ? '✅ 当前水位 ' : '两端均未请求读写，水位 ') + b22UsedKb.toFixed(1) + ' / 64.0 KB。';
+      }
+      drawCanvasB22(prodBlocked, consBlocked);
+    }
+
+    function drawCanvasB22(prodBlocked, consBlocked) {
+      const canvas = document.getElementById('canvas-b22');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      // 左区 Producer (3%~25%) | 中区 16 槽环形缓冲 (32%~68%) | 右区 Consumer (75%~97%)
+      const lX = w * 0.03, lW = w * 0.22;
+      const rX = w * 0.75, rW = w * 0.22;
+      const cx = w * 0.50, cy = h * 0.52;
+      const outerR = Math.min(w * 0.16, h * 0.40, 114);
+      const innerR = outerR * 0.60;
+
+      // 1. 左区：Producer
+      drawRoundedRect(ctx, lX, 86, lW, 146, 10);
+      ctx.fillStyle = prodBlocked ? 'rgba(240,180,41,0.18)' : 'rgba(88,196,221,0.14)';
+      ctx.fill();
+      ctx.strokeStyle = prodBlocked ? '#f0b429' : '#58c4dd';
+      ctx.lineWidth = prodBlocked ? 2.4 : 1.6; ctx.stroke();
+
+      ctx.fillStyle = '#ffffff'; ctx.font = '700 12px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText('上游 Producer', lX + lW / 2, 118);
+      ctx.fillStyle = prodBlocked ? '#f0b429' : '#4ade80';
+      ctx.font = '700 10.5px "JetBrains Mono", monospace';
+      ctx.fillText(b22Paused ? '暂停' : prodBlocked ? '等待空位' : b22ProdRate ? 'RUNNING (write)' : '无写入请求', lX + lW / 2, 152);
+      ctx.fillStyle = '#9ca3af'; ctx.font = '10.5px "JetBrains Mono", monospace';
+      ctx.fillText('速率: ' + b22ProdRate + ' KB/s', lX + lW / 2, 188);
+
+      // 2. 右区：Consumer
+      drawRoundedRect(ctx, rX, 86, rW, 146, 10);
+      ctx.fillStyle = consBlocked ? 'rgba(88,196,221,0.18)' : 'rgba(74,222,128,0.14)';
+      ctx.fill();
+      ctx.strokeStyle = consBlocked ? '#58c4dd' : '#4ade80';
+      ctx.lineWidth = consBlocked ? 2.4 : 1.6; ctx.stroke();
+
+      ctx.fillStyle = '#ffffff'; ctx.font = '700 12px "JetBrains Mono", monospace';
+      ctx.fillText('下游 Consumer', rX + rW / 2, 118);
+      ctx.fillStyle = consBlocked ? '#58c4dd' : '#4ade80';
+      ctx.font = '700 10.5px "JetBrains Mono", monospace';
+      ctx.fillText(b22Paused ? '暂停' : consBlocked ? '等待读取' : b22ConsRate ? 'RUNNING (read)' : '无读取请求', rX + rW / 2, 152);
+      ctx.fillStyle = '#9ca3af'; ctx.font = '10.5px "JetBrains Mono", monospace';
+      ctx.fillText('速率: ' + b22ConsRate + ' KB/s', rX + rW / 2, 188);
+
+      // 3. 中央：16 槽 × 4 KB 环形队列
+      ctx.fillStyle = '#c084fc'; ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.fillText('内核 pipe_buffer (16 页 × 4 KB = 64 KB)', cx, 22);
+
+      const filledSlots = Math.round((b22UsedKb / 64) * 16);
+      const tailInt = Math.floor(b22Tail) % 16;
+
+      for (let i = 0; i < 16; i++) {
+        const a0 = -Math.PI / 2 + (i / 16) * Math.PI * 2 + 0.03;
+        const a1 = -Math.PI / 2 + ((i + 1) / 16) * Math.PI * 2 - 0.03;
+        const distFromTail = (i - tailInt + 16) % 16;
+        const isFilled = distFromTail < filledSlots;
+
+        ctx.beginPath();
+        ctx.arc(cx, cy, outerR, a0, a1);
+        ctx.arc(cx, cy, innerR, a1, a0, true);
+        ctx.closePath();
+
+        if (isFilled) {
+          ctx.fillStyle = prodBlocked ? 'rgba(240,180,41,0.58)' : 'rgba(192,132,252,0.52)';
+          ctx.strokeStyle = prodBlocked ? '#f0b429' : '#c084fc';
+        } else {
+          ctx.fillStyle = '#141b26';
+          ctx.strokeStyle = '#233044';
+        }
+        ctx.lineWidth = 1.4;
+        ctx.fill(); ctx.stroke();
+      }
+
+      // 标注 head (写指针) 与 tail (读指针)
+      const headA = -Math.PI / 2 + (b22Head / 16) * Math.PI * 2;
+      const tailA = -Math.PI / 2 + (b22Tail / 16) * Math.PI * 2;
+      const ptR = outerR + 14;
+      ctx.font = '700 9.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillStyle = '#58c4dd';
+      ctx.fillText('head', cx + Math.cos(headA) * ptR, cy + Math.sin(headA) * ptR + 3);
+      ctx.fillStyle = '#4ade80';
+      ctx.fillText('tail', cx + Math.cos(tailA) * (outerR - 12), cy + Math.sin(tailA) * (outerR - 12) + 3);
+
+      // 圆心水位读数
+      ctx.fillStyle = prodBlocked ? '#f0b429' : (consBlocked ? '#58c4dd' : '#ffffff');
+      ctx.font = '700 17px "JetBrains Mono", monospace';
+      ctx.fillText(Math.round(b22UsedKb) + ' KB', cx, cy - 2);
+      ctx.fillStyle = '#9ca3af'; ctx.font = '600 10.5px "JetBrains Mono", monospace';
+      ctx.fillText('/ 64 KB', cx, cy + 18);
+
+      // 左右连接箭头
+      drawArrow(ctx, lX + lW + 6, 158, cx - outerR - 18, 158, prodBlocked ? '#f0b429' : '#58c4dd', prodBlocked ? 1.4 : 2.4);
+      drawArrow(ctx, cx + outerR + 18, 158, rX - 6, 158, consBlocked ? '#475569' : '#4ade80', consBlocked ? 1.4 : 2.4);
+    }
+
+    // =========================================================================
+    // MODULE B2.3: SIGPIPE 断管秒杀剧场 (Canvas #3) & pipefail 排错诊所
+    // =========================================================================
+    let b23IgnoreMode = false;
+    let b23Stage = 'idle'; // 'idle' | 'flowing' | 'closed' | 'killed' | 'epipe'
+    let b23LinesRead = 0;
+    let b23Timer = null;
+
+    function runSigpipeTheater(ignoreSigpipe) {
+      if (b23Timer) clearInterval(b23Timer);
+      b23IgnoreMode = ignoreSigpipe;
+      b23Stage = 'flowing';
+      b23LinesRead = 0;
+      document.getElementById('b23-pipestatus-pill').className = 'rounded-full border border-borderDark bg-termDark px-3 py-1 font-mono text-xs text-gray-300';
+      document.getElementById('b23-pipestatus-pill').textContent = '运行中...';
+      document.getElementById('b23-desc-bar').textContent = '▶ 上游正在输出 "y\\n" 进入管道，head -n 5 逐行计数读取...';
+      drawCanvasB23();
+
+      b23Timer = setInterval(function () {
+        if (b23Stage === 'flowing') {
+          b23LinesRead++;
+          if (b23LinesRead >= 5) {
+            b23Stage = 'closed';
+            document.getElementById('b23-desc-bar').textContent = '⏹ head 已读满 5/5 行！正常退出并关闭管道读端 (退出码 0)...';
+          }
+        } else if (b23Stage === 'closed') {
+          if (!b23IgnoreMode) {
+            b23Stage = 'killed';
+            document.getElementById('b23-pipestatus-pill').textContent = 'PIPESTATUS = [141, 0] (141 = 128 + 13)';
+            document.getElementById('b23-pipestatus-pill').className = 'rounded-full border border-accentCoral/60 bg-accentCoral/20 px-3 py-1 font-mono text-xs font-bold text-accentCoral';
+            document.getElementById('b23-desc-bar').textContent = '⚡ [SIGPIPE 秒杀止损!] 所有读端均已关闭，yes 再次写入时内核向它发送 SIGPIPE (信号 13)，yes 当场终止（退出码 128+13=141），避免无止境空烧 CPU！';
+          } else {
+            b23Stage = 'epipe';
+            document.getElementById('b23-pipestatus-pill').textContent = 'write() = -1 (errno = EPIPE)';
+            document.getElementById('b23-pipestatus-pill').className = 'rounded-full border border-accentGold/60 bg-accentGold/20 px-3 py-1 font-mono text-xs font-bold text-accentGold';
+            document.getElementById('b23-desc-bar').textContent = '⚠️ [SIG_IGN 忽略模式] 上游调用 signal(SIGPIPE, SIG_IGN) 忽略了信号，内核不再强杀进程，而是令 write() 返回 -1 且 errno = EPIPE (Broken pipe)，上游程序可以据此结束写入！';
+          }
+          clearInterval(b23Timer);
+          b23Timer = null;
+        }
+        drawCanvasB23();
+      }, 420);
+    }
+
+    function drawCanvasB23() {
+      const canvas = document.getElementById('canvas-b23');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const lX = w * 0.04, lW = w * 0.25;
+      const mX = w * 0.37, mW = w * 0.26;
+      const rX = w * 0.71, rW = w * 0.25;
+      const by = 64, bh = 152;
+
+      // 1. 左：yes 进程
+      const yesDead = (b23Stage === 'killed');
+      const yesEpipe = (b23Stage === 'epipe');
+      drawRoundedRect(ctx, lX, by, lW, bh, 10);
+      ctx.fillStyle = yesDead ? 'rgba(255,107,107,0.22)' : (yesEpipe ? 'rgba(240,180,41,0.18)' : 'rgba(88,196,221,0.14)');
+      ctx.fill();
+      ctx.strokeStyle = yesDead ? '#ff6b6b' : (yesEpipe ? '#f0b429' : '#58c4dd');
+      ctx.lineWidth = (yesDead || yesEpipe) ? 2.4 : 1.6; ctx.stroke();
+
+      ctx.fillStyle = '#ffffff'; ctx.font = '700 12.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText(b23IgnoreMode ? '上游：示例写进程' : '上游：yes 进程', lX + lW / 2, by + 36);
+      ctx.fillStyle = yesDead ? '#ff6b6b' : (yesEpipe ? '#f0b429' : '#58c4dd');
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.fillText(
+        yesDead ? '💥 SIGPIPE 秒杀 (141)' : (yesEpipe ? 'write() = -1 / EPIPE' : (b23Stage === 'flowing' ? '狂喷 "y\\n" ...' : '待命')),
+        lX + lW / 2,
+        by + 78
+      );
+      ctx.fillStyle = '#9ca3af'; ctx.font = '10px Inter, sans-serif';
+      ctx.fillText(b23IgnoreMode ? '已设置 SIG_IGN 忽略信号' : '默认信号处理：终止进程', lX + lW / 2, by + 116);
+
+      // 2. 中：内核管道
+      const pipeBroken = (b23Stage === 'closed' || b23Stage === 'killed' || b23Stage === 'epipe');
+      drawRoundedRect(ctx, mX, by + 16, mW, bh - 32, 10);
+      ctx.fillStyle = pipeBroken ? 'rgba(255,107,107,0.12)' : 'rgba(192,132,252,0.14)';
+      ctx.fill();
+      ctx.strokeStyle = pipeBroken ? '#ff6b6b' : '#c084fc';
+      ctx.lineWidth = 2; ctx.stroke();
+
+      ctx.fillStyle = '#ffffff'; ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.fillText('内核管道 (pipe)', mX + mW / 2, by + 54);
+      ctx.fillStyle = pipeBroken ? '#ff6b6b' : '#4ade80';
+      ctx.font = '700 10.5px "JetBrains Mono", monospace';
+      ctx.fillText(pipeBroken ? '⛔ 读端引用 = 0 (断管!)' : '读端 = 1 · 正常连通', mX + mW / 2, by + 88);
+
+      // 3. 右：head -n 5
+      drawRoundedRect(ctx, rX, by, rW, bh, 10);
+      ctx.fillStyle = pipeBroken ? 'rgba(74,222,128,0.18)' : '#141b26';
+      ctx.fill();
+      ctx.strokeStyle = pipeBroken ? '#4ade80' : '#334663';
+      ctx.lineWidth = 1.6; ctx.stroke();
+
+      ctx.fillStyle = '#ffffff'; ctx.font = '700 12.5px "JetBrains Mono", monospace';
+      ctx.fillText('下游：head -n 5', rX + rW / 2, by + 36);
+      ctx.fillStyle = '#4ade80'; ctx.font = '700 16px "JetBrains Mono", monospace';
+      ctx.fillText(b23LinesRead + ' / 5 行', rX + rW / 2, by + 80);
+      ctx.fillStyle = pipeBroken ? '#4ade80' : '#9ca3af'; ctx.font = '600 10.5px "JetBrains Mono", monospace';
+      ctx.fillText(pipeBroken ? '✅ close(0) · 退出码 0' : '等待读满 5 行...', rX + rW / 2, by + 118);
+
+      // 4. 箭头与 SIGPIPE 闪电
+      if (b23Stage === 'flowing') {
+        drawArrow(ctx, lX + lW + 4, by + 76, mX - 4, by + 76, '#58c4dd', 2.4);
+        drawArrow(ctx, mX + mW + 4, by + 76, rX - 4, by + 76, '#4ade80', 2.4);
+      } else if (yesDead || yesEpipe) {
+        drawArrow(ctx, mX - 4, by + 76, lX + lW + 4, by + 76, yesDead ? '#ff6b6b' : '#f0b429', 3);
+        ctx.fillStyle = yesDead ? '#ff6b6b' : '#f0b429';
+        ctx.font = '700 11px "JetBrains Mono", monospace';
+        ctx.fillText(yesDead ? '⚡ SIGPIPE (13)' : '← -1 EPIPE', (lX + lW + mX) / 2, by + 58);
+      }
+
+      ctx.fillStyle = '#9ca3af'; ctx.font = '10.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText('Bash 报告的状态：进程被信号 N 终止时为 128 + N（SIGPIPE 为 128 + 13 = 141）', w / 2, h - 18);
+    }
+
+    // Part B: set -o pipefail 切换
+    function setPipefailMode(on) {
+      const bOff = document.getElementById('b23-pf-off');
+      const bOn = document.getElementById('b23-pf-on');
+      const box = document.getElementById('b23-pipefail-box');
+      if (!on) {
+        bOff.className = 'rounded-lg border border-accentCoral bg-accentCoral/15 px-3 py-1.5 font-mono text-xs font-bold text-accentCoral transition';
+        bOn.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentEmerald';
+        box.innerHTML =
+          '<div class="rounded-lg border border-accentCoral/50 bg-accentCoral/10 p-3.5 font-mono text-xs md:col-span-7">' +
+          '<div class="text-gray-400">$ pg_dump db | gzip &gt; backup.gz</div>' +
+          '<div class="mt-1.5 text-accentCoral">pg_dump: connection to server failed (退出码 = 1)</div>' +
+          '<div class="text-accentEmerald">gzip: 正常压缩了 0 字节空流 (退出码 = 0)</div>' +
+          '<div class="mt-2 font-bold text-accentCoral">$ echo $?  =&gt;  0   💥 监控告警以为备份成功！</div>' +
+          '</div>' +
+          '<div class="rounded-lg border border-borderDark bg-cardDark p-3.5 text-xs leading-relaxed text-gray-300 md:col-span-5">' +
+          '<strong class="text-accentCoral">❌ 致命静默吞错：</strong>默认情况下，Bash 管道的退出码只等于<strong>最后一个命令</strong>（gzip）的退出码，结果磁盘里躺着一个 20 字节的空压缩包，告警却一片绿灯！' +
+          '</div>';
+      } else {
+        bOff.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCoral';
+        bOn.className = 'rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-bold text-accentEmerald transition';
+        box.innerHTML =
+          '<div class="rounded-lg border border-accentEmerald/50 bg-accentEmerald/10 p-3.5 font-mono text-xs md:col-span-7">' +
+          '<div class="text-accentEmerald font-bold">$ set -o pipefail</div>' +
+          '<div class="mt-1 text-gray-300">$ pg_dump db | gzip &gt; backup.gz</div>' +
+          '<div class="mt-1 text-accentCoral">pg_dump: connection failed (退出码 = 1) | gzip (退出码 = 0)</div>' +
+          '<div class="mt-2 font-bold text-accentEmerald">$ echo $?  =&gt;  1   ✅ 脚本可根据此状态判断备份失败！</div>' +
+          '</div>' +
+          '<div class="rounded-lg border border-borderDark bg-cardDark p-3.5 text-xs leading-relaxed text-gray-300 md:col-span-5">' +
+          '<strong class="text-accentEmerald">✅ 管道状态：</strong>启用 <span class="font-mono text-white">set -o pipefail</span> 后，Bash 等待这条前台管道结束，再取<strong>位置最靠右的非零退出状态</strong>；全部成功则返回 0。' +
+          '</div>';
+      }
+    }
+
+    // =========================================================================
+    // MODULE B2.4: 重定向顺序实验室 (Canvas #4)
+    // =========================================================================
+    let b24Cmd = 'good'; // 'good' | 'bad' | 'null' | 'trunc'
+    let b24Step = 2; // 0, 1, 2
+
+    function selectB24Cmd(cmd) {
+      b24Cmd = cmd;
+      ['good', 'bad', 'null', 'trunc'].forEach(function (k) {
+        const b = document.getElementById('b24-cmd-' + k);
+        b.className = (k === cmd)
+          ? (k === 'trunc' ? 'rounded-lg border border-accentCoral bg-accentCoral/25 px-3 py-2 font-mono text-xs font-bold text-white transition' : 'tab-btn-active rounded-lg border border-accentCyan px-3 py-2 font-mono text-xs font-bold transition')
+          : (k === 'trunc' ? 'rounded-lg border border-accentCoral/60 bg-accentCoral/15 px-3 py-2 font-mono text-xs font-bold text-accentCoral transition hover:bg-accentCoral/25' : 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan');
+      });
+
+      const stepBar = document.getElementById('b24-step-bar');
+      stepBar.classList.toggle('hidden', cmd === 'trunc');
+      setB24Step(2);
+    }
+
+    function setB24Step(st, countVisit = true) {
+      b24Step = st;
+      if (countVisit) {
+        if (b24Cmd === 'good') missions.m3SeenGood = true;
+        if (b24Cmd === 'bad') missions.m3SeenBad = true;
+        if (b24Cmd === 'trunc') missions.m3SeenTrunc = true;
+        updateMissionUI();
+      }
+      [0, 1, 2].forEach(function (i) {
+        const b = document.getElementById('b24-st-' + i);
+        if (i === st) b.className = 'tab-btn-active rounded border border-accentCyan px-2.5 py-1 font-mono text-xs font-bold';
+        else b.className = 'rounded border border-borderDark bg-panelDark px-2.5 py-1 font-mono text-xs text-gray-300';
+      });
+      updateB24Desc();
+      drawCanvasB24();
+    }
+
+    function updateB24Desc() {
+      const bar = document.getElementById('b24-desc-bar');
+      bar.className = 'mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300';
+      if (b24Cmd === 'trunc') {
+        bar.className = 'mt-3 rounded-lg border border-accentCoral/60 bg-accentCoral/15 p-3 font-mono text-xs font-bold leading-relaxed text-red-200';
+        bar.textContent = '💥 [经典清空血案!] Shell 在启动 sort 进程之前，会先解析右侧 > data.txt 并执行 open("data.txt", O_WRONLY|O_TRUNC)，瞬间把 500 行宝贵数据清空为 0 字节！随后 sort 启动读了个空文件！安全解法：sort -o data.txt data.txt 或 sort data.txt | sponge data.txt。';
+        return;
+      }
+      if (b24Step === 0) {
+        bar.textContent = 'Step 0 (初始状态)：本例从交互终端运行，fd 0、1、2 起初都连到该终端。';
+        return;
+      }
+      if (b24Cmd === 'good') {
+        bar.textContent = b24Step === 1
+          ? 'Step 1 [解析 > out.log]：Shell 先打开 out.log，通过 dup2() 让 fd 1 (stdout) 指向 out.log（此时 fd 2 仍指 TTY）。'
+          : '✅ Step 2 [解析 2>&1]：让 fd 2 拷贝此刻 fd 1 的指向（即 out.log）→ 最终 stdout 与 stderr 全部汇入 out.log！';
+      } else if (b24Cmd === 'bad') {
+        bar.textContent = b24Step === 1
+          ? 'Step 1 [先解析 2>&1]：此刻 fd 1 仍指向 TTY！所以 fd 2 拷贝了一份 TTY 的指针指向（什么都没改变！）。'
+          : '⚠️ Step 2 [再解析 > out.log]：现在仅把 fd 1 改指 out.log，而 fd 2 早已定格指向 TTY → 结果 stdout 进文件、stderr 依然漏在屏幕上！';
+      } else {
+        bar.textContent = b24Step === 1
+          ? 'Step 1 [解析 > /dev/null]：先让 fd 1 (stdout) 指向数据黑洞 /dev/null。'
+          : '✅ Step 2 [解析 2>&1]：再让 fd 2 (stderr) 拷贝 fd 1 的指向 → 标准输出与错误输出全部静默丢弃！';
+      }
+    }
+
+    function drawCanvasB24() {
+      const canvas = document.getElementById('canvas-b24');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      if (b24Cmd === 'trunc') {
+        // 绘制 sort data.txt > data.txt 截断清空血案时序
+        const padL = 24, padR = 24, bw = (w - padL - padR - 40) / 3;
+        const steps = [
+          { t: '① Shell 先解析 > data.txt', sub: 'open("data.txt", O_TRUNC)', body: '🔥 500 行瞬间变 0 B!', c: '#ff6b6b', bg: 'rgba(255,107,107,0.22)' },
+          { t: '② Shell 再 execve("sort")', sub: 'open("data.txt", O_RDONLY)', body: '读到 0 字节空文件!', c: '#f0b429', bg: 'rgba(240,180,41,0.16)' },
+          { t: '③ 安全替代方案', sub: 'sort -o data.txt data.txt', body: '✅ 或 | sponge data.txt', c: '#4ade80', bg: 'rgba(74,222,128,0.18)' }
+        ];
+        steps.forEach(function (st, i) {
+          const x = padL + i * (bw + 20);
+          drawRoundedRect(ctx, x, 56, bw, 190, 10);
+          ctx.fillStyle = st.bg; ctx.fill();
+          ctx.strokeStyle = st.c; ctx.lineWidth = 2; ctx.stroke();
+
+          ctx.fillStyle = '#ffffff'; ctx.font = '700 11.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+          ctx.fillText(st.t, x + bw / 2, 92);
+          ctx.fillStyle = st.c; ctx.font = '600 10.5px "JetBrains Mono", monospace';
+          ctx.fillText(st.sub, x + bw / 2, 136);
+          ctx.fillStyle = '#ffffff'; ctx.font = '700 12px Inter, sans-serif';
+          ctx.fillText(st.body, x + bw / 2, 186);
+
+          if (i < 2) drawArrow(ctx, x + bw + 2, 150, x + bw + 18, 150, i === 0 ? '#ff6b6b' : '#4ade80', 2);
+        });
+        ctx.fillStyle = '#ff6b6b'; ctx.font = '700 12px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('💥 原因：Shell 总是先于命令执行重定向打开文件，> 携带 O_TRUNC 会当场清空原文件！', w / 2, 282);
+        return;
+      }
+
+      // 左区 fd 表 (4%~34%) | 中间留白 (34%~64%) | 右区 3 个目标节点 (64%~96%)
+      const lX = w * 0.04, lW = w * 0.30;
+      const rX = w * 0.64, rW = w * 0.32;
+
+      ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillStyle = '#58c4dd'; ctx.fillText('进程文件描述符表 (fd)', lX + lW / 2, 22);
+      ctx.fillStyle = '#4ade80'; ctx.fillText('底层目标资源节点', rX + rW / 2, 22);
+
+      // 计算当前步的 fd1 / fd2 指向 (0=TTY, 1=out.log, 2=/dev/null)
+      let t1 = 0, t2 = 0;
+      if (b24Cmd === 'good') {
+        if (b24Step >= 1) t1 = 1;
+        if (b24Step >= 2) t2 = 1;
+      } else if (b24Cmd === 'bad') {
+        if (b24Step >= 1) t2 = 0; // 拷贝当时 fd1 的 TTY
+        if (b24Step >= 2) t1 = 1; // 仅改 fd1 为 out.log
+      } else if (b24Cmd === 'null') {
+        if (b24Step >= 1) t1 = 2;
+        if (b24Step >= 2) t2 = 2;
+      }
+
+      const fds = [
+        { lbl: 'fd 0 (stdin)', c: '#64748b', y: 46 },
+        { lbl: 'fd 1 (stdout)', c: '#58c4dd', y: 128 },
+        { lbl: 'fd 2 (stderr)', c: '#f0b429', y: 210 }
+      ];
+      const targets = [
+        { lbl: 'TTY 终端屏幕', sub: '/dev/pts/0', c: '#58c4dd', y: 46 },
+        { lbl: 'out.log 文件', sub: 'O_WRONLY | O_TRUNC', c: '#4ade80', y: 128 },
+        { lbl: '/dev/null 黑洞', sub: '静默丢弃一切数据', c: '#c084fc', y: 210 }
+      ];
+
+      fds.forEach(function (f) {
+        drawRoundedRect(ctx, lX, f.y, lW, 56, 8);
+        ctx.fillStyle = '#141b26'; ctx.fill();
+        ctx.strokeStyle = f.c; ctx.lineWidth = 1.6; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 11.5px "JetBrains Mono", monospace';
+        ctx.fillText(f.lbl, lX + lW / 2, f.y + 32);
+      });
+
+      targets.forEach(function (tg, i) {
+        const hit = (i === 0 || t1 === i || t2 === i);
+        drawRoundedRect(ctx, rX, tg.y, rW, 56, 8);
+        ctx.fillStyle = hit ? 'rgba(74,222,128,0.14)' : '#0f1622';
+        ctx.fill();
+        ctx.strokeStyle = hit ? tg.c : '#233044';
+        ctx.lineWidth = hit ? 2 : 1.2; ctx.stroke();
+        ctx.fillStyle = hit ? '#ffffff' : '#64748b';
+        ctx.font = '700 11.5px "JetBrains Mono", monospace';
+        ctx.fillText(tg.lbl, rX + rW / 2, tg.y + 24);
+        ctx.fillStyle = hit ? tg.c : '#475569';
+        ctx.font = '600 9.5px "JetBrains Mono", monospace';
+        ctx.fillText(tg.sub, rX + rW / 2, tg.y + 44);
+      });
+
+      // 连线：fd 0 -> TTY (暗灰), fd 1 -> targets[t1] (Cyan), fd 2 -> targets[t2] (Gold)
+      drawArrow(ctx, lX + lW + 4, 74, rX - 4, 66, '#475569', 1.4);
+      drawArrow(ctx, lX + lW + 4, 156, rX - 4, targets[t1].y + 22, '#58c4dd', 2.6);
+      drawArrow(ctx, lX + lW + 4, 238, rX - 4, targets[t2].y + 38, '#f0b429', 2.6);
+    }
+
+    // =========================================================================
+    // MODULE B2.5 Part A: 离线排障 CLI 终端模拟器
+    // =========================================================================
+    const cliPresets = {
+      yes_head: {
+        out: [
+          '$ yes | head -n 5; echo "PIPESTATUS=${PIPESTATUS[*]}"',
+          'y',
+          'y',
+          'y',
+          'y',
+          'y',
+          'PIPESTATUS=141 0'
+        ].join('\n'),
+        exp: '💡 解读：head 读完 5 行退出 (0)，所有读端关闭后，yes 继续写时内核向它发送 SIGPIPE (13)，因此 yes 退出码为 128 + 13 = 141！'
+      },
+      pipefail: {
+        out: [
+          '$ bash -c \'false | true; echo default=$?; set -o pipefail; false | true; echo pipefail=$?\'',
+          'default=0',
+          'pipefail=1'
+        ].join('\n'),
+        exp: '💡 解读：未开 pipefail 时 false 的失败被彻底静默吞掉 ($?=0)；开启 set -o pipefail 后精准返回上游非零错误码 1！'
+      },
+      proc_pipe: {
+        out: "$ sh -c 'readlink /proc/$$/fd/1' | cat\npipe:[84912]",
+        exp: '💡 解读：这条命令把左侧 sh 的 stdout 接到管道。readlink 显示该 fd 的目标 pipe:[编号]，实际编号会变化。'
+      },
+      mkfifo: {
+        out: [
+          '$ mkfifo lesson.fifo && ls -l lesson.fifo && rm lesson.fifo',
+          'prw-r--r-- 1 ubuntu ubuntu 0 Nov 29 22:12 lesson.fifo'
+        ].join('\n'),
+        exp: '💡 解读：首字母 p 代表命名管道（FIFO），大小为 0 字节不占磁盘数据块，可供无亲缘关系的有权限的进程跨终端通信！'
+      }
+    };
+
+    function runCliCmd(key) {
+      const d = cliPresets[key];
+      document.getElementById('cli-output').textContent = d.out;
+      document.getElementById('cli-explain').textContent = d.exp;
+    }
+
+    // =========================================================================
+    // MODULE B2.5 Part B: 安全代码库（字符串数组 + .textContent）
+    // =========================================================================
+    const codeRepo = {
+      mini_pipe_c: [
+        "/* mini_pipe_shell.c - 演示 ls | grep \"[.]md$\"。编译：cc -o mini_pipe mini_pipe_shell.c */",
+        "#include <unistd.h>",
+        "#include <sys/wait.h>",
+        "#include <errno.h>",
+        "#include <stdio.h>",
+        "#include <stdlib.h>",
+        "",
+        "/* 将对应的管道端接到标准 fd，并关闭子进程的多余 fd。 */",
+        "static void connect_end(int pfd[2], int source, int target) {",
+        "    if (dup2(source, target) == -1) { perror(\"dup2\"); _exit(1); }",
+        "    if (pfd[0] != target) close(pfd[0]);",
+        "    if (pfd[1] != target) close(pfd[1]);",
+        "}",
+        "",
+        "static int wait_for(pid_t pid) {",
+        "    int status;",
+        "    while (waitpid(pid, &status, 0) == -1) {",
+        "        if (errno == EINTR) continue;",
+        "        perror(\"waitpid\");",
+        "        return 1;",
+        "    }",
+        "    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);",
+        "    return WEXITSTATUS(status);",
+        "}",
+        "",
+        "int main(void) {",
+        "    int pfd[2];",
+        "    if (pipe(pfd) == -1) { perror(\"pipe\"); return 1; }",
+        "    pid_t left = fork();",
+        "    if (left == -1) { perror(\"fork ls\"); return 1; }",
+        "    if (left == 0) {",
+        "        connect_end(pfd, pfd[1], STDOUT_FILENO);",
+        "        execlp(\"ls\", \"ls\", (char *)NULL);",
+        "        perror(\"execlp ls\"); _exit(127);",
+        "    }",
+        "    pid_t right = fork();",
+        "    if (right == 0) {",
+        "        connect_end(pfd, pfd[0], STDIN_FILENO);",
+        "        execlp(\"grep\", \"grep\", \"[.]md$\", (char *)NULL);",
+        "        perror(\"execlp grep\"); _exit(127);",
+        "    }",
+        "    if (right == -1) perror(\"fork grep\");",
+        "    close(pfd[0]);",
+        "    close(pfd[1]);",
+        "    wait_for(left);",
+        "    /* 与默认 Bash 管道一致，返回末段 grep 的退出状态。 */",
+        "    return right == -1 ? EXIT_FAILURE : wait_for(right);",
+        "}"
+      ].join('\n'),
+      bp_sigpipe_c: [
+        '/* pipe_backpressure_sigpipe.c',
+        ' * 实证：① 查询当前管道容量 (F_GETPIPE_SZ)；② 忽略 SIGPIPE 后捕获 EPIPE',
+        ' * 编译运行：cc -o pipe_test pipe_backpressure_sigpipe.c && ./pipe_test',
+        ' */',
+        '#define _GNU_SOURCE',
+        '#include <fcntl.h>',
+        '#include <signal.h>',
+        '#include <unistd.h>',
+        '#include <stdio.h>',
+        '#include <stdlib.h>',
+        '#include <errno.h>',
+        '#include <string.h>',
+        '',
+        'int main(void) {',
+        '    int pfd[2];',
+        '    if (pipe(pfd) == -1) { perror("pipe"); return EXIT_FAILURE; }',
+        '',
+        '#ifdef F_GETPIPE_SZ',
+        '    int sz = fcntl(pfd[1], F_GETPIPE_SZ);',
+        '    if (sz < 0) { perror("F_GETPIPE_SZ"); return EXIT_FAILURE; }',
+        '    printf("当前管道容量 = %d Bytes (%d KB)\\n", sz, sz / 1024);',
+        '#endif',
+        '',
+        '    /* 忽略 SIGPIPE，观察 write() 返回 -1 与 EPIPE (Broken pipe) */',
+        '    if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) { perror("signal"); return EXIT_FAILURE; }',
+        '    close(pfd[0]); /* 关闭所有读端，制造断管 */',
+        '',
+        '    if (write(pfd[1], "hello", 5) == -1 && errno == EPIPE) {',
+        '        printf("读端关闭后写入失败: errno=%d (%s)\\n", errno, strerror(errno));',
+        '    } else {',
+        '        fputs("expected EPIPE\\n", stderr); return EXIT_FAILURE;',
+        '    }',
+        '    close(pfd[1]);',
+        '    return EXIT_SUCCESS;',
+        '}'
+      ].join('\n'),
+      redir_sh: [
+        "#!/bin/bash",
+        "# 在独立的临时目录里观察重定向、管道状态和同名文件截断。",
+        "set -u",
+        "workdir=$(mktemp -d /tmp/redir-demo.XXXXXXXX) || exit 1",
+        "trap 'rm -rf -- \"$workdir\"' EXIT",
+        "cd -- \"$workdir\" || exit 1",
+        "",
+        "demo_cmd() { echo \"[STDOUT] 正常输出\"; echo \"[STDERR] 错误告警\" >&2; }",
+        "echo '=== 1. 对比两种重定向顺序 ==='",
+        "demo_cmd > good.log 2>&1",
+        "echo 'good.log 收到两路输出：'",
+        "cat good.log",
+        "echo '交换顺序后，stderr 发往原 stdout：'",
+        "demo_cmd 2>&1 > bad.log",
+        "echo 'bad.log 仅收到 stdout：'",
+        "cat bad.log",
+        "",
+        "echo '=== 2. 对比管道状态 ==='",
+        "set +o pipefail",
+        "false | true; echo \"默认 Bash 退出码: $?\"",
+        "set -o pipefail",
+        "false | true; echo \"开启 pipefail 后退出码: $?\"",
+        "",
+        "echo '=== 3. 比较同名重定向与 sort -o ==='",
+        "printf '3\\n1\\n2\\n' > data.txt",
+        "sort data.txt > data.txt",
+        "echo \"同名重定向之后的字节数：$(wc -c < data.txt)\"",
+        "printf '3\\n1\\n2\\n' > data.txt",
+        "sort -o data.txt data.txt",
+        "echo 'sort -o 排序后的内容：'",
+        "cat data.txt"
+      ].join('\n')
+    };
+
+    let currentCodeKey = 'mini_pipe_c';
+
+    function switchCodeTab(key) {
+      currentCodeKey = key;
+      ['mini_pipe_c', 'bp_sigpipe_c', 'redir_sh'].forEach(function (k) {
+        const el = document.getElementById('code-tab-' + k);
+        if (k === key) el.className = 'code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition';
+        else el.className = 'px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200';
+      });
+      document.getElementById('code-display').textContent = codeRepo[key];
+    }
+
+    let copyResetTimer;
+    function copyCurrentCode() {
+      clearTimeout(copyResetTimer);
+      const text = codeRepo[currentCodeKey];
+      const btn = document.getElementById('copy-code-btn');
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        if (!document.execCommand('copy')) throw new Error('copy failed');
+        btn.textContent = '✅ 已复制到剪贴板';
+        btn.className = 'rounded-lg border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-semibold text-accentEmerald transition';
+      } catch (e) {
+        btn.textContent = '⚠️ 请手动选择复制';
+        btn.className = 'rounded-lg border border-accentGold/50 px-3 py-1.5 font-mono text-xs text-accentGold';
+      }
+      document.body.removeChild(ta);
+      copyResetTimer = setTimeout(function () {
+        btn.textContent = '📋 一键复制代码';
+        btn.className = 'rounded-lg border border-accentCyan/40 bg-accentCyan/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/20';
+      }, 2000);
+    }
+
+    // =========================================================================
+    // MODULE B2.5 Part C: 5 题即时判分互动测验
+    // =========================================================================
+    const quizData = [
+      {
+        q: '1. 手写 C 程序实现 ls | grep 时，如果父进程或 grep 进程忘记 close(pfd[1])（关闭多余的管道写端），最直接的后果是什么？',
+        options: [
+          'A. 内核会自动帮我们关闭，程序完全正常退出',
+          'B. 即使 ls 已退出，内核中管道写端引用计数仍大于 0，导致 grep 永远等不到 EOF 而永久阻塞挂死在 read(0)',
+          'C. ls 会立刻收到 SIGSEGV 段错误',
+          'D. 管道缓冲容量会从 64 KB 自动缩小为 0'
+        ],
+        ans: 1,
+        exp: '所有写端都关闭且缓冲已读空时，再读才返回 0 (EOF)。若仍有写端打开又没有新数据，阻塞读将持续等待。'
+      },
+      {
+        q: '2. 关于 本例 Linux 管道的 64 KB 缓冲与 PIPE_BUF (4 KB) 规则，以下哪项描述完全正确？',
+        options: [
+          'A. 写满 64 KB 后新数据会直接覆盖旧数据',
+          'B. 写满 64 KB 时内核自动阻塞上游写进程实现背压；多进程并发写时单次 ≤ 4096 B (PIPE_BUF) 保证原子不交错',
+          'C. 管道数据必须先落盘写入 /tmp 才能被下游读到',
+          'D. 只有超过 64 KB 的写入才是原子的'
+        ],
+        ans: 1,
+        exp: '本例 64 KB 的阻塞管道提供天然背压（写满阻塞写者、读空阻塞读者），且 Linux 保证单次写入 ≤ PIPE_BUF (4096 B) 在多写者并发下绝不穿插撕裂。'
+      },
+      {
+        q: '3. 执行 yes | head -n 5 后，通过 echo "${PIPESTATUS[*]}" 看到输出为 "141 0"，其中 141 代表什么？',
+        options: [
+          'A. yes 一共输出了 141 行 y',
+          'B. head 读满 5 行关闭读端后，内核向继续写入的 yes 发送了 SIGPIPE (信号 13)，进程被信号终止的退出码为 128 + 13 = 141',
+          'C. head 运行耗时 141 毫秒',
+          'D. 管道内部发生了 141 次内存缺页中断'
+        ],
+        ans: 1,
+        exp: '断管后继续 write() 会触发 SIGPIPE (13)，默认动作是立即终止进程，Shell 将被信号 N 杀死的退出码记为 128 + N = 141。'
+      },
+      {
+        q: '4. 在定时备份脚本中执行 pg_dump db | gzip > backup.gz，若未开启 set -o pipefail，当 pg_dump 报错（退出码 1）而 gzip 正常压缩空流（退出码 0）时，整条命令的 $? 是多少？',
+        options: [
+          'A. 1',
+          'B. 141',
+          'C. 0（上游报错被静默吞掉！）',
+          'D. -1'
+        ],
+        ans: 2,
+        exp: '默认 Bash 管道仅以最后一个命令的退出码作为 $?，因此极易静默吞掉上游备份失败；开启 set -o pipefail 后，此例的管道状态为 1。'
+      },
+      {
+        q: '5. 假设输出原先连接终端，关于命令 cmd 2>&1 > out.log 与 sort data.txt > data.txt 的真实执行结果，以下哪项完全正确？',
+        options: [
+          'A. cmd 2>&1 > out.log 会把标准输出和错误输出全部写入 out.log',
+          'B. cmd 2>&1 > out.log 会使 stdout 进入 out.log、stderr 仍输出到终端；sort data.txt > data.txt 会先被 Shell 用 O_TRUNC 清空文件导致原数据丢失',
+          'C. sort data.txt > data.txt 会等 sort 排完序后再安全覆盖原文件',
+          'D. 重定向符号是严格从右到左解析的'
+        ],
+        ans: 1,
+        exp: 'Shell 从左到右解析重定向：2>&1 > out.log 先让 fd 2 拷贝当时 fd 1 的终端指向，再改 fd 1 指文件；而 > 同名文件会在命令启动前立刻 O_TRUNC 清空原文件！'
+      }
+    ];
+
+    const quizAnswered = {};
+
+    function renderQuiz() {
+      const container = document.getElementById('quiz-container');
+      container.innerHTML = '';
+      quizData.forEach(function (item, qIdx) {
+        const card = document.createElement('div');
+        card.className = 'rounded-xl border border-borderDark bg-cardDark p-4';
+
+        const qTitle = document.createElement('div');
+        qTitle.className = 'mb-3 text-sm font-semibold text-white';
+        qTitle.textContent = item.q;
+        card.appendChild(qTitle);
+
+        const optsWrap = document.createElement('div');
+        optsWrap.className = 'space-y-2';
+
+        const fb = document.createElement('div');
+        fb.className = 'mt-3 hidden rounded-lg border p-3 text-xs leading-relaxed';
+
+        item.options.forEach(function (optText, oIdx) {
+          const btn = document.createElement('button');
+          btn.className = 'w-full rounded-lg border border-borderDark bg-panelDark px-3.5 py-2.5 text-left text-xs text-gray-300 transition hover:border-accentCyan/60 hover:text-white';
+          btn.textContent = optText;
+          btn.onclick = function () {
+            if (quizAnswered[qIdx] !== undefined) return;
+            quizAnswered[qIdx] = (oIdx === item.ans);
+
+            const siblings = optsWrap.querySelectorAll('button');
+            siblings.forEach(function (b, bi) {
+              b.disabled = true;
+              if (bi === item.ans) {
+                b.className = 'w-full rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentEmerald';
+              } else if (bi === oIdx && oIdx !== item.ans) {
+                b.className = 'w-full rounded-lg border border-accentCoral bg-accentCoral/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentCoral';
+              } else {
+                b.className = 'w-full rounded-lg border border-borderDark/60 bg-panelDark/50 px-3.5 py-2.5 text-left text-xs text-gray-500';
+              }
+            });
+
+            fb.classList.remove('hidden');
+            if (oIdx === item.ans) {
+              fb.className = 'mt-3 rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-3 text-xs leading-relaxed text-emerald-200';
+              fb.textContent = '✅ 回答正确！' + item.exp;
+            } else {
+              fb.className = 'mt-3 rounded-lg border border-accentCoral/40 bg-accentCoral/10 p-3 text-xs leading-relaxed text-red-200';
+              fb.textContent = '❌ 回答有误。解析：' + item.exp;
+            }
+
+            const score = Object.values(quizAnswered).filter(Boolean).length;
+            const scoreBadge = document.getElementById('quiz-score-badge');
+            scoreBadge.textContent = '得分: ' + score + ' / ' + quizData.length;
+            if (score === quizData.length) {
+              scoreBadge.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3.5 py-1 font-mono text-xs font-bold text-accentEmerald';
+            }
+          };
+          optsWrap.appendChild(btn);
+        });
+
+        card.appendChild(optsWrap);
+        card.appendChild(fb);
+        container.appendChild(card);
+      });
+    }
+
+    // =========================================================================
+    // 主动画循环、定时背压模拟与 DOMContentLoaded 全量初始化
+    // =========================================================================
+    function animateLoop() {
+      b21Phase = (b21Phase + 1.4) % 100;
+      if (b21Step === 4) {
+        drawCanvasB21();
+      }
+      requestAnimationFrame(animateLoop);
+    }
+
+    function redrawAllCanvases() {
+      drawCanvasB21();
+      renderB22Ring();
+      drawCanvasB23();
+      drawCanvasB24();
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+      setB21Step(1);
+      onB22Slider();
+      stepB22Ring();
+      drawCanvasB23();
+      setPipefailMode(false);
+      setB24Step(2, false);
+      runCliCmd('yes_head');
+      switchCodeTab('mini_pipe_c');
+      renderQuiz();
+      updateMissionUI();
+      redrawAllCanvases();
+      requestAnimationFrame(animateLoop);
+
+      // 每 50ms 推进一次 64 KB 环形缓冲区实时背压模拟
+      setInterval(function () {
+        stepB22Ring();
+      }, 50);
+
+      window.addEventListener('resize', function () {
+        redrawAllCanvases();
+      });
+    });
+  </script>
+</body>
+</html>

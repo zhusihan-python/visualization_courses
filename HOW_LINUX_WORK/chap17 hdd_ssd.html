@@ -1,0 +1,2099 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>L17：HDD 机械物理、通用块层与 SSD | How Linux Works 可视化互动课程终章</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            bgDark: '#0d1117',
+            cardDark: '#141b26',
+            panelDark: '#0f1622',
+            termDark: '#070a0f',
+            borderDark: '#233044',
+            accentCyan: '#58c4dd',
+            accentGold: '#f0b429',
+            accentEmerald: '#4ade80',
+            accentCoral: '#ff6b6b',
+            accentViolet: '#c084fc'
+          },
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+            mono: ['JetBrains Mono', 'Fira Code', 'Consolas', 'ui-monospace', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      background-color: #0d1117;
+      color: #c9d1d9;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: #0d1117; }
+    ::-webkit-scrollbar-thumb { background: #233044; border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: #334663; }
+
+    .glow-cyan { box-shadow: 0 0 18px rgba(88, 196, 221, 0.16); }
+    .glow-gold { box-shadow: 0 0 18px rgba(240, 180, 41, 0.16); }
+    .glow-emerald { box-shadow: 0 0 18px rgba(74, 222, 128, 0.18); }
+    .glow-violet { box-shadow: 0 0 18px rgba(192, 132, 252, 0.16); }
+    .glow-coral { box-shadow: 0 0 18px rgba(255, 107, 107, 0.18); }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.25); }
+    }
+    .pulse-dot { animation: pulseDot 2s cubic-bezier(0.4, 0, 0.6, 1) infinite; }
+    canvas { display: block; width: 100%; min-width: 800px; }
+    .tab-btn-active {
+      background-color: rgba(88, 196, 221, 0.16);
+      border-color: #58c4dd;
+      color: #58c4dd;
+    }
+    .code-tab-active {
+      background-color: #141b26;
+      color: #58c4dd;
+      border-bottom: 2px solid #58c4dd;
+    }
+    input[type="range"] { accent-color: #58c4dd; }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-accentCyan/30 selection:text-white">
+
+  <!-- ===================================================================== -->
+  <!-- 1. 吸顶导航栏 (Sticky Header)                                          -->
+  <!-- ===================================================================== -->
+  <header class="sticky top-0 z-50 border-b border-borderDark bg-bgDark/90 backdrop-blur-md">
+    <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+      <div class="flex items-center gap-3">
+        <span class="rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-2.5 py-0.5 font-mono text-xs font-bold tracking-wider text-accentEmerald">
+          CHAPTER 17 · 终章
+        </span>
+        <span class="text-sm font-bold text-white sm:text-base">
+          HDD 机械物理、通用块层与 SSD
+        </span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 sm:gap-4">
+        <nav class="hidden items-center gap-3 text-xs font-medium text-gray-400 md:flex">
+          <a href="#sec-17-1" class="transition hover:text-accentCyan">17.1 HDD物理</a>
+          <a href="#sec-17-2" class="transition hover:text-accentCyan">17.2 io.c曲线</a>
+          <a href="#sec-17-3" class="transition hover:text-accentCyan">17.3 通用块层</a>
+          <a href="#sec-17-4" class="transition hover:text-accentCyan">17.4 HDD vs SSD</a>
+          <a href="#sec-17-5" class="transition hover:text-accentCyan">17.5 实战与毕业</a>
+        </nav>
+        <div id="header-mission-pill" class="flex items-center gap-1.5 rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold transition-all duration-300">
+          <span id="header-mission-dot" class="h-2 w-2 rounded-full bg-accentGold"></span>
+          <span id="header-mission-text">实验任务: 0 / 3</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ===================================================================== -->
+  <!-- 2. 首屏概览区 (Hero Section)                                           -->
+  <!-- ===================================================================== -->
+  <section class="relative overflow-hidden border-b border-borderDark bg-gradient-to-b from-[#111927] via-bgDark to-bgDark">
+    <div class="pointer-events-none absolute -left-24 -top-24 h-80 w-80 rounded-full bg-accentCoral/10 blur-3xl"></div>
+    <div class="pointer-events-none absolute -right-24 top-10 h-80 w-80 rounded-full bg-accentEmerald/10 blur-3xl"></div>
+
+    <div class="relative mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16">
+      <div class="mb-4 inline-flex items-center gap-2 rounded-full border border-borderDark bg-cardDark/80 px-3.5 py-1.5 font-mono text-xs text-accentEmerald">
+        <span class="pulse-dot h-2 w-2 rounded-full bg-accentEmerald"></span>
+        <span>HOW LINUX WORKS · 全课程终章（对应原书第 8 章：外部存储器）</span>
+      </div>
+
+      <h1 class="mb-4 text-3xl font-extrabold tracking-tight text-white sm:text-4xl lg:text-5xl">
+        HDD 机械物理、通用块层与 SSD
+        <span class="mt-2 block bg-gradient-to-r from-accentCoral via-accentGold to-accentEmerald bg-clip-text text-xl font-bold text-transparent sm:text-2xl lg:text-3xl">
+          —— 为什么随机小 I/O 会拖垮硬盘，以及内核如何拯救吞吐量？
+        </span>
+      </h1>
+      <p class="mb-8 max-w-3xl text-sm leading-relaxed text-gray-300 sm:text-base">
+        穿透了进程、调度、虚拟内存、CPU 缓存与文件系统，我们终于抵达计算机系统的最底层底座——<strong>外部存储器</strong>。为什么同样的 64 MB 数据，4 KB 随机读能把机械硬盘拖垮到 1 MB/s，而改为缓冲顺序读取或换上 SSD 就能瞬间起飞？让我们用 4 组高分屏物理与性能实验室，为全部 17 讲画上硬核句号！
+      </p>
+
+      <!-- 4 张 KPI 黄金胶囊卡片 -->
+      <div class="mb-8 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="glow-coral rounded-xl border border-accentCoral/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentCoral">Mechanical Bottleneck</div>
+          <div class="text-lg font-bold text-white">示例中机械等待占 95% 以上</div>
+          <p class="mt-1 text-xs text-gray-400">小块随机读时，移动磁头和等待目标扇区转到位通常占大部分时间</p>
+        </div>
+        <div class="glow-gold rounded-xl border border-accentGold/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentGold">io.c Inflection Point</div>
+          <div class="text-lg font-bold text-white">大块顺序读趋于平稳</div>
+          <p class="mt-1 text-xs text-gray-400">本例中，直接 I/O 的顺序读在 1 MiB 附近接近 128 MiB/s</p>
+        </div>
+        <div class="glow-violet rounded-xl border border-accentViolet/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentViolet">Linux I/O</div>
+          <div class="text-lg font-bold text-white">排序 + 合并 + 预读</div>
+          <p class="mt-1 text-xs text-gray-400">块层可合并相邻请求，缓冲读取可通过预读提前把后续文件页放进缓存</p>
+        </div>
+        <div class="glow-emerald rounded-xl border border-accentEmerald/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentEmerald">Flash Revolution</div>
+          <div class="text-lg font-bold text-white">SSD 随机读延迟低</div>
+          <p class="mt-1 text-xs text-gray-400">纯电子闪存彻底消除机械寻道，但具备“页写块擦”与高负载调度开销特性</p>
+        </div>
+      </div>
+
+      <!-- 5 步快速导航条 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark/90 p-3">
+        <div class="mb-2 flex items-center justify-between px-1">
+          <span class="font-mono text-xs text-gray-400">终章探索路线（点击直达对应实验模块）</span>
+          <span class="font-mono text-xs text-accentCyan">4 个高分屏画布 · 3 项自动通关任务 · 17 讲毕业地图</span>
+        </div>
+        <div class="grid grid-cols-2 gap-2 sm:grid-cols-5">
+          <a href="#sec-17-1" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCoral/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCoral/15 font-mono font-bold text-accentCoral">1</span>
+            <span class="truncate text-gray-200 group-hover:text-white">HDD 机械盘片</span>
+          </a>
+          <a href="#sec-17-2" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentGold/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentGold/15 font-mono font-bold text-accentGold">2</span>
+            <span class="truncate text-gray-200 group-hover:text-white">io.c 性能曲线</span>
+          </a>
+          <a href="#sec-17-3" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentViolet/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentViolet/15 font-mono font-bold text-accentViolet">3</span>
+            <span class="truncate text-gray-200 group-hover:text-white">通用块层与预读</span>
+          </a>
+          <a href="#sec-17-4" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentEmerald/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentEmerald/15 font-mono font-bold text-accentEmerald">4</span>
+            <span class="truncate text-gray-200 group-hover:text-white">HDD vs SSD</span>
+          </a>
+          <a href="#sec-17-5" class="col-span-2 group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCyan/60 sm:col-span-1">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCyan/15 font-mono font-bold text-accentCyan">5</span>
+            <span class="truncate text-gray-200 group-hover:text-white">实战与 17 讲地图</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- 主体实验模块容器                                                        -->
+  <!-- ===================================================================== -->
+  <main class="mx-auto max-w-6xl space-y-10 px-4 py-10 sm:px-6">
+
+    <!-- =================================================================== -->
+    <!-- Module 17.1: HDD 机械物理与寻道耗时实验室（原书 8.1 ~ 8.2）            -->
+    <!-- =================================================================== -->
+    <section id="sec-17-1" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentCoral/15 px-2 py-0.5 font-mono text-xs font-bold text-accentCoral">MODULE 17.1</span>
+          <span class="font-mono text-xs text-gray-400">原书 8.1 ~ 8.2 节 · 图 8-1 ~ 图 8-7</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">HDD 机械物理与寻道耗时实验室</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          HDD 以<strong>扇区（512 B 或 4 KB）</strong>为单位读写。磁头固定在摆臂上沿半径寻道，盘片高速旋转把目标扇区转到磁头下方。切换下方 3 种访问模式，比较三种请求方式。时间为简化模型的示例值；拆分模式假设下一条请求到达时错过了相邻扇区。
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Canvas (左 4%~52% 旋转 24 扇区盘片 | 留白 52%~60% | 右 60%~96% 耗时拆解时间轴) -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap gap-2">
+            <button id="m171-m-seq1" onclick="setM171Mode('seq1')" class="rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3 py-2 text-xs font-bold text-accentEmerald transition">
+              ✅ 连续单次大 I/O (扇区 0→1→2 · ~5.2ms)
+            </button>
+            <button id="m171-m-seq3" onclick="setM171Mode('seq3')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentGold">
+              ⚠️ 连续拆分 3 次小 I/O (0, 1, 2 · ~16.8ms)
+            </button>
+            <button id="m171-m-rand" onclick="setM171Mode('rand')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentCoral">
+              ❌ 随机离散 I/O (0→11→23 · ~26.4ms)
+            </button>
+          </div>
+          <button onclick="replayM171()" class="rounded-lg border border-accentCyan/50 bg-accentCyan/15 px-3 py-2 font-mono text-xs font-bold text-accentCyan transition hover:bg-accentCyan/25 active:scale-95">
+            ↺ 重新播放动画
+          </button>
+        </div>
+
+        <!-- Canvas #1 -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-17-1" class="h-[340px]"></canvas>
+        </div>
+
+        <!-- 实时统计卡片 -->
+        <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3 font-mono text-xs">
+          <div class="rounded-lg border border-borderDark bg-cardDark p-3">
+            <div class="text-[11px] text-gray-400">电子处理耗时（发请求+传数据）</div>
+            <div id="m171-stat-elec" class="mt-1 text-base font-bold text-accentCyan">0.20 ms (3.8%)</div>
+          </div>
+          <div class="rounded-lg border border-borderDark bg-cardDark p-3">
+            <div class="text-[11px] text-gray-400">机械处理占比（摆臂+盘片旋转）</div>
+            <div id="m171-stat-mech" class="mt-1 text-base font-bold text-accentCoral">5.00 ms (96.2%)</div>
+          </div>
+          <div class="rounded-lg border border-borderDark bg-cardDark p-3">
+            <div class="text-[11px] text-gray-400">访问方式 / 总耗时</div>
+            <div id="m171-stat-seek" class="mt-1 text-base font-bold text-accentGold">1 次寻道 · 共 5.2 ms</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Part B: HDD 编写高性能程序的 3 条黄金法则卡片 -->
+      <div class="mb-5 grid grid-cols-1 gap-3 md:grid-cols-3">
+        <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-4">
+          <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">法则 ① · 连续或相近存放</div>
+          <p class="text-xs leading-relaxed text-gray-300">尽量将同一文件的数据存放在磁盘上连续或相邻的物理扇区，避免磁头在内外圈之间来回剧烈摆动。</p>
+        </div>
+        <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-4">
+          <div class="mb-1 font-mono text-xs font-bold text-accentCyan">法则 ② · 合并连续 I/O 请求</div>
+          <p class="text-xs leading-relaxed text-gray-300">把针对连续区域的多次碎小请求汇集成一次大请求，防止错过盘片旋转周期白白多等一整圈！</p>
+        </div>
+        <div class="rounded-xl border border-accentGold/30 bg-panelDark p-4">
+          <div class="mb-1 font-mono text-xs font-bold text-accentGold">法则 ③ · 顺序大块访问</div>
+          <p class="text-xs leading-relaxed text-gray-300">连续读写时，适当增大请求能摊薄每次定位和提交的开销。</p>
+        </div>
+      </div>
+
+      <!-- 随堂任务 1 -->
+      <div id="mission-1-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">1</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #1：对比连续单次大 I/O 与随机离散寻道</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请在上方分别切换体验「<strong>✅ 连续单次大 I/O (5.2ms)</strong>」与「<strong>❌ 随机离散 I/O (26.4ms)</strong>」，观察 5 倍延迟差距！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m1-step-a" class="text-gray-400">○ ① 体验连续单次大 I/O (扇区 0→1→2)</span>
+              <span id="m1-step-b" class="text-gray-400">○ ② 体验随机离散 I/O (扇区 0→11→23)</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-1-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 17.2: io.c 性能示意曲线与 O_DIRECT 故障诊所（原书 8.3~8.6,8.10）-->
+    <!-- =================================================================== -->
+    <section id="sec-17-2" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentGold/15 px-2 py-0.5 font-mono text-xs font-bold text-accentGold">MODULE 17.2</span>
+          <span class="font-mono text-xs text-gray-400">原书 8.3 ~ 8.6, 8.10 节 · 图 8-8 ~ 8-17 &amp; io.c</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">io.c 性能示意曲线与 O_DIRECT 故障诊所</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          图中用示例数值比较总计 64 MiB 的直接 I/O 与缓冲 I/O，耗时由数据量除以吞吐量得到。拖动滑块，观察小块随机访问和大块顺序访问的差别。页末 Linux 示例可在本机测量，写入用时包含最后的同步。
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Canvas 折线图 + 复选框 + 块大小滑块 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <!-- 读/写切换 -->
+          <div class="flex gap-2">
+            <button id="m172-rw-r" onclick="setM172RW('r')" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-1.5 font-mono text-xs font-bold transition">读取 (r)</button>
+            <button id="m172-rw-w" onclick="setM172RW('w')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentGold">写入 (w)</button>
+          </div>
+
+          <!-- 3 条曲线叠加复选框 -->
+          <div class="flex flex-wrap items-center gap-4 font-mono text-xs">
+            <label class="flex cursor-pointer items-center gap-1.5 text-accentCyan">
+              <input id="m172-cb-seqoff" type="checkbox" checked onchange="syncM172()" class="h-3.5 w-3.5" />
+              <span>顺序 + O_DIRECT</span>
+            </label>
+            <label class="flex cursor-pointer items-center gap-1.5 text-accentCoral">
+              <input id="m172-cb-randoff" type="checkbox" checked onchange="syncM172()" class="h-3.5 w-3.5" />
+              <span>随机 + O_DIRECT</span>
+            </label>
+            <label class="flex cursor-pointer items-center gap-1.5 text-accentEmerald">
+              <input id="m172-cb-seqon" type="checkbox" onchange="syncM172()" class="h-3.5 w-3.5" />
+              <span>顺序 + 缓冲 I/O</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- 单次 I/O 块大小滑块 -->
+        <div class="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-borderDark bg-cardDark px-3.5 py-2.5">
+          <label for="m172-bs-slider" class="shrink-0 font-mono text-xs text-gray-300">单次 I/O 块大小 (2<sup>x</sup> KiB):</label>
+          <input id="m172-bs-slider" type="range" min="0" max="10" step="1" value="0" oninput="syncM172()" class="flex-1 cursor-pointer" />
+          <span id="m172-bs-val" class="w-28 text-right font-mono text-xs font-bold text-accentGold">4 KiB (2<sup>2</sup>)</span>
+        </div>
+
+        <!-- Canvas #2 -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-17-2" class="h-[310px]"></canvas>
+        </div>
+
+        <!-- 实时数值与 64MB 耗时对比条 -->
+        <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3 font-mono text-xs">
+          <div class="rounded-lg border border-accentCyan/30 bg-cardDark p-3">
+            <div class="text-[11px] text-accentCyan">顺序 + O_DIRECT</div>
+            <div id="m172-v-seqoff" class="mt-1 text-base font-bold text-white">32.5 MiB/s · 1.97s</div>
+          </div>
+          <div class="rounded-lg border border-accentCoral/30 bg-cardDark p-3">
+            <div class="text-[11px] text-accentCoral">随机 + O_DIRECT</div>
+            <div id="m172-v-randoff" class="mt-1 text-base font-bold text-white">1.2 MiB/s · 53.3s</div>
+          </div>
+          <div class="rounded-lg border border-accentEmerald/30 bg-cardDark p-3">
+            <div class="text-[11px] text-accentEmerald">顺序 + 缓冲 I/O</div>
+            <div id="m172-v-seqon" class="mt-1 text-base font-bold text-white">124.0 MiB/s · 0.52s</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Part B: O_DIRECT 内存对齐故障注入诊所 -->
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part B · io.c 的直接 I/O 读写与对齐实验</h3>
+            <p class="text-xs text-gray-400">使用 <span class="font-mono text-white">O_DIRECT</span> 进行直接 I/O 时，缓冲区地址、文件偏移和请求长度要满足目标的对齐要求。本实验假设三者均按 4096 B 对齐，不满足时返回 EINVAL。</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button onclick="injectOdirectFault()" class="rounded-lg border border-accentCoral bg-accentCoral/20 px-3 py-1.5 font-mono text-xs font-bold text-white shadow hover:bg-accentCoral/35 active:scale-95">
+              ⚡ 故障注入：模拟未对齐的缓冲区地址
+            </button>
+            <button id="m172-fix" disabled onclick="fixOdirectFault()" class="rounded-lg border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-bold text-accentEmerald hover:bg-accentEmerald/25">
+              ✅ 恢复扇区对齐
+            </button>
+          </div>
+        </div>
+
+        <div class="mb-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4 font-mono text-[11px]">
+          <div class="rounded-lg border border-borderDark bg-cardDark p-2.5"><span class="font-bold text-accentCyan">O_DIRECT</span><div class="mt-0.5 font-sans text-gray-400">绕过页缓存，块层仍可拆分或合并请求</div></div>
+          <div class="rounded-lg border border-borderDark bg-cardDark p-2.5"><span class="font-bold text-accentViolet">mkstemp()</span><div class="mt-0.5 font-sans text-gray-400">在当前文件系统新建测试用的临时文件</div></div>
+          <div class="rounded-lg border border-borderDark bg-cardDark p-2.5"><span class="font-bold text-accentGold">posix_memalign()</span><div class="mt-0.5 font-sans text-gray-400">示例以 4096 B 对齐分配缓冲区</div></div>
+          <div class="rounded-lg border border-borderDark bg-cardDark p-2.5"><span class="font-bold text-accentEmerald">fdatasync(fd)</span><div class="mt-0.5 font-sans text-gray-400">写入测试结束时等待文件数据同步</div></div>
+        </div>
+
+        <div id="m172-fault-box" class="rounded-lg border border-accentEmerald/40 bg-termDark p-3 font-mono text-xs leading-relaxed text-emerald-200">
+          ✅ [正常对齐] posix_memalign(&amp;buf, 4096, 4096) → buf = 0x55a1c0204000 (4096 B 整数倍) → read()/write() 成功执行！
+        </div>
+      </div>
+
+      <!-- 随堂任务 2 -->
+      <div id="mission-2-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">2</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #2：观察大块顺序读与 O_DIRECT 对齐红线</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请同时勾选 <strong>全部 3 条曲线</strong>，将单次块大小滑至 <strong>≥ 1024 KiB</strong>，并在诊所中触发一次 <strong>O_DIRECT 对齐故障</strong>！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m2-step-a" class="text-gray-400">○ ① 同时勾选 3 条曲线对比</span>
+              <span id="m2-step-b" class="text-gray-400">○ ② 块大小滑至 ≥ 1024 KiB 观察吞吐趋稳</span>
+              <span id="m2-step-c" class="text-gray-400">○ ③ 触发 O_DIRECT EINVAL 对齐故障</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-2-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/3)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 17.3: 块层调度与页缓存预读（原书 8.7 ~ 8.9）        -->
+    <!-- =================================================================== -->
+    <section id="sec-17-3" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentViolet/15 px-2 py-0.5 font-mono text-xs font-bold text-accentViolet">MODULE 17.3</span>
+          <span class="font-mono text-xs text-gray-400">原书 8.7 ~ 8.9 节 · 图 8-12 ~ 图 8-15</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">块层调度与页缓存预读</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          有多个兼容的 I/O 请求等待下发时，<strong>块层可以合并相邻请求，调度器可以调整下发顺序</strong>。常规缓冲读取还可借助<strong>页缓存预读</strong>提前取回后续文件页。两个演示分别展示这些效果。
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Canvas 双模式交互剧场 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap gap-2">
+            <button id="m173-tab-sched" onclick="setM173Tab('sched')" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-2 text-xs font-semibold transition">
+              🔀 Tab 1：I/O 调度器（排序 + 合并，图 8-13）
+            </button>
+            <button id="m173-tab-ra" onclick="setM173Tab('ra')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentEmerald">
+              🔮 Tab 2：预读机制（Read-ahead，图 8-14/8-15）
+            </button>
+          </div>
+
+          <!-- Tab 1 控制按钮 -->
+          <div id="m173-ctrl-sched" class="flex flex-wrap gap-1.5">
+            <button onclick="setM173SchedMode('raw')" id="m173-sm-raw" class="tab-btn-active rounded border border-accentCyan px-2.5 py-1.5 font-mono text-xs font-semibold">原始乱序 (5次)</button>
+            <button onclick="setM173SchedMode('merge')" id="m173-sm-merge" class="rounded border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs text-gray-300 hover:border-accentGold">▶ 仅合并</button>
+            <button onclick="setM173SchedMode('sort')" id="m173-sm-sort" class="rounded border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs text-gray-300 hover:border-accentViolet">▶ 仅排序</button>
+            <button onclick="setM173SchedMode('both')" id="m173-sm-both" class="rounded border border-accentEmerald/60 bg-accentEmerald/15 px-2.5 py-1.5 font-mono text-xs font-bold text-accentEmerald hover:bg-accentEmerald/25">▶ 排序并合并</button>
+          </div>
+
+          <!-- Tab 2 控制按钮 -->
+          <div id="m173-ctrl-ra" class="hidden flex-wrap gap-1.5">
+            <button onclick="setM173RaStep(1)" id="m173-ra-1" class="tab-btn-active rounded border border-accentCyan px-2.5 py-1.5 font-mono text-xs">① 读 0~2</button>
+            <button onclick="setM173RaStep(2)" id="m173-ra-2" class="rounded border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs text-gray-300">② 顺带预读 3~5</button>
+            <button onclick="setM173RaStep(3)" id="m173-ra-3" class="rounded border border-accentEmerald/50 bg-accentEmerald/10 px-2.5 py-1.5 font-mono text-xs font-bold text-accentEmerald">③ 读 3~5 命中!</button>
+            <button onclick="setM173RaStep(4)" id="m173-ra-4" class="rounded border border-accentCoral/60 bg-accentCoral/15 px-2.5 py-1.5 font-mono text-xs font-bold text-accentCoral">⚡ 切换为随机访问</button>
+          </div>
+        </div>
+
+        <!-- Canvas #3 -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-17-3" class="h-[310px]"></canvas>
+        </div>
+
+        <div id="m173-desc-bar" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300"></div>
+      </div>
+
+      <!-- Part B: iostat -x 真实统计对照卡 -->
+      <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <div class="rounded-xl border border-accentCoral/35 bg-panelDark p-4 font-mono text-xs">
+          <div class="mb-2 flex items-center justify-between">
+            <span class="font-bold text-accentCoral">4 KiB 顺序直接读 · iostat 样本</span>
+            <span class="rounded bg-accentCoral/15 px-2 py-0.5 text-[10px] text-accentCoral">样本 A</span>
+          </div>
+          <div class="grid grid-cols-2 gap-2 text-[11px]">
+            <div class="rounded bg-termDark p-2"><span class="text-gray-500">r/s (每秒读请求):</span> <strong class="text-white">8,487.0</strong></div>
+            <div class="rounded bg-termDark p-2"><span class="text-gray-500">rrqm/s (读合并):</span> <strong class="text-accentCoral">0.00</strong></div>
+            <div class="rounded bg-termDark p-2"><span class="text-gray-500">avgrq-sz (扇区):</span> <strong class="text-accentGold">8.0 (4KB)</strong></div>
+            <div class="rounded bg-termDark p-2"><span class="text-gray-500">磁盘忙时 %util:</span> <strong class="text-accentCoral">97.6%</strong></div>
+          </div>
+        </div>
+
+        <div class="rounded-xl border border-accentEmerald/35 bg-panelDark p-4 font-mono text-xs">
+          <div class="mb-2 flex items-center justify-between">
+            <span class="font-bold text-accentEmerald">4 KiB 顺序缓冲读 · iostat 样本</span>
+            <span class="rounded bg-accentEmerald/15 px-2 py-0.5 text-[10px] text-accentEmerald">样本 B</span>
+          </div>
+          <div class="grid grid-cols-2 gap-2 text-[11px]">
+            <div class="rounded bg-termDark p-2"><span class="text-gray-500">r/s (大幅削减):</span> <strong class="text-accentEmerald">536.0</strong></div>
+            <div class="rounded bg-termDark p-2"><span class="text-gray-500">读合并 rrqm/s:</span> <strong class="text-accentEmerald">0.00</strong></div>
+            <div class="rounded bg-termDark p-2"><span class="text-gray-500">avgrq-sz (暴涨):</span> <strong class="text-accentEmerald">249.3 (125KB)</strong></div>
+            <div class="rounded bg-termDark p-2"><span class="text-gray-500">吞吐 rkB/s:</span> <strong class="text-accentEmerald">66,808 KiB/s</strong></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 17.4: HDD vs SSD 架构对决与选型诊断器（原书 8.11 ~ 8.12）       -->
+    <!-- =================================================================== -->
+    <section id="sec-17-4" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentEmerald/15 px-2 py-0.5 font-mono text-xs font-bold text-accentEmerald">MODULE 17.4</span>
+          <span class="font-mono text-xs text-gray-400">原书 8.11 ~ 8.12 节 · 图 8-23 ~ 8-40</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">HDD vs SSD 架构对决与选型诊断器</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          SSD 彻底消灭了机械寻道与旋转延迟，只靠纯电子电路即可随机访问任意位置。但 SSD 也并非银弹：它存在<strong>“页写、块擦”</strong>的独特闪存物理特性，且在大块写入时，传统的 I/O 调度器排队开销甚至可能反成拖累！
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Canvas 左右对决 (左 HDD 4%~47% | 留白 47%~53% | 右 SSD 53%~96%) -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap gap-2">
+            <button id="m174-wl-rand4k" onclick="setM174Workload('rand4k')" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-2 text-xs font-bold transition">
+              ⚡ 4 KB 随机读（百倍差距!）
+            </button>
+            <button id="m174-wl-seq1m" onclick="setM174Workload('seq1m')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentEmerald">
+              🚀 1 MB 顺序读（带宽对比）
+            </button>
+            <button id="m174-wl-overwrite" onclick="setM174Workload('overwrite')" class="rounded-lg border border-accentGold/50 bg-accentGold/10 px-3 py-2 text-xs font-bold text-accentGold transition hover:bg-accentGold/20">
+              🧬 同一逻辑地址覆写（SSD 页写块擦与 FTL/GC）
+            </button>
+          </div>
+          <span id="m174-badge" class="rounded-full border border-accentEmerald/40 bg-accentEmerald/10 px-3 py-1 font-mono text-xs font-bold text-accentEmerald">
+            单请求示例：SSD 随机读延迟约为 HDD 的 1/100
+          </span>
+        </div>
+
+        <!-- Canvas #4 -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-17-4" class="h-[320px]"></canvas>
+        </div>
+
+        <div id="m174-desc-bar" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300"></div>
+      </div>
+
+      <!-- Part B: 4 场景存储与调度策略选型器 -->
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part B · 4 大生产场景存储介质与 Linux I/O 调度器选型器</h3>
+          <div class="flex flex-wrap gap-2">
+            <button id="m174-sc-oltp" onclick="selectStorageScenario('oltp')" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-1.5 text-xs font-semibold transition">高并发 OLTP 数据库</button>
+            <button id="m174-sc-archive" onclick="selectStorageScenario('archive')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 text-xs font-semibold text-gray-300 transition hover:border-accentGold">监控录像/冷备归档</button>
+            <button id="m174-sc-build" onclick="selectStorageScenario('build')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 text-xs font-semibold text-gray-300 transition hover:border-accentEmerald">编译构建/容器根盘</button>
+            <button id="m174-sc-boot" onclick="selectStorageScenario('boot')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 text-xs font-semibold text-gray-300 transition hover:border-accentViolet">系统启动盘</button>
+          </div>
+        </div>
+        <div id="m174-advisor-box" class="grid grid-cols-1 gap-3 md:grid-cols-3"></div>
+      </div>
+
+      <!-- 随堂任务 3 -->
+      <div id="mission-3-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">3</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #3：通关通用块层与 SSD 特性全链路</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请在 <strong>17.3</strong> 执行「先排序再合并」与「预读命中（步骤③）」，再在 <strong>17.4</strong> 体验「4 KB 随机读」与「同一逻辑地址覆写（FTL/GC）」！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m3-step-a" class="text-gray-400">○ ① 17.3 先排序再合并</span>
+              <span id="m3-step-b" class="text-gray-400">○ ② 17.3 预读命中 (步骤③)</span>
+              <span id="m3-step-c" class="text-gray-400">○ ③ 17.4 4KB随机读 + 同一逻辑地址覆写</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-3-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/3)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 17.5: 章末实战 CLI、源码库、测验、总结与 17 讲毕业全景地图      -->
+    <!-- =================================================================== -->
+    <section id="sec-17-5" class="scroll-mt-20 space-y-6 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div>
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentCyan/15 px-2 py-0.5 font-mono text-xs font-bold text-accentCyan">MODULE 17.5</span>
+          <span class="font-mono text-xs text-gray-400">CLI 排障 · 代码清单 8-1 · 5 题测验 · 全课程 17 讲毕业地图</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">离线 Linux 块设备终端、完整源码库与终章测验</h2>
+      </div>
+
+      <!-- Part A: 离线排障 CLI 终端模拟器 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part A · 离线 Linux 外部存储器实测终端（点击预设命令执行）</h3>
+          <span class="font-mono text-xs text-gray-500">root@how-linux-works:~/ch08#</span>
+        </div>
+        <div class="mb-3 flex flex-wrap gap-2">
+          <button onclick="runCliCmd('io_seq')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentGold transition hover:border-accentGold">
+            直接 I/O：4 KiB 与 1024 KiB 顺序读
+          </button>
+          <button onclick="runCliCmd('iostat')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentCoral transition hover:border-accentCoral">
+            $ iostat -x -p sdb 1
+          </button>
+          <button onclick="runCliCmd('lsblk')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentEmerald transition hover:border-accentEmerald">
+            $ lsblk -d -o name,rota,rq-size,sched
+          </button>
+          <button onclick="runCliCmd('blockdev')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentCyan transition hover:border-accentCyan">
+            $ blockdev --getra /dev/sdb
+          </button>
+        </div>
+        <div class="rounded-xl border border-borderDark bg-termDark p-4 font-mono text-xs leading-relaxed">
+          <pre id="cli-output" class="overflow-x-auto whitespace-pre-wrap text-gray-200"></pre>
+          <div id="cli-explain" class="mt-3 border-t border-borderDark/80 pt-2.5 text-accentGold"></div>
+        </div>
+      </div>
+
+      <!-- Part B: 多标签完整源码库 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part B · 基于原书实验改写的 io.c 与普通文件压测脚本</h3>
+          <button id="copy-code-btn" onclick="copyCurrentCode()" class="rounded-lg border border-accentCyan/40 bg-accentCyan/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/20">
+            📋 一键复制代码
+          </button>
+        </div>
+
+        <div class="flex flex-wrap rounded-t-lg border-b border-borderDark bg-termDark/70">
+          <button onclick="switchCodeTab('io_c')" id="code-tab-io_c" class="code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition">
+            io.c
+          </button>
+          <button onclick="switchCodeTab('bench_sh')" id="code-tab-bench_sh" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            bench_hdd_ssd.sh
+          </button>
+          <button onclick="switchCodeTab('inspect_sh')" id="code-tab-inspect_sh" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            inspect_block_layer.sh
+          </button>
+        </div>
+        <div class="overflow-x-auto rounded-b-lg border border-t-0 border-borderDark bg-termDark p-4">
+          <pre class="font-mono text-xs leading-relaxed text-gray-200"><code id="code-display"></code></pre>
+        </div>
+      </div>
+
+      <!-- Part C: 5 题互动测验 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4 sm:p-5">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part C · 5 题终章随堂互动测验</h3>
+            <p class="text-xs text-gray-400">检验你对 HDD 物理、大块顺序读、O_DIRECT 对齐、请求合并与页缓存预读与 SSD 闪存特性的掌握</p>
+          </div>
+          <div id="quiz-score-badge" class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-3.5 py-1 font-mono text-xs font-bold text-accentCyan">
+            得分: 0 / 5
+          </div>
+        </div>
+        <div id="quiz-container" class="space-y-4"></div>
+      </div>
+
+      <!-- Part D: 12 条终章核心要点速查矩阵 -->
+      <div>
+        <h3 class="mb-3 text-sm font-bold text-white">Part D · L17 终章核心要点速查矩阵（12 条）</h3>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">01 · HDD 延迟主因是机械处理</div>
+            <p class="text-xs text-gray-400">小块随机读时，磁头寻道和旋转等待通常是 HDD 延迟的主要来源。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">02 · 连续大请求避免错过旋转</div>
+            <p class="text-xs text-gray-400">即使扇区连续，拆成多次小请求也会错失盘片转动窗口导致耗时翻倍，单次大 I/O 效率最高。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">03 · 大块顺序读与请求拆分</div>
+            <p class="text-xs text-gray-400">图中大块顺序读趋于平稳。请求超过设备或队列的限制时，块层可以拆分请求。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">04 · 随机小 I/O 是 HDD 噩梦</div>
+            <p class="text-xs text-gray-400">示意图中，4 KiB 随机读约 1.2 MiB/s，同大小顺序读约 32.5 MiB/s。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">05 · O_DIRECT 与扇区对齐红线</div>
+            <p class="text-xs text-gray-400">直接 I/O 要满足目标的地址、长度和偏移对齐要求。示例用 posix_memalign() 分配对齐缓冲区。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">06 · 通用块层 I/O 调度器</div>
+            <p class="text-xs text-gray-400">扇区连续的兼容请求可以合并，合并后下发的请求数变少。排序可减少机械盘来回寻道。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">07 · 空间局部性与预读 (Read-ahead)</div>
+            <p class="text-xs text-gray-400">顺序缓冲读取时可提前读取后续文件页。下次访问若命中页缓存，即可省去对应的设备读取。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">08 · 如何解读 rrqm/s</div>
+            <p class="text-xs text-gray-400">rrqm/s 统计每秒合并的读请求。样本中它为零，设备请求依然可以很大，例如一次读取多个预读页。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">09 · SSD 的小块随机访问优势</div>
+            <p class="text-xs text-gray-400">SSD 无机械部件，4 KB 随机访问吞吐远超 HDD，但单位容量成本更贵，二者长期共存互补。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">10 · SSD 页写块擦与 FTL/GC</div>
+            <p class="text-xs text-gray-400">闪存无法直接原地覆写，须按页写入空白处由 FTL 重映射并标旧页失效，后台再按块擦除回收。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">11 · SSD 上 I/O 调度器的反作用</div>
+            <p class="text-xs text-gray-400">在 SSD 大块写入时，调度器积攒排队的 CPU 开销不可忽略，反而可能让吞吐低于直写，NVMe 常用 none。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">12 · 高性能存储编码三原则</div>
+            <p class="text-xs text-gray-400">无论用 HDD 还是 SSD：数据尽量连续存放、合并零碎 I/O 请求、优先顺序大块读写！</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Part E: 《How Linux Works》17 讲全课程毕业全景地图 -->
+      <div class="rounded-2xl border border-accentEmerald/40 bg-gradient-to-br from-[#111c2b] via-panelDark to-[#131b26] p-5 sm:p-6 glow-emerald">
+        <div class="mb-5 flex flex-wrap items-center justify-between gap-3 border-b border-borderDark pb-4">
+          <div>
+            <div class="mb-1 inline-flex items-center gap-2 rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-0.5 font-mono text-xs font-bold text-accentEmerald">
+              🎓 COURSE MAP · 17 LECTURES
+            </div>
+            <h3 class="mt-1 text-lg font-extrabold text-white sm:text-xl">
+              《How Linux Works（武内觉）》全课程 17 讲毕业全景地图
+            </h3>
+            <p class="mt-0.5 text-xs text-gray-400">
+              从 CPU 特权级边界到旋转磁盘扇区，这张地图列出了全课程的 17 讲。
+            </p>
+          </div>
+          <div class="rounded-xl border border-accentGold/40 bg-accentGold/10 px-4 py-2.5 text-center font-mono">
+            <div class="text-[10px] uppercase tracking-wider text-accentGold">Course Overview</div>
+            <div class="text-base font-extrabold text-white">5 大篇章 · 共 17 讲</div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 gap-3.5 md:grid-cols-5">
+          <!-- 第一篇 -->
+          <div class="rounded-xl border border-accentCyan/35 bg-cardDark/90 p-3.5">
+            <div class="mb-2 font-mono text-[11px] font-bold text-accentCyan">第一篇 · 系统与进程</div>
+            <ul class="space-y-1.5 text-xs text-gray-300">
+              <li><span class="font-mono text-accentCyan">L01</span> 计算机全景与特权隔离</li>
+              <li><span class="font-mono text-accentCyan">L02</span> 系统调用、strace 与 glibc</li>
+              <li><span class="font-mono text-accentCyan">L03</span> fork()、execve() 与 ELF</li>
+            </ul>
+          </div>
+          <!-- 第二篇 -->
+          <div class="rounded-xl border border-accentGold/35 bg-cardDark/90 p-3.5">
+            <div class="mb-2 font-mono text-[11px] font-bold text-accentGold">第二篇 · 进程调度器</div>
+            <ul class="space-y-1.5 text-xs text-gray-300">
+              <li><span class="font-mono text-accentGold">L04</span> 单核时间片与上下文切换</li>
+              <li><span class="font-mono text-accentGold">L05</span> 进程状态机与空闲省电</li>
+              <li><span class="font-mono text-accentGold">L06</span> 多核均衡、延迟与 nice</li>
+            </ul>
+          </div>
+          <!-- 第三篇 -->
+          <div class="rounded-xl border border-accentViolet/35 bg-cardDark/90 p-3.5">
+            <div class="mb-2 font-mono text-[11px] font-bold text-accentViolet">第三篇 · 内存管理</div>
+            <ul class="space-y-1.5 text-xs text-gray-300">
+              <li><span class="font-mono text-accentViolet">L07</span> 物理水位、回收与 OOM</li>
+              <li><span class="font-mono text-accentViolet">L08</span> 虚拟内存、页表与 malloc</li>
+              <li><span class="font-mono text-accentViolet">L09</span> 文件映射、请求分页与 CoW</li>
+              <li><span class="font-mono text-accentViolet">L10</span> Swap 抖动、多级页表与大页</li>
+            </ul>
+          </div>
+          <!-- 第四篇 -->
+          <div class="rounded-xl border border-accentEmerald/35 bg-cardDark/90 p-3.5">
+            <div class="mb-2 font-mono text-[11px] font-bold text-accentEmerald">第四篇 · 存储层次</div>
+            <ul class="space-y-1.5 text-xs text-gray-300">
+              <li><span class="font-mono text-accentEmerald">L11</span> CPU 缓存、局部性与 cache.c</li>
+              <li><span class="font-mono text-accentEmerald">L12</span> TLB 快表与硬件超线程</li>
+              <li><span class="font-mono text-accentEmerald">L13</span> Page Cache、脏页与调优</li>
+            </ul>
+          </div>
+          <!-- 第五篇 -->
+          <div class="rounded-xl border border-accentCoral/40 bg-cardDark/90 p-3.5">
+            <div class="mb-2 font-mono text-[11px] font-bold text-accentCoral">第五篇 · FS 与外存</div>
+            <ul class="space-y-1.5 text-xs text-gray-300">
+              <li><span class="font-mono text-accentCoral">L14</span> FS 结构、元数据与设备文件</li>
+              <li><span class="font-mono text-accentCoral">L15</span> 日志、CoW 与 fsck 一致性</li>
+              <li><span class="font-mono text-accentCoral">L16</span> 虚拟 FS 与现代 Btrfs 特性</li>
+              <li class="font-bold text-accentEmerald"><span class="font-mono text-accentEmerald">L17</span> HDD、通用块层与 SSD ★</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- 页脚 (Footer)                                                         -->
+  <!-- ===================================================================== -->
+  <footer class="border-t border-borderDark bg-panelDark/50 py-8 text-center">
+    <div class="mx-auto max-w-6xl px-4">
+      <div class="font-mono text-xs font-semibold text-accentEmerald">
+        《How Linux Works（武内觉）》可视化互动课程 · CHAPTER 17 终章圆满完结
+      </div>
+      <p class="mt-1.5 text-xs text-gray-500">
+        L17：HDD 机械物理、通用块层与 SSD · 3Blue1Brown 暗黑数理工程美学标准构建
+      </p>
+    </div>
+  </footer>
+
+  <!-- ===================================================================== -->
+  <!-- 核心交互与高分屏 Retina Canvas 引擎脚本                                 -->
+  <!-- ===================================================================== -->
+  <script>
+    // =========================================================================
+    // 0. 通用工具函数：High-DPI Canvas 初始化 & 兼容圆角矩形 & 箭头
+    // =========================================================================
+    function setupCanvas(canvas) {
+      if (!canvas) return null;
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      const width = Math.max(rect.width || 600, 280);
+      const height = rect.height || 300;
+      const pixelsWide = Math.round(width * dpr);
+      const pixelsHigh = Math.round(height * dpr);
+      if (canvas.width !== pixelsWide) canvas.width = pixelsWide;
+      if (canvas.height !== pixelsHigh) canvas.height = pixelsHigh;
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.scale(dpr, dpr);
+      ctx.textBaseline = 'alphabetic';
+      return { ctx, width, height };
+    }
+
+    function drawRoundedRect(ctx, x, y, w, h, r) {
+      const radius = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.lineTo(x + w - radius, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+      ctx.lineTo(x + w, y + h - radius);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+      ctx.lineTo(x + radius, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+      ctx.lineTo(x, y + radius);
+      ctx.quadraticCurveTo(x, y, x + radius, y);
+      ctx.closePath();
+    }
+
+    function drawArrow(ctx, x1, y1, x2, y2, color, lw) {
+      const headLen = 8;
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = lw || 1.8;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
+      ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // =========================================================================
+    // 全局 3 项随堂实验任务状态管理
+    // =========================================================================
+    const missions = {
+      m1Seq1: false,
+      m1Rand: false,
+      m1Done: false,
+      m2All3: false,
+      m2Bs1M: false,
+      m2Fault: false,
+      m2Done: false,
+      m3Both: false,
+      m3RaHit: false,
+      m3Rand4k: false,
+      m3Overwrite: false,
+      m3Done: false
+    };
+
+    function updateMissionUI() {
+      // Mission 1
+      if (missions.m1Seq1) {
+        const el = document.getElementById('m1-step-a');
+        el.textContent = '✅ ① 已体验连续单次大 I/O (扇区 0→1→2)';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m1Rand) {
+        const el = document.getElementById('m1-step-b');
+        el.textContent = '✅ ② 已体验随机离散 I/O (扇区 0→11→23)';
+        el.className = 'text-accentEmerald';
+      }
+      const m1Cnt = (missions.m1Seq1 ? 1 : 0) + (missions.m1Rand ? 1 : 0);
+      const b1 = document.getElementById('mission-1-badge');
+      const c1 = document.getElementById('mission-1-card');
+      if (m1Cnt === 2) {
+        missions.m1Done = true;
+        b1.textContent = '✅ 任务 1 通关';
+        b1.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c1.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b1.textContent = '进行中 (' + m1Cnt + '/2)';
+      }
+
+      // Mission 2
+      if (missions.m2All3) {
+        const el = document.getElementById('m2-step-a');
+        el.textContent = '✅ ① 已同时勾选 3 条曲线对比';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m2Bs1M) {
+        const el = document.getElementById('m2-step-b');
+        el.textContent = '✅ ② 已观察 ≥ 1024 KiB 时的吞吐量';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m2Fault) {
+        const el = document.getElementById('m2-step-c');
+        el.textContent = '✅ ③ 已触发 O_DIRECT EINVAL 对齐故障';
+        el.className = 'text-accentEmerald';
+      }
+      const m2Cnt = (missions.m2All3 ? 1 : 0) + (missions.m2Bs1M ? 1 : 0) + (missions.m2Fault ? 1 : 0);
+      const b2 = document.getElementById('mission-2-badge');
+      const c2 = document.getElementById('mission-2-card');
+      if (m2Cnt === 3) {
+        missions.m2Done = true;
+        b2.textContent = '✅ 任务 2 通关';
+        b2.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c2.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b2.textContent = '进行中 (' + m2Cnt + '/3)';
+      }
+
+      // Mission 3
+      if (missions.m3Both) {
+        const el = document.getElementById('m3-step-a');
+        el.textContent = '✅ ① 已在 17.3 执行先排序再合并';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m3RaHit) {
+        const el = document.getElementById('m3-step-b');
+        el.textContent = '✅ ② 已在 17.3 体验预读命中 (步骤③)';
+        el.className = 'text-accentEmerald';
+      }
+      const ssdOk = missions.m3Rand4k && missions.m3Overwrite;
+      if (ssdOk) {
+        const el = document.getElementById('m3-step-c');
+        el.textContent = '✅ ③ 已在 17.4 体验 4KB随机读 + 同一逻辑地址覆写';
+        el.className = 'text-accentEmerald';
+      }
+      const m3Cnt = (missions.m3Both ? 1 : 0) + (missions.m3RaHit ? 1 : 0) + (ssdOk ? 1 : 0);
+      const b3 = document.getElementById('mission-3-badge');
+      const c3 = document.getElementById('mission-3-card');
+      if (m3Cnt === 3) {
+        missions.m3Done = true;
+        b3.textContent = '✅ 任务 3 通关';
+        b3.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c3.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b3.textContent = '进行中 (' + m3Cnt + '/3)';
+      }
+
+      // Header Pill
+      const total = (missions.m1Done ? 1 : 0) + (missions.m2Done ? 1 : 0) + (missions.m3Done ? 1 : 0);
+      const pill = document.getElementById('header-mission-pill');
+      const dot = document.getElementById('header-mission-dot');
+      const txt = document.getElementById('header-mission-text');
+      txt.textContent = '实验任务: ' + total + ' / 3';
+      if (total === 3) {
+        pill.className = 'flex items-center gap-1.5 rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald glow-emerald transition-all duration-300';
+        dot.className = 'h-2 w-2 rounded-full bg-accentEmerald';
+      }
+    }
+
+    // =========================================================================
+    // MODULE 17.1: HDD 24 扇区旋转盘片 + 机械寻道耗时拆解 (Canvas #1)
+    // =========================================================================
+    let m171Mode = 'seq1'; // 'seq1' | 'seq3' | 'rand'
+    let m171StartedAt = 0;
+    let m171AnimT = 0;
+
+    // 24 扇区：3 圈 × 8 扇区 (外圈 0~7, 中圈 8~15, 内圈 16~23)
+    const m171Configs = {
+      seq1: {
+        targets: [0, 1, 2],
+        positions: [-5, 0, 1, 2],
+        elec: '0.20 ms (3.8%)',
+        mech: '5.00 ms (96.2%)',
+        seek: '1 次寻道 · 共 5.2 ms',
+        totalMs: 5.2,
+        segs: [
+          { lbl: '发请求', w: 0.10 / 5.2, c: '#58c4dd' },
+          { lbl: '机械寻道 + 盘片旋转 (5.0ms)', w: 5.0 / 5.2, c: '#ff6b6b' },
+          { lbl: '传0~2', w: 0.10 / 5.2, c: '#4ade80' }
+        ]
+      },
+      seq3: {
+        targets: [0, 1, 2],
+        positions: [-5, 0, 9, 18],
+        elec: '0.60 ms (3.6%)',
+        mech: '16.20 ms (96.4%)',
+        seek: '3 次分批等待旋转 · 共 16.8 ms',
+        totalMs: 16.8,
+        segs: [
+          { lbl: '寻+转', w: 5.4 / 16.8, c: '#ff6b6b' }, { lbl: '0', w: 0.2 / 16.8, c: '#4ade80' },
+          { lbl: '错失旋转再等一圈', w: 5.4 / 16.8, c: '#ff6b6b' }, { lbl: '1', w: 0.2 / 16.8, c: '#4ade80' },
+          { lbl: '错失旋转再等一圈', w: 5.4 / 16.8, c: '#ff6b6b' }, { lbl: '2', w: 0.2 / 16.8, c: '#4ade80' }
+        ]
+      },
+      rand: {
+        targets: [0, 11, 23],
+        positions: [-5, 0, 11, 23],
+        elec: '0.60 ms (2.3%)',
+        mech: '25.80 ms (97.7%)',
+        seek: '访问 3 条磁道 · 共 26.4 ms',
+        totalMs: 26.4,
+        segs: [
+          { lbl: '外圈寻道0', w: 8.6 / 26.4, c: '#ff6b6b' }, { lbl: '0', w: 0.2 / 26.4, c: '#4ade80' },
+          { lbl: '中圈寻道11', w: 8.6 / 26.4, c: '#ff6b6b' }, { lbl: '11', w: 0.2 / 26.4, c: '#4ade80' },
+          { lbl: '内圈寻道23', w: 8.6 / 26.4, c: '#ff6b6b' }, { lbl: '23', w: 0.2 / 26.4, c: '#4ade80' }
+        ]
+      }
+    };
+
+    function setM171Mode(mode, userSelected = true) {
+      m171Mode = mode;
+      m171AnimT = 0;
+      m171StartedAt = performance.now();
+      ['seq1', 'seq3', 'rand'].forEach(function (k) {
+        const b = document.getElementById('m171-m-' + k);
+        b.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition';
+      });
+      if (mode === 'seq1') {
+        document.getElementById('m171-m-seq1').className = 'rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3 py-2 text-xs font-bold text-accentEmerald transition';
+        if (userSelected) missions.m1Seq1 = true;
+      } else if (mode === 'seq3') {
+        document.getElementById('m171-m-seq3').className = 'rounded-lg border border-accentGold bg-accentGold/15 px-3 py-2 text-xs font-bold text-accentGold transition';
+      } else {
+        document.getElementById('m171-m-rand').className = 'rounded-lg border border-accentCoral bg-accentCoral/20 px-3 py-2 text-xs font-bold text-accentCoral transition';
+        if (userSelected) missions.m1Rand = true;
+      }
+      const cfg = m171Configs[mode];
+      document.getElementById('m171-stat-elec').textContent = cfg.elec;
+      document.getElementById('m171-stat-mech').textContent = cfg.mech;
+      document.getElementById('m171-stat-seek').textContent = cfg.seek;
+      updateMissionUI();
+      drawCanvas171();
+    }
+
+    function replayM171() {
+      setM171Mode(m171Mode);
+    }
+
+    function drawCanvas171() {
+      const canvas = document.getElementById('canvas-17-1');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const cfg = m171Configs[m171Mode];
+      // 左区 4%~52% 旋转盘片 | 留白 52%~60% | 右区 60%~96% 时间轴
+      const cx = w * 0.25;
+      const cy = h * 0.53;
+      const maxR = Math.min(w * 0.20, h * 0.40, 122);
+
+      ctx.fillStyle = '#58c4dd';
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('① 磁头与盘片（慢动作示意）', cx, 20);
+
+      // 3 圈 × 8 扇区
+      const ringRadii = [maxR, maxR * 0.72, maxR * 0.45, maxR * 0.18];
+      // 每一段停在目标扇区经过磁头的时刻；各段放慢到相同时长，便于观察。
+      const stage = Math.min(2, Math.floor(m171AnimT));
+      const progress = m171AnimT - stage;
+      const turns = cfg.positions;
+      const sectorAtHead = turns[stage] + (turns[stage + 1] - turns[stage]) * progress;
+      const headAngle = -Math.PI * 0.15;
+      const m171Angle = headAngle - (sectorAtHead + 0.5) * Math.PI / 4;
+      for (let ring = 0; ring < 3; ring++) {
+        const rOut = ringRadii[ring];
+        const rIn = ringRadii[ring + 1];
+        for (let s = 0; s < 8; s++) {
+          const secId = ring * 8 + s;
+          const a0 = m171Angle + (s / 8) * Math.PI * 2;
+          const a1 = m171Angle + ((s + 1) / 8) * Math.PI * 2;
+          const isTgt = cfg.targets.indexOf(secId) !== -1;
+
+          ctx.beginPath();
+          ctx.arc(cx, cy, rOut, a0, a1);
+          ctx.arc(cx, cy, rIn, a1, a0, true);
+          ctx.closePath();
+          ctx.fillStyle = isTgt
+            ? (m171Mode === 'rand' ? 'rgba(255,107,107,0.34)' : 'rgba(74,222,128,0.34)')
+            : '#141b26';
+          ctx.fill();
+          ctx.strokeStyle = isTgt ? (m171Mode === 'rand' ? '#ff6b6b' : '#4ade80') : '#233044';
+          ctx.lineWidth = isTgt ? 1.8 : 1;
+          ctx.stroke();
+
+          // 扇区号
+          const midA = (a0 + a1) / 2;
+          const midR = (rOut + rIn) / 2;
+          ctx.fillStyle = isTgt ? '#ffffff' : '#64748b';
+          ctx.font = (isTgt ? '700 ' : '500 ') + '9px "JetBrains Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(String(secId), cx + Math.cos(midA) * midR, cy + Math.sin(midA) * midR);
+        }
+      }
+
+      // 盘心主轴
+      ctx.beginPath();
+      ctx.arc(cx, cy, ringRadii[3], 0, Math.PI * 2);
+      ctx.fillStyle = '#070a0f'; ctx.fill();
+      ctx.strokeStyle = '#334663'; ctx.lineWidth = 1.5; ctx.stroke();
+
+      // 磁头摆臂枢轴（右下侧）与动态磁头位置
+      const pivotX = cx + maxR * 1.18;
+      const pivotY = cy + maxR * 0.72;
+      const trackRadius = (ring) => (ringRadii[ring] + ringRadii[ring + 1]) / 2;
+      const fromRing = stage === 0 ? 1 : Math.floor(cfg.targets[stage - 1] / 8);
+      const toRing = Math.floor(cfg.targets[stage] / 8);
+      const headR = trackRadius(fromRing) + (trackRadius(toRing) - trackRadius(fromRing)) * progress;
+      const headX = cx + Math.cos(headAngle) * headR;
+      const headY = cy + Math.sin(headAngle) * headR;
+
+      // 绘制摆臂
+      ctx.save();
+      ctx.strokeStyle = '#f0b429';
+      ctx.lineWidth = 5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(pivotX, pivotY);
+      ctx.lineTo(headX, headY);
+      ctx.stroke();
+
+      // 枢轴圆点
+      ctx.beginPath(); ctx.arc(pivotX, pivotY, 8, 0, Math.PI * 2);
+      ctx.fillStyle = '#141b26'; ctx.fill(); ctx.strokeStyle = '#f0b429'; ctx.lineWidth = 2; ctx.stroke();
+
+      // 发光磁头
+      ctx.beginPath(); ctx.arc(headX, headY, 6, 0, Math.PI * 2);
+      ctx.fillStyle = m171Mode === 'rand' ? '#ff6b6b' : '#4ade80';
+      ctx.shadowColor = ctx.fillStyle; ctx.shadowBlur = 14; ctx.fill();
+      ctx.restore();
+
+      // 中间分隔线 (56%)
+      ctx.save(); ctx.strokeStyle = '#233044'; ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(w * 0.56, 20); ctx.lineTo(w * 0.56, h - 20); ctx.stroke(); ctx.restore();
+
+      // ---- 右区 (60%~96%)：耗时拆解时间轴对比 (图 8-3 & 8-7) ----
+      const rX = w * 0.60, rW = w * 0.36;
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillStyle = '#f0b429'; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+      ctx.fillText('② 访问耗时拆解（相对 26.4 ms 比例）', rX, 22);
+
+      // 3 行对照条，高亮当前模式
+      const modes = [
+        { k: 'seq1', name: '1. 连续单次大 I/O (5.2ms)', ms: 5.2 },
+        { k: 'seq3', name: '2. 连续拆分 3 次 (16.8ms)', ms: 16.8 },
+        { k: 'rand', name: '3. 随机离散 I/O (26.4ms)', ms: 26.4 }
+      ];
+
+      modes.forEach(function (m, idx) {
+        const y = 58 + idx * 82;
+        const active = (m.k === m171Mode);
+        const mCfg = m171Configs[m.k];
+        const barTotalW = (m.ms / 26.4) * rW;
+
+        ctx.fillStyle = active ? '#ffffff' : '#9ca3af';
+        ctx.font = (active ? '700 ' : '500 ') + '10.5px "JetBrains Mono", monospace';
+        ctx.textAlign = 'left';
+        ctx.fillText(m.name + (active ? ' ◀ 当前' : ''), rX, y);
+
+        // 外框
+        drawRoundedRect(ctx, rX, y + 8, rW, 34, 5);
+        ctx.fillStyle = '#0f1622'; ctx.fill();
+        ctx.strokeStyle = active ? '#58c4dd' : '#233044'; ctx.lineWidth = active ? 1.8 : 1; ctx.stroke();
+
+        // 分段条
+        let sx = rX + 2;
+        const innerW = Math.max(barTotalW - 4, 16);
+        mCfg.segs.forEach(function (sg) {
+          const sw = sg.w * innerW;
+          ctx.fillStyle = sg.c;
+          ctx.fillRect(sx, y + 11, sw, 28);
+          if (sw > 46 && active) {
+            ctx.fillStyle = '#0d1117'; ctx.font = '700 9px Inter, sans-serif'; ctx.textAlign = 'center';
+            ctx.fillText(sg.lbl, sx + sw / 2, y + 29, sw - 2);
+          }
+          sx += sw;
+        });
+      });
+
+      // 底部图例
+      ctx.font = '600 10px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+      ctx.fillStyle = '#58c4dd'; ctx.fillText('■ 发请求', rX, h - 18);
+      ctx.fillStyle = '#ff6b6b'; ctx.fillText('■ 机械寻道/旋转 (慢)', rX + 86, h - 18);
+      ctx.fillStyle = '#4ade80'; ctx.fillText('■ 请求/传输', rX + 216, h - 18);
+    }
+
+    // =========================================================================
+    // MODULE 17.2: io.c 性能示意曲线 (Canvas #2) & O_DIRECT 对齐故障
+    // =========================================================================
+    const bsList = [4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096];
+    // 参考原书趋势的示意吞吐曲线 (MiB/s)
+    const ioCurves = {
+      r: {
+        seqOff:  [32.5, 48.8, 69.9, 92.1, 107.6, 119.2, 121.4, 125.7, 128.0, 128.3, 127.8],
+        randOff: [1.2,  2.3,  4.5,  8.6,  15.8,  27.4,  43.5,  64.0,  84.5,  102.0, 112.5],
+        seqOn:   [124.0,125.5,126.2,126.8,127.4, 127.8, 128.1, 128.0, 128.2, 128.1, 127.9]
+      },
+      w: {
+        seqOff:  [28.0, 44.0, 64.0, 86.0, 102.0, 113.0, 118.0, 121.0, 123.5, 123.0, 122.8],
+        randOff: [1.4,  2.7,  5.2,  9.8,  17.5,  30.0,  46.0,  66.0,  86.0,  101.0, 110.0],
+        seqOn:   [118.0,120.5,121.8,122.4,123.0, 123.2, 123.5, 123.4, 123.6, 123.2, 123.0]
+      }
+    };
+
+    let m172RW = 'r';
+    let m172Idx = 0;
+
+    function setM172RW(rw) {
+      m172RW = rw;
+      const br = document.getElementById('m172-rw-r');
+      const bw = document.getElementById('m172-rw-w');
+      if (rw === 'r') {
+        br.className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-1.5 font-mono text-xs font-bold transition';
+        bw.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentGold';
+      } else {
+        br.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan';
+        bw.className = 'rounded-lg border border-accentGold bg-accentGold/15 px-3 py-1.5 font-mono text-xs font-bold text-accentGold transition';
+      }
+      syncM172();
+    }
+
+    function syncM172() {
+      m172Idx = parseInt(document.getElementById('m172-bs-slider').value, 10);
+      const bs = bsList[m172Idx];
+      const exp = m172Idx + 2;
+      document.getElementById('m172-bs-val').innerHTML = (bs >= 1024 ? (bs / 1024) + ' MiB' : bs + ' KiB') + ' (2<sup>' + exp + '</sup> KiB)';
+
+      const data = ioCurves[m172RW];
+      const v1 = data.seqOff[m172Idx];
+      const v2 = data.randOff[m172Idx];
+      const v3 = data.seqOn[m172Idx];
+
+      document.getElementById('m172-v-seqoff').textContent = v1.toFixed(1) + ' MiB/s · ' + (64 / v1).toFixed(2) + 's';
+      document.getElementById('m172-v-randoff').textContent = v2.toFixed(1) + ' MiB/s · ' + (64 / v2).toFixed(1) + 's';
+      document.getElementById('m172-v-seqon').textContent = v3.toFixed(1) + ' MiB/s · ' + (64 / v3).toFixed(2) + 's';
+
+      const all3 = document.getElementById('m172-cb-seqoff').checked &&
+                   document.getElementById('m172-cb-randoff').checked &&
+                   document.getElementById('m172-cb-seqon').checked;
+      if (all3) missions.m2All3 = true;
+      if (bs >= 1024) missions.m2Bs1M = true;
+      updateMissionUI();
+      drawCanvas172();
+    }
+
+    function drawCanvas172() {
+      const canvas = document.getElementById('canvas-17-2');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 56, padR = 26, padT = 36, padB = 42;
+      const plotW = Math.max(w - padL - padR, 180);
+      const plotH = h - padT - padB;
+      const maxY = 150;
+
+      const xOf = function (i) { return padL + (i / 10) * plotW; };
+      const yOf = function (v) { return padT + plotH - (v / maxY) * plotH; };
+
+      // 网格与 Y 轴
+      [0, 50, 100, 150].forEach(function (v) {
+        const y = yOf(v);
+        ctx.strokeStyle = '#1f2b3d'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + plotW, y); ctx.stroke();
+        ctx.fillStyle = '#9ca3af'; ctx.font = '10px "JetBrains Mono", monospace'; ctx.textAlign = 'right';
+        ctx.fillText(v + '', padL - 8, y + 3);
+      });
+
+      // X 轴 (4K .. 4M)
+      bsList.forEach(function (bs, i) {
+        if (i % 2 === 0 || i === 8) {
+          const x = xOf(i);
+          ctx.fillStyle = i === m172Idx ? '#f0b429' : '#9ca3af';
+          ctx.font = (i === m172Idx ? '700 ' : '500 ') + '9.5px "JetBrains Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(bs >= 1024 ? (bs / 1024) + 'M' : bs + 'K', x, padT + plotH + 18);
+        }
+      });
+
+      // 1 MiB (idx=8) 峰值拐点区域高亮
+      const x1M = xOf(8);
+      ctx.save();
+      ctx.fillStyle = m172Idx >= 8 ? 'rgba(240, 180, 41, 0.12)' : 'rgba(240, 180, 41, 0.05)';
+      ctx.fillRect(x1M, padT, padL + plotW - x1M, plotH);
+      ctx.strokeStyle = 'rgba(240, 180, 41, 0.65)';
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath(); ctx.moveTo(x1M, padT); ctx.lineTo(x1M, padT + plotH); ctx.stroke();
+      ctx.fillStyle = '#f0b429'; ctx.font = '700 10px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText('示例：大块顺序读渐趋平稳', Math.min(padL + plotW - 86, x1M + 40), padT + 14);
+      ctx.restore();
+
+      const data = ioCurves[m172RW];
+      const show1 = document.getElementById('m172-cb-seqoff').checked;
+      const show2 = document.getElementById('m172-cb-randoff').checked;
+      const show3 = document.getElementById('m172-cb-seqon').checked;
+
+      function plotSeries(arr, color) {
+        ctx.beginPath();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2.6;
+        arr.forEach(function (v, i) {
+          const x = xOf(i), y = yOf(v);
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+
+        // 当前滑块位置圆点
+        const cx = xOf(m172Idx), cy = yOf(arr[m172Idx]);
+        ctx.beginPath(); ctx.arc(cx, cy, 5, 0, Math.PI * 2);
+        ctx.fillStyle = color; ctx.fill();
+        ctx.strokeStyle = '#0d1117'; ctx.lineWidth = 1.6; ctx.stroke();
+      }
+
+      if (show1) plotSeries(data.seqOff, '#58c4dd');
+      if (show2) plotSeries(data.randOff, '#ff6b6b');
+      if (show3) plotSeries(data.seqOn, '#4ade80');
+
+      // 当前滑块竖线
+      const cx = xOf(m172Idx);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(cx, padT); ctx.lineTo(cx, padT + plotH); ctx.stroke();
+      ctx.restore();
+
+      // 标题
+      ctx.fillStyle = '#e2e8f0'; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+      ctx.fillText('HDD ' + (m172RW === 'r' ? '读取' : '写入') + '吞吐量 (MiB/s) · 总 I/O 量 = 64 MiB', padL, 18);
+    }
+
+    function injectOdirectFault() {
+      const box = document.getElementById('m172-fault-box');
+      box.className = 'rounded-lg border border-accentCoral/60 bg-accentCoral/15 p-3 font-mono text-xs font-bold leading-relaxed text-red-200';
+      box.textContent = '💥 [EINVAL 报错!] 普通 malloc(4096) 返回地址 0x55a1c0204010 未按本例的 4096 B 对齐 → 内核 O_DIRECT 校验失败：read()/write() failed: Invalid argument (EINVAL)！';
+      document.getElementById('m172-fix').disabled = false;
+      missions.m2Fault = true;
+      updateMissionUI();
+    }
+
+    function fixOdirectFault() {
+      document.getElementById('m172-fix').disabled = true;
+      const box = document.getElementById('m172-fault-box');
+      box.className = 'rounded-lg border border-accentEmerald/40 bg-termDark p-3 font-mono text-xs leading-relaxed text-emerald-200';
+      box.textContent = '✅ [已恢复扇区对齐] posix_memalign(&buf, 4096, 4096) → 起始地址为 4096 B 整数倍，直接 I/O 顺利通过内核校验！';
+    }
+
+    // =========================================================================
+    // MODULE 17.3: 通用块层 I/O 调度器与预读剧场 (Canvas #3)
+    // =========================================================================
+    let m173Tab = 'sched'; // 'sched' | 'ra'
+    let m173SchedMode = 'raw'; // 'raw' | 'merge' | 'sort' | 'both'
+    let m173RaStep = 1; // 1, 2, 3, 4(random miss)
+
+    function setM173Tab(tab) {
+      m173Tab = tab;
+      const bS = document.getElementById('m173-tab-sched');
+      const bR = document.getElementById('m173-tab-ra');
+      const cS = document.getElementById('m173-ctrl-sched');
+      const cR = document.getElementById('m173-ctrl-ra');
+
+      if (tab === 'sched') {
+        bS.className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-2 text-xs font-semibold transition';
+        bR.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentEmerald';
+        cS.classList.remove('hidden'); cS.classList.add('flex');
+        cR.classList.add('hidden'); cR.classList.remove('flex');
+        setM173SchedMode(m173SchedMode);
+      } else {
+        bS.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentCyan';
+        bR.className = 'rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3 py-2 text-xs font-bold text-accentEmerald transition';
+        cS.classList.add('hidden'); cS.classList.remove('flex');
+        cR.classList.remove('hidden'); cR.classList.add('flex');
+        setM173RaStep(m173RaStep);
+      }
+    }
+
+    function setM173SchedMode(mode) {
+      m173SchedMode = mode;
+      ['raw', 'merge', 'sort', 'both'].forEach(function (k) {
+        const b = document.getElementById('m173-sm-' + k);
+        b.className = (k === mode)
+          ? (k === 'both' ? 'rounded border border-accentEmerald bg-accentEmerald/25 px-2.5 py-1.5 font-mono text-xs font-bold text-white' : 'tab-btn-active rounded border border-accentCyan px-2.5 py-1.5 font-mono text-xs font-bold')
+          : 'rounded border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs text-gray-300';
+      });
+      const descs = {
+        raw: '原始状态：上层发来 5 个乱序请求 [2~3, 10, 1, 8, 4~5]。按到达顺序下发共 5 次，访问位置来回跳转。',
+        merge: '仅合并：假设这 5 个读请求同时在队列里，可把相邻范围 1、2~3、4~5 合成 1~5；保留其余请求的到达顺序，得到 [1~5, 10, 8]。',
+        sort: '仅按扇区号排序：按扇区号排成 [1, 2~3, 4~5, 8, 10]，磁头单向平顺扫描，但仍需发 5 次独立 I/O。',
+        both: '✅ 排序并合并：排序后发现 1、2~3、4~5 紧密相邻，直接合并为 1 个大请求 [1~5]！最终仅发 3 次有序请求 [1~5, 8, 10]。'
+      };
+      document.getElementById('m173-desc-bar').textContent = descs[mode];
+      if (mode === 'both') {
+        missions.m3Both = true;
+        updateMissionUI();
+      }
+      drawCanvas173();
+    }
+
+    function setM173RaStep(st) {
+      m173RaStep = st;
+      [1, 2, 3, 4].forEach(function (i) {
+        const b = document.getElementById('m173-ra-' + i);
+        b.className = (i === st)
+          ? (i === 4 ? 'rounded border border-accentCoral bg-accentCoral/25 px-2.5 py-1.5 font-mono text-xs font-bold text-white' : 'tab-btn-active rounded border border-accentCyan px-2.5 py-1.5 font-mono text-xs font-bold')
+          : 'rounded border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs text-gray-300';
+      });
+      const descs = {
+        1: '步骤 ①：用户进程发起顺序读取请求，申请读取文件中的页 0 ~ 2。',
+        2: '步骤 ②（图 8-14）：内核的页缓存预读机制基于“空间局部性”推测进程稍后会继续往后读，顺带把紧随其后的页 3 ~ 5 预先读入内存 Page Cache！',
+        3: '✅ 步骤 ③（图 8-15 预读命中!）：进程紧接着申请读取页 3 ~ 5，因数据已在内存中直接秒速返回，彻底省略此次磁盘 I/O！',
+        4: '⚡ 随机访问失效：进程下一次突然跳去读页 19，预先读进内存的页 3 ~ 5 本次没有用上，仍可能留在缓存中！'
+      };
+      document.getElementById('m173-desc-bar').textContent = descs[st];
+      if (st === 3) {
+        missions.m3RaHit = true;
+        updateMissionUI();
+      }
+      drawCanvas173();
+    }
+
+    function drawCanvas173() {
+      const canvas = document.getElementById('canvas-17-3');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      if (m173Tab === 'sched') {
+        // 左区输入队列 4%~31% | 中通用块层 38%~62% | 右区下发给驱动 69%~96%
+        const lX = w * 0.04, lW = w * 0.27;
+        const mX = w * 0.38, mW = w * 0.24;
+        const rX = w * 0.69, rW = w * 0.27;
+
+        ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillStyle = '#58c4dd'; ctx.fillText('上层乱序请求 (5 次)', lX + lW / 2, 22);
+        ctx.fillStyle = '#c084fc'; ctx.fillText('通用块层 I/O 调度器', mX + mW / 2, 22);
+        ctx.fillStyle = '#4ade80'; ctx.fillText('最终下发块设备驱动', rX + rW / 2, 22);
+
+        const rawReqs = ['① 扇区 2~3', '② 扇区 10', '③ 扇区 1', '④ 扇区 8', '⑤ 扇区 4~5'];
+        rawReqs.forEach(function (txt, i) {
+          const y = 40 + i * 50;
+          drawRoundedRect(ctx, lX, y, lW, 38, 6);
+          ctx.fillStyle = '#141b26'; ctx.fill(); ctx.strokeStyle = '#58c4dd'; ctx.lineWidth = 1.4; ctx.stroke();
+          ctx.fillStyle = '#ffffff'; ctx.font = '700 11px "JetBrains Mono", monospace';
+          ctx.fillText(txt, lX + lW / 2, y + 23);
+        });
+
+        // 中间调度器大盒
+        drawRoundedRect(ctx, mX, 66, mW, 184, 10);
+        ctx.fillStyle = 'rgba(192,132,252,0.16)'; ctx.fill();
+        ctx.strokeStyle = '#c084fc'; ctx.lineWidth = 2; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 12px Inter, sans-serif';
+        ctx.fillText('I/O 调度器队列', mX + mW / 2, 126);
+        ctx.fillStyle = '#f0b429'; ctx.font = '700 11px "JetBrains Mono", monospace';
+        const modeLbl = { raw: '直通 (未优化)', merge: '仅合并', sort: '按扇区排序', both: '⚡ 先排序再合并!' }[m173SchedMode];
+        ctx.fillText(modeLbl, mX + mW / 2, 162);
+        ctx.fillStyle = '#9ca3af'; ctx.font = '10px Inter, sans-serif';
+        ctx.fillText('同一批等待下发的读请求', mX + mW / 2, 196);
+
+        drawArrow(ctx, lX + lW + 4, 158, mX - 4, 158, '#58c4dd', 2.2);
+        drawArrow(ctx, mX + mW + 4, 158, rX - 4, 158, '#4ade80', 2.2);
+
+        // 右侧输出队列
+        let outReqs = rawReqs;
+        if (m173SchedMode === 'merge') outReqs = ['① 扇区 1~5 (3合1!)', '② 扇区 10', '③ 扇区 8'];
+        else if (m173SchedMode === 'sort') outReqs = ['① 扇区 1', '② 扇区 2~3', '③ 扇区 4~5', '④ 扇区 8', '⑤ 扇区 10'];
+        else if (m173SchedMode === 'both') outReqs = ['① 扇区 1~5 (3合1!)', '② 扇区 8', '③ 扇区 10'];
+
+        const outH = outReqs.length === 3 ? 64 : 38;
+        const outGap = outReqs.length === 3 ? 20 : 12;
+        const totalOutH = outReqs.length * outH + (outReqs.length - 1) * outGap;
+        const startOutY = 40 + (238 - totalOutH) / 2;
+
+        outReqs.forEach(function (txt, i) {
+          const y = startOutY + i * (outH + outGap);
+          const isMerged = ((m173SchedMode === 'both' || m173SchedMode === 'merge') && i === 0);
+          drawRoundedRect(ctx, rX, y, rW, outH, 7);
+          ctx.fillStyle = isMerged ? 'rgba(74,222,128,0.26)' : (m173SchedMode === 'sort' || m173SchedMode === 'both' ? 'rgba(74,222,128,0.14)' : 'rgba(255,107,107,0.14)');
+          ctx.fill();
+          ctx.strokeStyle = (m173SchedMode === 'sort' || m173SchedMode === 'both') ? '#4ade80' : '#ff6b6b';
+          ctx.lineWidth = isMerged ? 2.4 : 1.5; ctx.stroke();
+          ctx.fillStyle = '#ffffff'; ctx.font = '700 11px "JetBrains Mono", monospace';
+          ctx.fillText(txt, rX + rW / 2, y + outH / 2 + 4);
+        });
+      } else {
+        // Tab 2: 预读 (Read-ahead) 剧场
+        const padL = 24, padR = 24, barW = Math.max(w - padL - padR, 200);
+        ctx.fillStyle = '#4ade80'; ctx.font = '700 11.5px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+        ctx.fillText('页缓存预读示意：文件页 0 ~ 7', padL, 24);
+
+        // 8 个连续页格子
+        const secW = barW / 8;
+        const secY = 54, secH = 62;
+        for (let i = 0; i < 8; i++) {
+          const x = padL + i * secW;
+          const isReq02 = (i <= 2);
+          const isRa35 = (i >= 3 && i <= 5);
+          drawRoundedRect(ctx, x + 2, secY, secW - 4, secH, 6);
+          if (isReq02) {
+            ctx.fillStyle = 'rgba(88,196,221,0.26)'; ctx.strokeStyle = '#58c4dd';
+          } else if (isRa35 && m173RaStep >= 2) {
+            ctx.fillStyle = m173RaStep === 4 ? 'rgba(255,107,107,0.22)' : 'rgba(74,222,128,0.26)';
+            ctx.strokeStyle = m173RaStep === 4 ? '#ff6b6b' : '#4ade80';
+          } else {
+            ctx.fillStyle = '#141b26'; ctx.strokeStyle = '#233044';
+          }
+          ctx.lineWidth = 1.6; ctx.fill(); ctx.stroke();
+
+          ctx.fillStyle = '#ffffff'; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+          ctx.fillText('页 ' + i, x + secW / 2, secY + 26);
+          ctx.fillStyle = isReq02 ? '#58c4dd' : (isRa35 && m173RaStep >= 2 ? (m173RaStep === 4 ? '#ff6b6b' : '#4ade80') : '#64748b');
+          ctx.font = '600 9.5px Inter, sans-serif';
+          ctx.fillText(
+            isReq02 ? '请求读' : (isRa35 && m173RaStep >= 2 ? (m173RaStep === 4 ? '此次未用' : '预读入缓存') : '未请求'),
+            x + secW / 2,
+            secY + 46
+          );
+        }
+
+        // 下方 Page Cache 内存状态框
+        const pcY = 160, pcH = 112;
+        drawRoundedRect(ctx, padL, pcY, barW, pcH, 10);
+        ctx.fillStyle = '#141b26'; ctx.fill();
+        ctx.strokeStyle = m173RaStep === 3 ? '#4ade80' : (m173RaStep === 4 ? '#ff6b6b' : '#c084fc');
+        ctx.lineWidth = 2; ctx.stroke();
+
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 12.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        const titles = {
+          1: '进程请求页 0~2 → 触发磁盘读取',
+          2: '内核顺带把页 3~5 一并预读进内存 Page Cache！',
+          3: '⚡ 进程请求页 3~5 → 直接命中 Page Cache（0 次磁盘 I/O!）',
+          4: '💥 随机跳转到页 19 → 缓存中预读的页 3~5 此次未命中！'
+        };
+        ctx.fillText(titles[m173RaStep], w / 2, pcY + 46);
+        ctx.fillStyle = '#9ca3af'; ctx.font = '11.5px Inter, sans-serif';
+        ctx.fillText(
+          m173RaStep === 3 ? '该次读取所需的文件页已驻留内存。' : '连续访问更容易用到预读页；跳到其他位置时，本次可能未命中。',
+          w / 2,
+          pcY + 80
+        );
+
+        if (m173RaStep >= 2 && m173RaStep <= 3) {
+          drawArrow(ctx, padL + secW * 4.5, secY + secH + 4, padL + secW * 4.5, pcY - 4, '#4ade80', 2.4);
+        }
+      }
+    }
+
+    // =========================================================================
+    // MODULE 17.4: HDD vs SSD 架构对决 (Canvas #4) & 4 场景选型诊断器
+    // =========================================================================
+    let m174Workload = 'rand4k'; // 'rand4k' | 'seq1m' | 'overwrite'
+
+    function setM174Workload(wl, userSelected = true) {
+      m174Workload = wl;
+      ['rand4k', 'seq1m', 'overwrite'].forEach(function (k) {
+        const b = document.getElementById('m174-wl-' + k);
+        b.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition';
+      });
+      const badge = document.getElementById('m174-badge');
+      const desc = document.getElementById('m174-desc-bar');
+
+      if (wl === 'rand4k') {
+        document.getElementById('m174-wl-rand4k').className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-2 text-xs font-bold transition';
+        badge.textContent = '单请求示例：SSD 随机读延迟约为 HDD 的 1/100';
+        badge.className = 'rounded-full border border-accentEmerald/40 bg-accentEmerald/10 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        desc.textContent = '⚡ [4 KB 随机读对决]：假设每次只发一个请求，平均耗时 10 ms 的 HDD 约能完成 100 IOPS，耗时 0.1 ms 的 SSD 约能完成 10,000 IOPS。并发深度和设备都会影响实测结果。';
+        if (userSelected) missions.m3Rand4k = true;
+      } else if (wl === 'seq1m') {
+        document.getElementById('m174-wl-seq1m').className = 'rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3 py-2 text-xs font-bold text-accentEmerald transition';
+        badge.textContent = '大块顺序读带宽示例';
+        badge.className = 'rounded-full border border-accentCyan/40 bg-accentCyan/10 px-3 py-1 font-mono text-xs font-bold text-accentCyan';
+        desc.textContent = '🚀 [1 MB 顺序读对决]：假设持续顺序读时，三台示例设备分别达到 130 MB/s（HDD）、500 MB/s（SATA SSD）和 3500 MB/s（NVMe SSD）。';
+      } else {
+        document.getElementById('m174-wl-overwrite').className = 'rounded-lg border border-accentGold bg-accentGold/20 px-3 py-2 text-xs font-bold text-accentGold transition';
+        badge.textContent = 'SSD 闪存：按页写入、按块擦除';
+        badge.className = 'rounded-full border border-accentGold/50 bg-accentGold/15 px-3 py-1 font-mono text-xs font-bold text-accentGold';
+        desc.textContent = '🧬 [SSD 闪存覆写特性]：HDD 可直接原地改写磁性扇区；SSD 闪存只能「按页写入、按块擦除」，因此覆写时 FTL 控制器必须把新数据写入空白页并把旧页标为失效（随后后台执行垃圾回收 GC 与磨损均衡）！';
+        missions.m3Overwrite = true;
+      }
+      updateMissionUI();
+      drawCanvas174();
+    }
+
+    function drawCanvas174() {
+      const canvas = document.getElementById('canvas-17-4');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      // 左区 4%~47% HDD | 留白 47%~53% | 右区 53%~96% SSD
+      const lX = w * 0.04, lW = w * 0.43;
+      const rX = w * 0.53, rW = w * 0.43;
+
+      // ---- 左区：HDD 机械盘片 ----
+      drawRoundedRect(ctx, lX, 34, lW, 258, 10);
+      ctx.fillStyle = '#141b26'; ctx.fill();
+      ctx.strokeStyle = '#ff6b6b'; ctx.lineWidth = 1.6; ctx.stroke();
+
+      ctx.fillStyle = '#ff6b6b'; ctx.font = '700 12px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText('HDD 机械硬盘（磁性盘片 + 机械摆臂）', lX + lW / 2, 22);
+
+      // 简易机械盘片示意
+      const hCx = lX + lW * 0.34, hCy = 152, hR = Math.min(lW * 0.24, 62);
+      ctx.beginPath(); ctx.arc(hCx, hCy, hR, 0, Math.PI * 2);
+      ctx.fillStyle = '#0f1622'; ctx.fill(); ctx.strokeStyle = '#ff6b6b'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.beginPath(); ctx.arc(hCx, hCy, hR * 0.58, 0, Math.PI * 2);
+      ctx.strokeStyle = '#334663'; ctx.lineWidth = 1.2; ctx.stroke();
+      // 摆臂
+      ctx.strokeStyle = '#f0b429'; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(hCx + hR * 1.1, hCy + hR * 0.7); ctx.lineTo(hCx + hR * 0.3, hCy - hR * 0.2); ctx.stroke();
+
+      // 右侧指标文字
+      const infoX = lX + lW * 0.68;
+      ctx.textAlign = 'center';
+      if (m174Workload === 'rand4k') {
+        ctx.fillStyle = '#ff6b6b'; ctx.font = '700 16px "JetBrains Mono", monospace';
+        ctx.fillText('~10 ms', infoX, 128);
+        ctx.fillStyle = '#fca5a5'; ctx.font = '600 11px "JetBrains Mono", monospace';
+        ctx.fillText('~100 IOPS', infoX, 154);
+        ctx.fillStyle = '#9ca3af'; ctx.font = '10.5px Inter, sans-serif';
+        ctx.fillText('机械寻道严重卡顿', infoX, 180);
+      } else if (m174Workload === 'seq1m') {
+        ctx.fillStyle = '#f0b429'; ctx.font = '700 16px "JetBrains Mono", monospace';
+        ctx.fillText('~130 MB/s', infoX, 134);
+        ctx.fillStyle = '#9ca3af'; ctx.font = '10.5px Inter, sans-serif';
+        ctx.fillText('磁头顺序贴道连续读', infoX, 166);
+      } else {
+        ctx.fillStyle = '#4ade80'; ctx.font = '700 13px "JetBrains Mono", monospace';
+        ctx.fillText('支持直接原地覆写', infoX, 134);
+        ctx.fillStyle = '#9ca3af'; ctx.font = '10.5px Inter, sans-serif';
+        ctx.fillText('改写磁性极性即可', infoX, 164);
+      }
+
+      ctx.fillStyle = '#9ca3af'; ctx.font = '10.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText('优势：单 TB 价格低廉，适合冷数据归档', lX + lW / 2, 272);
+
+      // ---- 右区：SSD NAND 闪存网格 + FTL ----
+      drawRoundedRect(ctx, rX, 34, rW, 258, 10);
+      ctx.fillStyle = '#141b26'; ctx.fill();
+      ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 1.6; ctx.stroke();
+
+      ctx.fillStyle = '#4ade80'; ctx.font = '700 12px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText('SSD 固态硬盘（FTL 控制器 + NAND 闪存）', rX + rW / 2, 22);
+
+      // FTL 控制器条
+      drawRoundedRect(ctx, rX + 16, 48, rW - 32, 34, 6);
+      ctx.fillStyle = 'rgba(192,132,252,0.18)'; ctx.fill(); ctx.strokeStyle = '#c084fc'; ctx.stroke();
+      ctx.fillStyle = '#ffffff'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+      ctx.fillText('FTL 闪存转换层（纯电子映射 · 零机械寻道）', rX + rW / 2, 69);
+
+      // NAND 闪存网格 (2 行 × 4 格)
+      const gX = rX + 16, gW = rW - 32, cellW = (gW - 18) / 4;
+      for (let r = 0; r < 2; r++) {
+        for (let c = 0; c < 4; c++) {
+          const idx = r * 4 + c;
+          const bx = gX + c * (cellW + 6);
+          const by = 98 + r * 54;
+          drawRoundedRect(ctx, bx, by, cellW, 44, 5);
+
+          let fill = '#0f1622', str = '#233044', lbl = '空闲页';
+          if (m174Workload === 'overwrite') {
+            if (idx === 1) { fill = 'rgba(255,107,107,0.28)'; str = '#ff6b6b'; lbl = '旧页(失效)'; }
+            else if (idx === 5) { fill = 'rgba(74,222,128,0.32)'; str = '#4ade80'; lbl = '✨ 新写入页'; }
+            else if (idx < 4) { fill = 'rgba(88,196,221,0.16)'; str = '#58c4dd'; lbl = '有效页'; }
+          } else {
+            const hi = (m174Workload === 'rand4k' && (idx === 2 || idx === 6)) || (m174Workload === 'seq1m' && idx < 4);
+            if (hi) { fill = 'rgba(74,222,128,0.30)'; str = '#4ade80'; lbl = '⚡ 电子直达'; }
+            else { lbl = 'NAND 页'; }
+          }
+          ctx.fillStyle = fill; ctx.fill(); ctx.strokeStyle = str; ctx.lineWidth = 1.4; ctx.stroke();
+          ctx.fillStyle = '#ffffff'; ctx.font = '700 9.5px "JetBrains Mono", monospace';
+          ctx.fillText(lbl, bx + cellW / 2, by + 26);
+        }
+      }
+
+      // 右区底部性能总结
+      ctx.fillStyle = m174Workload === 'overwrite' ? '#f0b429' : '#4ade80';
+      ctx.font = '700 11.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText(
+        m174Workload === 'rand4k'
+          ? '示例：0.1 ms / 次，约 10,000 IOPS'
+          : (m174Workload === 'seq1m' ? 'SATA ~500 MB/s | NVMe ~3500+ MB/s' : '不能原地覆写：写新页 + 标旧页失效 → 后台块擦除 GC'),
+        rX + rW / 2,
+        244
+      );
+      ctx.fillStyle = '#9ca3af'; ctx.font = '10.5px "JetBrains Mono", monospace';
+      ctx.fillText('注意：SSD 大块写时传统排序调度器可能产生反作用', rX + rW / 2, 272);
+    }
+
+    // Part B: 4 场景存储与调度策略选型器
+    const storageScenarios = {
+      oltp: {
+        media: 'NVMe SSD (企业级低延迟)',
+        sched: 'none (无调度器) 或 kyber',
+        reason: '高并发 OLTP 数据库充满 4 KB 随机读写，HDD 机械寻道会瞬间打爆延迟；NVMe 原生多队列极深，使用 none 减少内核 CPU 排序开销。'
+      },
+      archive: {
+        media: '大容量企业级 HDD (RAID 5/6)',
+        sched: 'mq-deadline 或 bfq',
+        reason: '监控录像与冷备归档以连续大块顺序写为主且对单 TB 价格极度敏感；搭配 mq-deadline 合并排序可在混合负载下减少不必要的寻道，实际效果需按业务测量。'
+      },
+      build: {
+        media: 'SATA / NVMe SSD',
+        sched: 'none / kyber',
+        reason: '代码编译与容器镜像解压涉及海量小文件随机读写与元数据更新，存储构成瓶颈时，SSD 通常能缩短等待时间。'
+      },
+      boot: {
+        media: 'SSD（系统盘）',
+        sched: 'none / mq-deadline',
+        reason: '开机启动需在短时间内并发读取数千个分散的内核模块、共享库与配置文件，SSD 通常可缩短其中的存储等待时间。'
+      }
+    };
+
+    function selectStorageScenario(sc) {
+      ['oltp', 'archive', 'build', 'boot'].forEach(function (k) {
+        const b = document.getElementById('m174-sc-' + k);
+        if (k === sc) b.className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-1.5 text-xs font-semibold transition';
+        else b.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 text-xs font-semibold text-gray-300 transition hover:border-accentCyan';
+      });
+      const d = storageScenarios[sc];
+      document.getElementById('m174-advisor-box').innerHTML =
+        '<div class="rounded-lg border border-accentEmerald/35 bg-cardDark p-3.5"><div class="font-mono text-[11px] text-gray-400">推荐存储介质</div><div class="mt-1 font-mono text-sm font-bold text-accentEmerald">' + d.media + '</div></div>' +
+        '<div class="rounded-lg border border-accentViolet/35 bg-cardDark p-3.5"><div class="font-mono text-[11px] text-gray-400">推荐 I/O 调度器</div><div class="mt-1 font-mono text-sm font-bold text-accentViolet">' + d.sched + '</div></div>' +
+        '<div class="rounded-lg border border-borderDark bg-cardDark p-3.5 text-xs leading-relaxed text-gray-300"><strong class="text-accentGold">选型理由：</strong>' + d.reason + '</div>';
+    }
+
+    // =========================================================================
+    // MODULE 17.5 Part A: 离线 CLI 排障终端模拟器
+    // =========================================================================
+    const cliPresets = {
+      io_seq: {
+        out: [
+          '$ ./io direct r seq 4',
+          '64 MiB in 1.969 s (32.5 MiB/s)',
+          '$ ./io direct r seq 1024',
+          '64 MiB in 0.500 s (128.0 MiB/s)'
+        ].join('\n'),
+        exp: '示意输出与图中直接顺序读取曲线对应。程序分别计时，准备测试文件的时间不计入；实际速度取决于设备和缓存状态。'
+      },
+      iostat: {
+        out: [
+          '$ iostat -x -p sdb 1',
+          'Device   rrqm/s  wrqm/s      r/s    w/s    rkB/s    wkB/s avgrq-sz avgqu-sz  await  %util',
+          'sdb        0.00    0.00  8487.00   0.00 33948.00     0.00     8.00     0.98   0.11  97.60  <-- 直接读取 (4 KiB)',
+          'sdb        0.00    0.00   536.00   0.00 66808.00     0.00   249.28     1.06   1.98  56.40  <-- 顺序缓冲读取'
+        ].join('\n'),
+        exp: '💡 解读（原书 8.10 节）：两个只读样本中 rrqm/s 均为 0，缓冲读的设备平均请求从 4 KiB 增至约 125 KiB，与顺序预读相符。'
+      },
+      lsblk: {
+        out: [
+          '$ lsblk -d -o name,rota,rq-size,sched',
+          'NAME    ROTA RQ-SIZE SCHED',
+          'sda        0     128 none          <-- ROTA=0 (非旋转 SSD，调度器 none)',
+          'sdb        1     128 mq-deadline   <-- ROTA=1 (旋转 HDD，启用排序合并调度)',
+          'nvme0n1    0    1023 none          <-- NVMe SSD，本例当前使用 none'
+        ].join('\n'),
+        exp: '💡 解读：ROTA 是设备报告的旋转属性：1 为旋转，0 为非旋转。在虚拟机中，该值可能无法反映底层介质。可通过 SCHED 列一眼确认当前生效的 I/O 调度器。'
+      },
+      blockdev: {
+        out: [
+          '$ sudo blockdev --getra /dev/sdb',
+          '256',
+          '# 说明：256 个 512 字节扇区 = 128 KiB，本设备当前的预读设置 (Read-ahead)'
+        ].join('\n'),
+        exp: '💡 解读：blockdev --getra 查看通用块层当前的预读扇区数（本例 256 扇区 = 128 KiB），顺序大文件场景可按需调优。'
+      }
+    };
+
+    function runCliCmd(key) {
+      const d = cliPresets[key];
+      document.getElementById('cli-output').textContent = d.out;
+      document.getElementById('cli-explain').textContent = d.exp;
+    }
+
+    // =========================================================================
+    // MODULE 17.5 Part B: 安全代码库（字符串数组 + .textContent）
+    // =========================================================================
+    const codeRepo = {
+      io_c: [
+        "/* Linux: cc -O2 -Wall -Wextra -o io io.c",
+        " * 在要测试的文件系统中运行，例如 ./io direct r seq 4。需要 64 MiB 可用空间。 */",
+        "#define _GNU_SOURCE",
+        "#include <err.h>",
+        "#include <errno.h>",
+        "#include <fcntl.h>",
+        "#include <stdint.h>",
+        "#include <stdio.h>",
+        "#include <stdlib.h>",
+        "#include <string.h>",
+        "#include <time.h>",
+        "#include <unistd.h>",
+        "",
+        "enum { MiB = 1024 * 1024, total = 64 * MiB };",
+        "",
+        "static double now(void)",
+        "{",
+        "    struct timespec ts;",
+        "    if (clock_gettime(CLOCK_MONOTONIC, &ts) < 0) err(1, \"clock_gettime\");",
+        "    return ts.tv_sec + ts.tv_nsec / 1e9;",
+        "}",
+        "",
+        "int main(int argc, char **argv)",
+        "{",
+        "    if (argc != 5 || (strcmp(argv[1], \"direct\") && strcmp(argv[1], \"buffered\")) ||",
+        "        (strcmp(argv[2], \"r\") && strcmp(argv[2], \"w\")) ||",
+        "        (strcmp(argv[3], \"seq\") && strcmp(argv[3], \"rand\")))",
+        "        errx(1, \"usage: %s direct|buffered r|w seq|rand block_KiB\", argv[0]);",
+        "    char *end;",
+        "    long kib = strtol(argv[4], &end, 10);",
+        "    if (*end || kib < 4 || kib > 4096 || (kib & (kib - 1)))",
+        "        errx(1, \"block_KiB: use powers of two from 4 to 4096\");",
+        "    size_t block = (size_t)kib * 1024;",
+        "    int count = total / block;",
+        "    int writing = !strcmp(argv[2], \"w\");",
+        "",
+        "    char path[] = \".io-bench-XXXXXX\";",
+        "    int fd = mkstemp(path);",
+        "    if (fd < 0) err(1, \"mkstemp\");",
+        "    if (unlink(path) < 0) err(1, \"unlink\"); /* 文件在关闭后自动释放 */",
+        "    void *buf;",
+        "    int error = posix_memalign(&buf, 4096, 4 * MiB);",
+        "    if (error) errx(1, \"posix_memalign: %s\", strerror(error));",
+        "    /* 先实写整个测试范围，避免读到稀疏文件的空洞。准备工作不计时。 */",
+        "    uint32_t seed = 1;",
+        "    uint32_t *words = buf;",
+        "    for (int i = 0; i < 4 * MiB / (int)sizeof(*words); i++) {",
+        "        seed = seed * 1664525u + 1013904223u;",
+        "        words[i] = seed;",
+        "    }",
+        "    for (int i = 0; i < total / (4 * MiB); i++)",
+        "        if (write(fd, buf, 4 * MiB) != 4 * MiB) errx(1, \"incomplete test file\");",
+        "    if (fdatasync(fd) < 0) err(1, \"fdatasync\");",
+        "    error = posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);",
+        "    if (error) errx(1, \"posix_fadvise: %s\", strerror(error));",
+        "    if (!strcmp(argv[1], \"direct\")) {",
+        "        int flags = fcntl(fd, F_GETFL);",
+        "        if (flags < 0 || fcntl(fd, F_SETFL, flags | O_DIRECT) < 0)",
+        "            err(1, \"O_DIRECT unavailable on this filesystem\");",
+        "    }",
+        "",
+        "    int *order = malloc(count * sizeof(*order));",
+        "    if (!order) err(1, \"malloc\");",
+        "    for (int i = 0; i < count; i++) order[i] = i;",
+        "    if (!strcmp(argv[3], \"rand\")) {",
+        "        for (int i = count - 1; i > 0; i--) {",
+        "            int j = rand() % (i + 1);",
+        "            int t = order[i]; order[i] = order[j]; order[j] = t;",
+        "        }",
+        "    }",
+        "    double start = now();",
+        "    for (int i = 0; i < count; i++) {",
+        "        off_t offset = (off_t)order[i] * block;",
+        "        ssize_t n = writing ? pwrite(fd, buf, block, offset) : pread(fd, buf, block, offset);",
+        "        if (n < 0) err(1, \"I/O\");",
+        "        if ((size_t)n != block) errx(1, \"short I/O\");",
+        "    }",
+        "    if (writing && fdatasync(fd) < 0) err(1, \"fdatasync\");",
+        "    double seconds = now() - start;",
+        "    printf(\"%d MiB in %.3f s (%.1f MiB/s)\\n\", total / MiB, seconds, (total / MiB) / seconds);",
+        "    free(order);",
+        "    free(buf);",
+        "    if (close(fd) < 0) err(1, \"close\");",
+        "    return 0;",
+        "}"
+      ].join('\n'),
+      bench_sh: [
+        "#!/usr/bin/env bash",
+        "# 在要测试的 Linux 文件系统中编译 io.c 后运行。每次用新的私有临时文件。",
+        "# 示例：bash bench_hdd_ssd.sh direct rand",
+        "set -eu",
+        "mode=${1:-direct}",
+        "pattern=${2:-seq}",
+        "for size in 4 8 16 32 64 128 256 512 1024 2048 4096; do",
+        "    printf '读取：%s, %s, %s KiB：' \"$mode\" \"$pattern\" \"$size\"",
+        "    ./io \"$mode\" r \"$pattern\" \"$size\"",
+        "done"
+      ].join('\n'),
+      inspect_sh: [
+        "#!/usr/bin/env bash",
+        "# Linux 块设备只读巡检",
+        "set -e",
+        "lsblk -d -o NAME,ROTA,SIZE,RQ-SIZE,SCHED",
+        "",
+        "echo '各设备当前预读设置（KiB）'",
+        "for setting in /sys/block/*/queue/read_ahead_kb; do",
+        "    [[ -r $setting ]] || continue",
+        "    dev=${setting#/sys/block/}",
+        "    printf '%s: %s KiB\\n' \"${dev%%/*}\" \"$(cat \"$setting\")\"",
+        "done",
+        "",
+        "if command -v iostat >/dev/null; then",
+        "    iostat -y -x 1 3",
+        "else",
+        "    echo 'iostat 未安装；扩展统计需要 sysstat。'",
+        "fi"
+      ].join('\n')
+    };
+
+    let currentCodeKey = 'io_c';
+
+    let copyTimer;
+    function resetCopyFeedback() {
+      clearTimeout(copyTimer);
+      document.getElementById('copy-code-btn').textContent = '📋 一键复制代码';
+    }
+
+    function switchCodeTab(key) {
+      resetCopyFeedback();
+      currentCodeKey = key;
+      ['io_c', 'bench_sh', 'inspect_sh'].forEach(function (k) {
+        const el = document.getElementById('code-tab-' + k);
+        if (k === key) el.className = 'code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition';
+        else el.className = 'px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200';
+      });
+      document.getElementById('code-display').textContent = codeRepo[key];
+    }
+
+    function copyCurrentCode() {
+      const text = codeRepo[currentCodeKey];
+      const btn = document.getElementById('copy-code-btn');
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        if (!document.execCommand('copy')) throw new Error('Copy failed');
+        btn.textContent = '✅ 已复制到剪贴板';
+      } catch (e) {
+        btn.textContent = '⚠️ 请手动选择复制';
+      }
+      document.body.removeChild(ta);
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(resetCopyFeedback, 2000);
+    }
+
+    // =========================================================================
+    // MODULE 17.5 Part C: 5 题互动测验
+    // =========================================================================
+    const quizData = [
+      {
+        q: '1. 对传统机械硬盘（HDD）做小块随机读时，造成其延迟比内存慢数个数量级的最主要原因是？',
+        options: [
+          'A. 设备驱动程序与 HDD 之间的电子信号传输太慢',
+          'B. 磁头摆臂沿径向移动（寻道）与盘片高速旋转对准目标扇区的机械处理占了绝大多数时间',
+          'C. HDD 只能用 1 字节为单位逐字节读写',
+          'D. Linux 文件系统人为限制了 HDD 的转速'
+        ],
+        ans: 1,
+        exp: '原书 8.1 节（图 8-3）：向 HDD 发请求与传输数据都是极快的电子处理，绝大部分延迟来自磁头摆臂移动与盘片转动的机械处理。'
+      },
+      {
+        q: '2. 在图示的直接 I/O（O_DIRECT）HDD 实验中，关于单次 I/O 请求量与随机/顺序访问的规律，哪项正确？',
+        options: [
+          'A. 单次 I/O 块越小，HDD 吞吐量越高',
+          'B. 随着单次请求量增大吞吐提升，在约 1 MiB 处顺序读趋于平稳；同等小块下随机访问性能远差于顺序访问',
+          'C. 随机访问与顺序访问在 4 KB 块大小时性能完全相同',
+          'D. 单次请求量超过硬件上限时程序会直接段错误崩溃'
+        ],
+        ans: 1,
+        exp: '本例的顺序读随块增大而趋于平稳，具体拐点取决于设备和负载。小块随机读需要频繁定位。'
+      },
+      {
+        q: '3. 示例在启用 O_DIRECT 时，为何使用 posix_memalign() 分配缓冲区？',
+        options: [
+          'A. 因为 C 标准库已经废弃了 malloc() 函数',
+          'B. 因为使用直接 I/O（O_DIRECT）时，缓冲区地址需要满足目标的对齐要求，普通 malloc() 不保证满足该要求',
+          'C. 因为 posix_memalign() 可以让数据自动压缩 50%',
+          'D. 因为普通 malloc() 只能分配小于 512 字节的内存'
+        ],
+        ans: 1,
+        exp: '对齐要求取决于目标和文件系统，还须检查偏移与长度。示例假设 4096 字节对齐可用；不支持该设置时会报告错误。'
+      },
+      {
+        q: '4. 在原书 8.10 节启用内核 I/O 支援的 4 KB 顺序读取实验中，吞吐量大幅提升但 iostat -x 的读合并 rrqm/s 却为 0，真正起主导提速作用的是哪项机制？',
+        options: [
+          'A. I/O 调度器的读取合并',
+          'B. 页缓存的预读（Read-ahead）机制，提前把接下来的文件页读入内存',
+          'C. Swap 交换分区换入',
+          'D. CPU 超线程加速'
+        ],
+        ans: 1,
+        exp: '本例的顺序缓冲读取可以提前取回后续页。应用随后读取它们时可命中页缓存，样本并未出现读请求合并。'
+      },
+      {
+        q: '5. 关于 SSD 与 HDD 的架构差异及 I/O 调度器表现，以下哪项描述最准确？',
+        options: [
+          'A. SSD 与 HDD 一样需要等待盘片旋转，因此随机访问同样很慢',
+          'B. SSD 在所有情况下开启传统排序 I/O 调度器都能大幅提升写入性能',
+          'C. SSD 没有机械寻道，小块随机访问通常更快，且遵循“页写块擦”由 FTL 重映射；在大块写入时传统调度器排队开销可能反而拉低 SSD 性能',
+          'D. SSD 单位容量价格已经比 HDD 便宜很多，HDD 已被彻底淘汰'
+        ],
+        ans: 2,
+        exp: '原书 8.11 节（图 8-33 & 8-40）：SSD 无机械延迟随机极快，但在大块写时 I/O 调度器积攒请求的开销不可忽略，有时会起反作用。'
+      }
+    ];
+
+    const quizAnswered = {};
+
+    function renderQuiz() {
+      const container = document.getElementById('quiz-container');
+      container.innerHTML = '';
+      quizData.forEach(function (item, qIdx) {
+        const card = document.createElement('div');
+        card.className = 'rounded-xl border border-borderDark bg-cardDark p-4';
+
+        const qTitle = document.createElement('div');
+        qTitle.className = 'mb-3 text-sm font-semibold text-white';
+        qTitle.textContent = item.q;
+        card.appendChild(qTitle);
+
+        const optsWrap = document.createElement('div');
+        optsWrap.className = 'space-y-2';
+
+        const fb = document.createElement('div');
+        fb.className = 'mt-3 hidden rounded-lg border p-3 text-xs leading-relaxed';
+
+        item.options.forEach(function (optText, oIdx) {
+          const btn = document.createElement('button');
+          btn.className = 'w-full rounded-lg border border-borderDark bg-panelDark px-3.5 py-2.5 text-left text-xs text-gray-300 transition hover:border-accentCyan/60 hover:text-white';
+          btn.textContent = optText;
+          btn.onclick = function () {
+            if (quizAnswered[qIdx] !== undefined) return;
+            quizAnswered[qIdx] = (oIdx === item.ans);
+
+            const siblings = optsWrap.querySelectorAll('button');
+            siblings.forEach(function (b, bi) {
+              b.disabled = true;
+              if (bi === item.ans) {
+                b.className = 'w-full rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentEmerald';
+              } else if (bi === oIdx && oIdx !== item.ans) {
+                b.className = 'w-full rounded-lg border border-accentCoral bg-accentCoral/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentCoral';
+              } else {
+                b.className = 'w-full rounded-lg border border-borderDark/60 bg-panelDark/50 px-3.5 py-2.5 text-left text-xs text-gray-500';
+              }
+            });
+
+            fb.classList.remove('hidden');
+            if (oIdx === item.ans) {
+              fb.className = 'mt-3 rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-3 text-xs leading-relaxed text-emerald-200';
+              fb.textContent = '✅ 回答正确！' + item.exp;
+            } else {
+              fb.className = 'mt-3 rounded-lg border border-accentCoral/40 bg-accentCoral/10 p-3 text-xs leading-relaxed text-red-200';
+              fb.textContent = '❌ 回答有误。解析：' + item.exp;
+            }
+
+            const score = Object.values(quizAnswered).filter(Boolean).length;
+            const scoreBadge = document.getElementById('quiz-score-badge');
+            scoreBadge.textContent = '得分: ' + score + ' / ' + quizData.length;
+            if (score === quizData.length) {
+              scoreBadge.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3.5 py-1 font-mono text-xs font-bold text-accentEmerald';
+            }
+          };
+          optsWrap.appendChild(btn);
+        });
+
+        card.appendChild(optsWrap);
+        card.appendChild(fb);
+        container.appendChild(card);
+      });
+    }
+
+    // =========================================================================
+    // 主动画循环与 DOMContentLoaded 全量初始化
+    // =========================================================================
+    function animateLoop() {
+      if (m171AnimT < 3) {
+        m171AnimT = Math.min(3, (performance.now() - m171StartedAt) / 800);
+        drawCanvas171();
+      }
+      requestAnimationFrame(animateLoop);
+    }
+
+    function redrawAllCanvases() {
+      drawCanvas171();
+      drawCanvas172();
+      drawCanvas173();
+      drawCanvas174();
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+      setM171Mode('seq1', false);
+      syncM172();
+      setM173Tab('sched');
+      setM173SchedMode('raw');
+      setM174Workload('rand4k', false);
+      selectStorageScenario('oltp');
+      runCliCmd('io_seq');
+      switchCodeTab('io_c');
+      renderQuiz();
+      redrawAllCanvases();
+      requestAnimationFrame(animateLoop);
+
+      window.addEventListener('resize', function () {
+        redrawAllCanvases();
+      });
+    });
+  </script>
+</body>
+</html>

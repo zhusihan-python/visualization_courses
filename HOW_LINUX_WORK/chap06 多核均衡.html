@@ -1,0 +1,1910 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>L06：多核均衡、吞吐延迟与 nice 优先级 | How Linux Works 可视化互动课程</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            bgDark: '#0d1117',
+            cardDark: '#141b26',
+            panelDark: '#0f1622',
+            termDark: '#070a0f',
+            borderDark: '#233044',
+            accentCyan: '#58c4dd',
+            accentGold: '#f0b429',
+            accentEmerald: '#4ade80',
+            accentCoral: '#ff6b6b',
+            accentViolet: '#c084fc'
+          },
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+            mono: ['JetBrains Mono', 'Fira Code', 'Consolas', 'ui-monospace', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      background-color: #0d1117;
+      color: #c9d1d9;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    }
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0d1117;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #233044;
+      border-radius: 4px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #334663;
+    }
+    .glow-cyan { box-shadow: 0 0 18px rgba(88, 196, 221, 0.16); }
+    .glow-gold { box-shadow: 0 0 18px rgba(240, 180, 41, 0.15); }
+    .glow-emerald { box-shadow: 0 0 18px rgba(74, 222, 128, 0.18); }
+    .glow-violet { box-shadow: 0 0 18px rgba(192, 132, 252, 0.15); }
+    .glow-coral { box-shadow: 0 0 18px rgba(255, 107, 107, 0.16); }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.25); }
+    }
+    .pulse-dot {
+      animation: pulseDot 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+    }
+    .tab-btn-active {
+      background-color: rgba(88, 196, 221, 0.16);
+      border-color: #58c4dd;
+      color: #58c4dd;
+    }
+    .code-tab-active {
+      background-color: #141b26;
+      color: #58c4dd;
+      border-bottom: 2px solid #58c4dd;
+    }
+    .frac {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      vertical-align: middle;
+      margin: 0 4px;
+      font-size: 0.85em;
+      line-height: 1.1;
+    }
+    .frac .num {
+      border-bottom: 1px solid #9ca3af;
+      padding: 0 3px 1px;
+    }
+    .frac .den {
+      padding: 1px 3px 0;
+    }
+    input[type="range"] {
+      accent-color: #58c4dd;
+    }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-accentCyan/30 selection:text-white">
+
+  <!-- ===================================================================== -->
+  <!-- 1. 吸顶导航栏 (Sticky Header)                                          -->
+  <!-- ===================================================================== -->
+  <header class="sticky top-0 z-50 border-b border-borderDark bg-bgDark/90 backdrop-blur-md">
+    <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+      <div class="flex items-center gap-3">
+        <span class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-2.5 py-0.5 font-mono text-xs font-bold tracking-wider text-accentCyan">
+          L06 / 17
+        </span>
+        <span class="text-sm font-bold text-white sm:text-base">
+          多核均衡、吞吐延迟与 nice 优先级
+        </span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 sm:gap-4">
+        <nav class="hidden items-center gap-3 text-xs font-medium text-gray-400 md:flex">
+          <a href="#sec-6-1" class="transition hover:text-accentCyan">6.1 多核与吞吐延迟</a>
+          <a href="#sec-6-2" class="transition hover:text-accentCyan">6.2 real vs user</a>
+          <a href="#sec-6-3" class="transition hover:text-accentCyan">6.3 nice 优先级</a>
+          <a href="#sec-6-4" class="transition hover:text-accentCyan">6.4 实战测验</a>
+        </nav>
+        <div id="header-mission-pill" class="flex items-center gap-1.5 rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold transition-all duration-300">
+          <span id="header-mission-dot" class="h-2 w-2 rounded-full bg-accentGold"></span>
+          <span id="header-mission-text">实验任务: 0 / 3</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ===================================================================== -->
+  <!-- 2. 首屏概览区 (Hero Section)                                           -->
+  <!-- ===================================================================== -->
+  <section class="relative overflow-hidden border-b border-borderDark bg-gradient-to-b from-[#111927] via-bgDark to-bgDark">
+    <div class="pointer-events-none absolute -left-24 -top-24 h-80 w-80 rounded-full bg-accentCyan/10 blur-3xl"></div>
+    <div class="pointer-events-none absolute -right-24 top-10 h-80 w-80 rounded-full bg-accentViolet/10 blur-3xl"></div>
+
+    <div class="relative mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16">
+      <div class="mb-4 inline-flex items-center gap-2 rounded-full border border-borderDark bg-cardDark/80 px-3.5 py-1.5 font-mono text-xs text-accentCyan">
+        <span class="pulse-dot h-2 w-2 rounded-full bg-accentCyan"></span>
+        <span>HOW LINUX WORKS · 第 4 章（下）· 4.10 ~ 4.20 节</span>
+      </div>
+
+      <h1 class="mb-4 text-3xl font-extrabold tracking-tight text-white sm:text-4xl lg:text-5xl">
+        多核均衡、吞吐延迟与 nice 优先级
+        <span class="mt-2 block bg-gradient-to-r from-accentCyan via-accentEmerald to-accentGold bg-clip-text text-xl font-bold text-transparent sm:text-2xl lg:text-3xl">
+          —— 为什么双核跑四进程，CPU 时间可以超过墙钟时间？
+        </span>
+      </h1>
+      <p class="mb-8 max-w-3xl text-sm leading-relaxed text-gray-300 sm:text-base">
+        用 <span class="font-mono text-accentCyan">time</span> 命令测性能时，你是否见过 <span class="font-mono text-accentEmerald">user 43.4s</span> 竟然比墙钟时间 <span class="font-mono text-accentGold">real 22.6s</span> 大将近一倍？多核 CPU 真的“有 N 核就有 N 倍性能”吗？本讲带你用交互式多核调度器、甘特图与 <span class="font-mono text-accentViolet">nice()</span> 天平，彻底打通 Linux 调度器性能调优的最后一公里。
+      </p>
+
+      <!-- 4 张 KPI 黄金胶囊卡片 -->
+      <div class="mb-8 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="glow-gold rounded-xl border border-accentGold/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentGold">Core Trade-off</div>
+          <div class="text-lg font-bold text-white">饱和后排队拉长延迟</div>
+          <p class="mt-1 text-xs text-gray-400">计算任务可利用空闲核提升吞吐。各核都忙时，新增任务需要等待 CPU。</p>
+        </div>
+        <div class="glow-emerald rounded-xl border border-accentEmerald/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentEmerald">Multi-Core Ceiling</div>
+          <div class="text-lg font-bold text-white">进程 &gt; 核数后吞吐封顶</div>
+          <p class="mt-1 text-xs text-gray-400">2 核跑 2 进程达 20 进程/秒上限；增至 4 进程吞吐不变，延迟直接翻倍</p>
+        </div>
+        <div class="glow-cyan rounded-xl border border-accentCyan/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentCyan">Time Paradox</div>
+          <div class="text-lg font-bold text-white">user 43.4s &gt; real 22.6s</div>
+          <p class="mt-1 text-xs text-gray-400">本例把父进程和各子进程用过的 CPU 时间相加，结果可以超过墙钟时间</p>
+        </div>
+        <div class="glow-violet rounded-xl border border-accentViolet/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentViolet">Priority Scale</div>
+          <div class="text-lg font-bold text-white">nice -20 ~ +19</div>
+          <p class="mt-1 text-xs text-gray-400">同一核上的两个计算任务竞争时，nice 值较小的任务通常能分到更多 CPU 时间</p>
+        </div>
+      </div>
+
+      <!-- 5 步快速导航条 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark/90 p-3">
+        <div class="mb-2 flex items-center justify-between px-1">
+          <span class="font-mono text-xs text-gray-400">本讲探索路线（点击直达对应实验模块）</span>
+          <span class="font-mono text-xs text-accentCyan">4 个高分屏画布 · 3 项自动通关任务</span>
+        </div>
+        <div class="grid grid-cols-2 gap-2 sm:grid-cols-5">
+          <a href="#sec-6-1" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentEmerald/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentEmerald/15 font-mono font-bold text-accentEmerald">1</span>
+            <span class="truncate text-gray-200 group-hover:text-white">多核与吞吐延迟</span>
+          </a>
+          <a href="#sec-6-1-fair" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCoral/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCoral/15 font-mono font-bold text-accentCoral">2</span>
+            <span class="truncate text-gray-200 group-hover:text-white">公平性与 sar -q</span>
+          </a>
+          <a href="#sec-6-2" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCyan/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCyan/15 font-mono font-bold text-accentCyan">3</span>
+            <span class="truncate text-gray-200 group-hover:text-white">real vs user 甘特图</span>
+          </a>
+          <a href="#sec-6-3" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentGold/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentGold/15 font-mono font-bold text-accentGold">4</span>
+            <span class="truncate text-gray-200 group-hover:text-white">nice 优先级天平</span>
+          </a>
+          <a href="#sec-6-4" class="col-span-2 group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentViolet/60 sm:col-span-1">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentViolet/15 font-mono font-bold text-accentViolet">5</span>
+            <span class="truncate text-gray-200 group-hover:text-white">CLI 源码与测验</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- 主体实验模块容器                                                        -->
+  <!-- ===================================================================== -->
+  <main class="mx-auto max-w-6xl space-y-10 px-4 py-10 sm:px-6">
+
+    <!-- =================================================================== -->
+    <!-- Module 6.1: 吞吐量、延迟与多核负载均衡（原书 4.10 ~ 4.16 节）          -->
+    <!-- =================================================================== -->
+    <section id="sec-6-1" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentEmerald/15 px-2 py-0.5 font-mono text-xs font-bold text-accentEmerald">MODULE 6.1</span>
+          <span class="font-mono text-xs text-gray-400">原书 4.10 ~ 4.16 节 · 实验 4-D / 4-E / 4-F</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">吞吐量、延迟与多核负载均衡</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          每个单线程任务需要 100 ms CPU 时间。假设任务完成后立即补入新任务，持续保持所选并发数。左图展示某一刻的分配，右图按各核速度相同、负载均衡且忽略切换开销，估算长期吞吐量和平均完成延迟。
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Canvas 1 多核均衡与吞吐/延迟曲线 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <!-- 核数选择 -->
+          <div class="flex items-center gap-2">
+            <span class="font-mono text-xs text-gray-400">逻辑 CPU 核数:</span>
+            <button id="m61-core-1" onclick="setM61Cores(1)" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan">1 核 (CPU 0)</button>
+            <button id="m61-core-2" onclick="setM61Cores(2)" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-1.5 font-mono text-xs font-semibold transition">2 核 (CPU 0,4)</button>
+            <button id="m61-core-4" onclick="setM61Cores(4)" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan">4 核</button>
+          </div>
+          <!-- 进程数滑块 -->
+          <div class="flex items-center gap-3 rounded-lg border border-borderDark bg-cardDark px-3 py-1.5">
+            <label for="m61-proc-slider" class="font-mono text-xs text-gray-300">并发进程数 (n):</label>
+            <input id="m61-proc-slider" type="range" min="1" max="8" step="1" value="2" oninput="setM61Procs(this.value)" class="w-28 sm:w-36 cursor-pointer" />
+            <span id="m61-proc-val" class="w-10 text-right font-mono text-xs font-bold text-accentGold">2 个</span>
+          </div>
+        </div>
+
+        <!-- Canvas #1 -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-6-1" class="min-w-[780px] h-[320px]"></canvas>
+        </div>
+
+        <!-- 实时指标与原书缓存隔离提示 -->
+        <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-4">
+          <div class="rounded-lg border border-borderDark bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">系统总吞吐量</div>
+            <div id="m61-stat-tp" class="mt-1 font-mono text-lg font-bold text-accentEmerald">20 进程/秒</div>
+            <div class="mt-0.5 text-[11px] text-gray-500">min(n, cores) × 10</div>
+          </div>
+          <div class="rounded-lg border border-borderDark bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">单进程平均延迟</div>
+            <div id="m61-stat-lat" class="mt-1 font-mono text-lg font-bold text-accentGold">100 ms</div>
+            <div class="mt-0.5 text-[11px] text-gray-500">超过核数后线性拉长</div>
+          </div>
+          <div class="rounded-lg border border-borderDark bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">逻辑核利用率</div>
+            <div id="m61-stat-util" class="mt-1 font-mono text-lg font-bold text-accentCyan">100% (无空闲)</div>
+            <div id="m61-stat-status" class="mt-0.5 text-[11px] text-accentEmerald">理想饱和点</div>
+          </div>
+          <div class="rounded-lg border border-accentViolet/30 bg-accentViolet/5 p-3">
+            <div class="font-mono text-[11px] font-bold text-accentViolet">💡 为何选 CPU 0,4？</div>
+            <p class="mt-0.5 text-[11px] leading-relaxed text-gray-300">原书的实验机上，0~3 与 4~7 是两组共享 L3 缓存的 CPU。选 <span class="font-mono text-white">0,4</span> 可减少共享 L3 的竞争。其他机器的 CPU 编号和缓存分组可能不同。</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Part B: 对比诊所（串行独占 vs 时间片轮询 + sar -q） -->
+      <div id="sec-6-1-fair" class="scroll-mt-24 mb-5 grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div class="rounded-xl border border-borderDark bg-panelDark p-4 lg:col-span-7">
+          <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <span class="text-sm font-bold text-white">Part B · 轮流使用 CPU 有什么好处？（图 4-23 公平性对比）</span>
+            <div class="flex gap-2">
+              <button id="m61b-btn-serial" onclick="setM61Fair('serial')" class="rounded-lg border border-accentCoral bg-accentCoral/15 px-2.5 py-1.5 font-mono text-xs font-semibold text-accentCoral transition">❌ 串行独占 (不公平)</button>
+              <button id="m61b-btn-rr" onclick="setM61Fair('rr')" class="rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentEmerald">✅ 时间片轮询 (公平)</button>
+            </div>
+          </div>
+          <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+            <canvas id="canvas-6-1b" class="min-w-[360px] h-[190px]"></canvas>
+          </div>
+          <div id="m61b-note" class="mt-2.5 text-xs leading-relaxed text-gray-300"></div>
+        </div>
+
+        <!-- sar -q runq-sz 排队诊断卡 -->
+        <div class="flex flex-col justify-between rounded-xl border border-borderDark bg-panelDark p-4 lg:col-span-5">
+          <div>
+            <div class="mb-2 flex items-center justify-between">
+              <span class="font-mono text-xs font-bold text-accentGold">📊 sar -q 排队诊断（runq-sz）</span>
+              <span class="font-mono text-[11px] text-gray-500">全机可运行任务数</span>
+            </div>
+            <p class="mb-3 text-xs text-gray-400">假设所有 <span class="font-mono text-white">loop.py</span> 都绑定 CPU 0，忽略其他负载。点击查看示例采样。</p>
+            <div class="mb-3 flex gap-2">
+              <button onclick="setSarQ(0)" id="sarq-0" class="tab-btn-active flex-1 rounded border border-accentCyan py-1.5 font-mono text-xs font-semibold transition">0 个 loop</button>
+              <button onclick="setSarQ(1)" id="sarq-1" class="flex-1 rounded border border-borderDark bg-cardDark py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentGold">1 个 loop</button>
+              <button onclick="setSarQ(2)" id="sarq-2" class="flex-1 rounded border border-borderDark bg-cardDark py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCoral">2 个 loop</button>
+            </div>
+            <div class="overflow-x-auto rounded-lg border border-borderDark bg-termDark p-3 font-mono text-[11px] leading-relaxed text-gray-300">
+              <div class="whitespace-pre text-gray-500">时间       runq-sz  plist-sz  ldavg-1  blocked</div>
+              <div id="sarq-row" class="whitespace-pre mt-1 font-bold text-accentEmerald"></div>
+            </div>
+          </div>
+          <div id="sarq-explain" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-2.5 text-xs text-gray-300"></div>
+        </div>
+      </div>
+
+      <!-- 随堂任务 1 -->
+      <div id="mission-1-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">1</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #1：验证双核“吞吐封顶、延迟翻倍”</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请在上方「<strong>2 核 (CPU 0,4)</strong>」模式下，分别测试 <strong>n = 2</strong>（20 进程/秒，100ms）与 <strong>n = 4</strong>（吞吐仍为 20 进程/秒，但延迟翻倍至 200ms）！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m1-step-a" class="text-gray-400">○ 步骤 A：2 核模式下测试 n = 2</span>
+              <span id="m1-step-b" class="text-gray-400">○ 步骤 B：2 核模式下测试 n = 4</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-1-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 6.2: real 运行时间 vs user + sys 执行时间解剖（原书 4.17~4.19） -->
+    <!-- =================================================================== -->
+    <section id="sec-6-2" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentCyan/15 px-2 py-0.5 font-mono text-xs font-bold text-accentCyan">MODULE 6.2</span>
+          <span class="font-mono text-xs text-gray-400">原书 4.17 ~ 4.19 节 · 图 4-31 ~ 4-36</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">real 运行时间 vs user + sys 执行时间解剖</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          <strong>运行时间（real）</strong>是秒表测得的墙钟耗时；<strong>执行时间（user + sys）</strong>是被计时命令实际使用的 CPU 时间。这里的 sched 会等待子进程结束，因此也计入这些子进程的 CPU 时间。切换下方 4 个原书实测场景，亲眼看懂为什么双核跑四进程时 <span class="font-mono text-accentEmerald">user ≈ 2 × real</span>！
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Canvas 2 甘特图解剖实验 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap gap-2">
+          <button id="m62-sc-0" onclick="setM62Scene(0)" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-2 font-mono text-xs font-semibold transition">
+            ① 单核 1 进程 (11.6s / 11.6s)
+          </button>
+          <button id="m62-sc-1" onclick="setM62Scene(1)" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan">
+            ② 单核 2 进程 (21.5s / 21.5s)
+          </button>
+          <button id="m62-sc-2" onclick="setM62Scene(2)" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentEmerald">
+            ③ 双核 4 进程 (real 22.6s &lt; user 43.4s!)
+          </button>
+          <button id="m62-sc-3" onclick="setM62Scene(3)" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentViolet">
+            ④ sleep 10 (real 10.0s / user 0.0s)
+          </button>
+        </div>
+
+        <!-- Canvas #2 -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-6-2" class="min-w-[610px] h-[290px]"></canvas>
+        </div>
+
+        <!-- 公式与 time 输出对照条 -->
+        <div class="mt-4 grid grid-cols-1 gap-3 md:grid-cols-12">
+          <div class="rounded-lg border border-borderDark bg-termDark p-3.5 font-mono text-xs md:col-span-5">
+            <div id="m62-cmd" class="mb-1.5 text-gray-500">$ time taskset -c 0 ./sched 1 10000 10000</div>
+            <div class="grid grid-cols-3 gap-2">
+              <div><span class="text-gray-400">real</span> <span id="m62-real" class="font-bold text-accentGold">11.567s</span></div>
+              <div><span class="text-gray-400">user</span> <span id="m62-user" class="font-bold text-accentCyan">11.560s</span></div>
+              <div><span class="text-gray-400">sys</span> <span id="m62-sys" class="font-bold text-accentViolet">0.000s</span></div>
+            </div>
+          </div>
+          <div class="rounded-lg border border-borderDark bg-cardDark p-3.5 text-xs leading-relaxed text-gray-300 md:col-span-7">
+            <div id="m62-formula" class="mb-1 font-mono font-bold text-accentEmerald"></div>
+            <div id="m62-desc"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Part B: 现实进程 ps -eo pid,comm,etime,time 诊断器 -->
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part B · 现实进程诊断器：ps -eo pid,comm,etime,time</h3>
+          <span class="font-mono text-xs text-gray-400">ELAPSED = 运行时间 | TIME = 累计执行时间</span>
+        </div>
+        <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <div class="rounded-lg border border-accentCyan/30 bg-cardDark p-3.5">
+            <div class="mb-1.5 flex items-center justify-between">
+              <span class="font-mono text-xs font-bold text-accentCyan">交互式应用（CPU 时间占比低）</span>
+              <span class="rounded bg-accentCyan/15 px-2 py-0.5 font-mono text-[10px] text-accentCyan">TIME ≪ ELAPSED</span>
+            </div>
+            <pre class="overflow-x-auto rounded bg-termDark p-2.5 font-mono text-[11px] text-gray-300"> 3739 chromium-browse  3-00:35:00  00:10:04
+ 8562 emacs            2-23:18:06  00:00:33</pre>
+            <p class="mt-2 text-xs text-gray-400">这个浏览器进程存在了 3 天多，只用了约 10 分钟 CPU。交互式程序常在等待输入，仅凭这两列还看不出具体在等什么。</p>
+          </div>
+          <div class="rounded-lg border border-accentGold/30 bg-cardDark p-3.5">
+            <div class="mb-1.5 flex items-center justify-between">
+              <span class="font-mono text-xs font-bold text-accentGold">科学计算 / loop.py（持续烧核）</span>
+              <span class="rounded bg-accentGold/15 px-2 py-0.5 font-mono text-[10px] text-accentGold">TIME ≈ ELAPSED × 占核比例</span>
+            </div>
+            <pre class="overflow-x-auto rounded bg-termDark p-2.5 font-mono text-[11px] text-gray-300">20999 python3 (1核1进程)  00:11  00:00:10  # 1:1
+21304 python3 (1核2进程)  00:19  00:00:10  # 约 1/2
+21424 python3 (2核2进程)  00:05  00:00:05  # 1:1 独占</pre>
+            <p class="mt-2 text-xs text-gray-400">同优先级的两个计算进程持续竞争一个核时，各自的 CPU 时间约为墙钟时间的一半。有两个空闲核可用时，它们可以并行，两种时间就会接近。</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- 随堂任务 2 -->
+      <div id="mission-2-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">2</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #2：破解 time 命令的两大反直觉现象</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请在上方分别点击切换至「<strong>③ 双核 4 进程</strong>（user 43.4s &gt; real 22.6s）」与「<strong>④ sleep 10</strong>（user ≈ 0）」两个场景！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m2-step-a" class="text-gray-400">○ 步骤 A：解剖双核 4 进程 (user &gt; real)</span>
+              <span id="m2-step-b" class="text-gray-400">○ 步骤 B：解剖 sleep 10 (user ≈ 0)</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-2-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 6.3: nice() 优先级天平与 sched_nice.c 实验（原书 4.20 节）      -->
+    <!-- =================================================================== -->
+    <section id="sec-6-3" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentGold/15 px-2 py-0.5 font-mono text-xs font-bold text-accentGold">MODULE 6.3</span>
+          <span class="font-mono text-xs text-gray-400">原书 4.20 节 · 图 4-37 / 4-38 &amp; sched_nice.c</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">nice() 优先级天平与 sched_nice.c 实验</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          普通调度任务的 nice 值（范围 <span class="font-mono text-white">-20 ~ +19</span>，默认 0，<strong>数值越小优先级越高</strong>）影响任务竞争 CPU 时的时间份额。假设两个任务各需 100 ms 用户态计算，同时开始，共用一个核，忽略调度开销。拖动滑块，对照进度图和两者竞争期间 <span class="font-mono text-accentCyan">sar</span> 的 <span class="font-mono text-accentGold">%nice</span> 变化。
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Canvas 3 (左：进度分叉曲线；右：sar %user vs %nice) -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-3">
+            <span class="rounded-md border border-accentCyan/40 bg-accentCyan/10 px-2.5 py-1 font-mono text-xs font-bold text-accentCyan">进程 0：nice = 0 (基准)</span>
+            <div class="flex items-center gap-2.5 rounded-lg border border-accentGold/40 bg-cardDark px-3 py-1.5">
+              <label for="m63-nice-slider" class="font-mono text-xs text-accentGold">进程 1 nice 值:</label>
+              <input id="m63-nice-slider" type="range" min="0" max="19" step="1" value="5" oninput="updateM63(this.value)" class="w-28 sm:w-36 cursor-pointer" />
+              <span id="m63-nice-val" class="w-10 text-right font-mono text-xs font-bold text-white">+5</span>
+            </div>
+          </div>
+          <div class="flex gap-2">
+            <button onclick="setM63Nice(0)" class="rounded border border-borderDark bg-cardDark px-2.5 py-1 font-mono text-xs text-gray-300 hover:border-accentCyan">平等 (0)</button>
+            <button onclick="setM63Nice(5)" class="rounded border border-accentGold/50 bg-accentGold/10 px-2.5 py-1 font-mono text-xs font-semibold text-accentGold hover:bg-accentGold/20">原书默认 (+5)</button>
+            <button onclick="setM63Nice(15)" class="rounded border border-borderDark bg-cardDark px-2.5 py-1 font-mono text-xs text-gray-300 hover:border-accentCoral">极低 (+15)</button>
+          </div>
+        </div>
+
+        <!-- Canvas #3 -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-6-3" class="min-w-[660px] h-[310px]"></canvas>
+        </div>
+
+        <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div class="rounded-lg border border-borderDark bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">进程 0 (nice=0) 完工时刻</div>
+            <div id="m63-p0-end" class="mt-1 font-mono text-lg font-bold text-accentCyan">132 ms</div>
+          </div>
+          <div class="rounded-lg border border-borderDark bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">进程 1 完工时刻（总耗时）</div>
+            <div class="mt-1 font-mono text-lg font-bold text-accentGold">200 ms <span class="text-xs font-normal text-gray-400">(总量守恒!)</span></div>
+          </div>
+          <div class="rounded-lg border border-borderDark bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">竞争期间的 CPU 时间份额（P0 : P1）</div>
+            <div id="m63-weight-ratio" class="mt-1 font-mono text-lg font-bold text-accentEmerald">75% : 25%</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Part B: 权限故障注入诊所 -->
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <span class="font-mono text-xs font-bold text-accentCoral">FAULT INJECTION · nice 权限边界诊所</span>
+          <span class="font-mono text-[11px] text-gray-500">普通用户通常可以降低自己任务的优先级</span>
+        </div>
+        <div class="mb-3 flex flex-wrap gap-2">
+          <button onclick="runNiceFault('raise')" class="rounded-lg border border-accentCoral/60 bg-accentCoral/15 px-3.5 py-2 font-mono text-xs font-bold text-accentCoral transition hover:bg-accentCoral/25 active:scale-95">
+            🚨 提高调度优先级：$ nice -n -5 nice
+          </button>
+          <button onclick="runNiceFault('lower')" class="rounded-lg border border-accentEmerald/60 bg-accentEmerald/15 px-3.5 py-2 font-mono text-xs font-bold text-accentEmerald transition hover:bg-accentEmerald/25 active:scale-95">
+            ✅ 降低调度优先级：$ taskset -c 0 nice -n 5 python3 ./loop.py &amp;
+          </button>
+        </div>
+        <div id="m63-fault-box" class="rounded-lg border border-borderDark bg-termDark p-3 font-mono text-xs leading-relaxed text-gray-300">
+          <span class="text-gray-500">// 点击上方按钮模拟普通用户尝试提高或降低进程优先级。</span>
+        </div>
+      </div>
+
+      <!-- 随堂任务 3 -->
+      <div id="mission-3-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">3</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #3：观察 CPU 份额变化，验证普通用户提高优先级的限制</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请将进程 1 的 <span class="font-mono text-accentGold">nice</span> 调至<strong>大于 +5</strong>观察进度分叉，并点击「<strong>🚨 提高调度优先级</strong>」观察 <span class="font-mono text-accentCoral">Permission denied</span> 后命令的输出！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m3-step-a" class="text-gray-400">○ 步骤 A：调高进程 1 nice 值 (&gt; +5) 观察进度分叉</span>
+              <span id="m3-step-b" class="text-gray-400">○ 步骤 B：尝试用 nice -n -5 提高优先级，查看警告和输出</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-3-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 6.4: 章末实战 CLI、完整源码库、5 题测验与 12 条总结矩阵          -->
+    <!-- =================================================================== -->
+    <section id="sec-6-4" class="scroll-mt-20 space-y-6 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div>
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentViolet/15 px-2 py-0.5 font-mono text-xs font-bold text-accentViolet">MODULE 6.4</span>
+          <span class="font-mono text-xs text-gray-400">CLI 演练 · 原书代码清单 4-3 · 5 题测验 · 总结矩阵</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">离线 Linux 排障终端、实证源码库与随堂测验</h2>
+      </div>
+
+      <!-- Part A: 离线 CLI 排障终端 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part A · 离线 Linux 排障终端（点击预设命令查看真实输出）</h3>
+          <span class="font-mono text-xs text-gray-500">ubuntu@how-linux-works:~/ch04$</span>
+        </div>
+        <div class="mb-3 flex flex-wrap gap-2">
+          <button onclick="runCliCmd('sarq')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentGold transition hover:border-accentGold">
+            $ sar -q 1 1
+          </button>
+          <button onclick="runCliCmd('time4')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentCyan transition hover:border-accentCyan">
+            $ time taskset -c 0,1 ./sched 4 10000 10000
+          </button>
+          <button onclick="runCliCmd('pstime')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentEmerald transition hover:border-accentEmerald">
+            $ ps -eo pid,comm,etime,time
+          </button>
+          <button onclick="runCliCmd('nicesar')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentViolet transition hover:border-accentViolet">
+            用 sar -P ALL 观察后台计算任务的 %nice
+          </button>
+        </div>
+        <div class="rounded-xl border border-borderDark bg-termDark p-4 font-mono text-xs leading-relaxed">
+          <pre id="cli-output" class="overflow-x-auto whitespace-pre-wrap text-gray-200"></pre>
+          <div id="cli-explain" class="mt-3 border-t border-borderDark/80 pt-2.5 text-accentGold"></div>
+        </div>
+      </div>
+
+      <!-- Part B: 多标签完整源码库 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part B · sched_nice.c 教学示例（改编自清单 4-3）与多核观测脚本</h3>
+          <button id="copy-code-btn" onclick="copyCurrentCode()" class="rounded-lg border border-accentCyan/40 bg-accentCyan/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/20">
+            📋 一键复制代码
+          </button>
+        </div>
+
+        <div class="flex flex-wrap rounded-t-lg border-b border-borderDark bg-termDark/70">
+          <button onclick="switchCodeTab('sched_nice_c')" id="code-tab-sched_nice_c" class="code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition">
+            sched_nice.c
+          </button>
+          <button onclick="switchCodeTab('run_multicore_sh')" id="code-tab-run_multicore_sh" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            run_multicore.sh
+          </button>
+          <button onclick="switchCodeTab('check_etime_sh')" id="code-tab-check_etime_sh" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            check_etime_nice.sh
+          </button>
+        </div>
+        <div class="overflow-x-auto rounded-b-lg border border-t-0 border-borderDark bg-termDark p-4">
+          <pre class="font-mono text-xs leading-relaxed text-gray-200"><code id="code-display"></code></pre>
+        </div>
+      </div>
+
+      <!-- Part C: 5 题互动测验 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4 sm:p-5">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part C · 5 题随堂互动测验（含读 time / sar -q 实战题）</h3>
+            <p class="text-xs text-gray-400">巩固多核均衡、吞吐延迟权衡、real vs user 与 nice 优先级核心规律</p>
+          </div>
+          <div id="quiz-score-badge" class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-3.5 py-1 font-mono text-xs font-bold text-accentCyan">
+            得分: 0 / 5
+          </div>
+        </div>
+        <div id="quiz-container" class="space-y-4"></div>
+      </div>
+
+      <!-- Part D: 12 条核心要点总结矩阵 -->
+      <div>
+        <h3 class="mb-3 text-sm font-bold text-white">Part D · L06 核心要点速查矩阵（12 条）</h3>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">01 · 吞吐量与延迟的定义</div>
+            <p class="text-xs text-gray-400">吞吐量 = 单位时间完成的进程数（越大越好）；延迟 = 开始到结束耗时（越短越好）。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">02 · 饱和后排队拉长延迟</div>
+            <p class="text-xs text-gray-400">本例中，增加并发任务可以用上空闲核。所有核心满载后，继续增加并发会拉长任务的平均完成时间。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">03 · 轮询调度的公平意义</div>
+            <p class="text-xs text-gray-400">两个任务同时就绪时，串行执行让第二个任务一直等到第一个完成。轮流执行让两者更早都有机会推进。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">04 · sar -q 的 runq-sz 指标</div>
+            <p class="text-xs text-gray-400">runq-sz 是采样时全机正在运行或等待 CPU 的任务数。判断持续拥挤还要看多次采样以及任务可使用的 CPU。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">05 · 多核负载均衡（全局调度）</div>
+            <p class="text-xs text-gray-400">调度器会尽量在任务允许使用的逻辑 CPU 之间均衡负载。分到同一核的任务需要轮流运行。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">06 · 多核吞吐封顶规律</div>
+            <p class="text-xs text-gray-400">本例的单线程计算任务用满各核后，吞吐量达到上限。一个多线程程序也能让多个核同时工作。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">07 · real 与 user+sys 的本质</div>
+            <p class="text-xs text-gray-400">real 是命令从开始到结束的墙钟时间。user 和 sys 分别统计被计时任务在用户态和内核态实际使用的 CPU 时间。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">08 · 为何 user 会大于 real</div>
+            <p class="text-xs text-gray-400">本例中两个核几乎一直在为同一组任务计算，任务的累计 CPU 时间接近 2 × real。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">09 · sleep 10 与交互进程特征</div>
+            <p class="text-xs text-gray-400">sleep 10 或浏览器/编辑器大部分时间在睡眠，因此 ELAPSED（运行时间）很长而 TIME 极小。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">10 · nice() 优先级范围与守恒</div>
+            <p class="text-xs text-gray-400">Linux nice 值从 -20（最高优先级）到 +19（最低优先级）。在本章的单核模型中，它改变两个计算任务各自的 CPU 份额。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">11 · 调整调度优先级的权限</div>
+            <p class="text-xs text-gray-400">普通用户可以调大自己任务的 nice 值。调小通常需要额外权限，或系统允许的资源限额。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">12 · %nice 字段与 taskset 底层</div>
+            <p class="text-xs text-gray-400">sar 把 nice 值大于 0 的任务在用户态使用的 CPU 时间计入 %nice。taskset 底层调用 sched_setaffinity()。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- 页脚 (Footer)                                                         -->
+  <!-- ===================================================================== -->
+  <footer class="border-t border-borderDark bg-panelDark/50 py-8 text-center">
+    <div class="mx-auto max-w-6xl px-4">
+      <div class="font-mono text-xs font-semibold text-accentCyan">
+        《How Linux Works》L06 · 3Blue1Brown 工程美学标准
+      </div>
+      <p class="mt-1.5 text-xs text-gray-500">
+        多核均衡、吞吐延迟与 nice 优先级（原书第 4 章 4.10~4.20 节） · 下一讲：L07 物理内存水位、回收与 OOM 危机
+      </p>
+    </div>
+  </footer>
+
+  <!-- ===================================================================== -->
+  <!-- 核心交互与高分屏 Retina Canvas 引擎脚本                                 -->
+  <!-- ===================================================================== -->
+  <script>
+    // =========================================================================
+    // 0. 通用工具函数：High-DPI Canvas 初始化 & 兼容圆角矩形 & 箭头
+    // =========================================================================
+    function setupCanvas(canvas) {
+      if (!canvas) return null;
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      const width = Math.max(rect.width || 600, 280);
+      const height = rect.height || 280;
+      canvas.width = width * dpr;
+      canvas.height = height * dpr;
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.scale(dpr, dpr);
+      return { ctx, width, height };
+    }
+
+    function drawRoundedRect(ctx, x, y, w, h, r) {
+      const radius = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.lineTo(x + w - radius, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+      ctx.lineTo(x + w, y + h - radius);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+      ctx.lineTo(x + radius, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+      ctx.lineTo(x, y + radius);
+      ctx.quadraticCurveTo(x, y, x + radius, y);
+      ctx.closePath();
+    }
+
+    const PROC_COLORS = ['#58c4dd', '#f0b429', '#4ade80', '#c084fc', '#fb7185', '#38bdf8', '#a3e635', '#f472b6'];
+
+    // =========================================================================
+    // 全局 3 项随堂实验任务状态管理
+    // =========================================================================
+    const missions = {
+      m1Seen22: false,
+      m1Seen24: false,
+      m1Done: false,
+      m2SeenDual4: false,
+      m2SeenSleep: false,
+      m2Done: false,
+      m3NiceHigh: false,
+      m3PermDenied: false,
+      m3Done: false
+    };
+
+    function updateMissionUI() {
+      // Mission 1
+      if (missions.m1Seen22) {
+        const el = document.getElementById('m1-step-a');
+        el.textContent = '✅ 步骤 A：已在 2 核模式下测试 n = 2 (20 进程/秒, 100ms)';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m1Seen24) {
+        const el = document.getElementById('m1-step-b');
+        el.textContent = '✅ 步骤 B：已在 2 核模式下测试 n = 4 (吞吐封顶, 延迟翻倍 200ms)';
+        el.className = 'text-accentEmerald';
+      }
+      const m1Cnt = (missions.m1Seen22 ? 1 : 0) + (missions.m1Seen24 ? 1 : 0);
+      const b1 = document.getElementById('mission-1-badge');
+      const c1 = document.getElementById('mission-1-card');
+      if (m1Cnt === 2) {
+        missions.m1Done = true;
+        b1.textContent = '✅ 任务 1 通关';
+        b1.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c1.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b1.textContent = '进行中 (' + m1Cnt + '/2)';
+      }
+
+      // Mission 2
+      if (missions.m2SeenDual4) {
+        const el = document.getElementById('m2-step-a');
+        el.textContent = '✅ 步骤 A：已解剖双核 4 进程 (user 43.4s > real 22.6s)';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m2SeenSleep) {
+        const el = document.getElementById('m2-step-b');
+        el.textContent = '✅ 步骤 B：已解剖 sleep 10 (user ≈ 0)';
+        el.className = 'text-accentEmerald';
+      }
+      const m2Cnt = (missions.m2SeenDual4 ? 1 : 0) + (missions.m2SeenSleep ? 1 : 0);
+      const b2 = document.getElementById('mission-2-badge');
+      const c2 = document.getElementById('mission-2-card');
+      if (m2Cnt === 2) {
+        missions.m2Done = true;
+        b2.textContent = '✅ 任务 2 通关';
+        b2.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c2.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b2.textContent = '进行中 (' + m2Cnt + '/2)';
+      }
+
+      // Mission 3
+      if (missions.m3NiceHigh) {
+        const el = document.getElementById('m3-step-a');
+        el.textContent = '✅ 步骤 A：已调高进程 1 nice 值 (> +5) 观察进度分叉';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m3PermDenied) {
+        const el = document.getElementById('m3-step-b');
+        el.textContent = '✅ 步骤 B：已观察到调整被拒绝，命令仍输出原 nice 值 0';
+        el.className = 'text-accentEmerald';
+      }
+      const m3Cnt = (missions.m3NiceHigh ? 1 : 0) + (missions.m3PermDenied ? 1 : 0);
+      const b3 = document.getElementById('mission-3-badge');
+      const c3 = document.getElementById('mission-3-card');
+      if (m3Cnt === 2) {
+        missions.m3Done = true;
+        b3.textContent = '✅ 任务 3 通关';
+        b3.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c3.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b3.textContent = '进行中 (' + m3Cnt + '/2)';
+      }
+
+      // Header progress pill
+      const total = (missions.m1Done ? 1 : 0) + (missions.m2Done ? 1 : 0) + (missions.m3Done ? 1 : 0);
+      const pill = document.getElementById('header-mission-pill');
+      const dot = document.getElementById('header-mission-dot');
+      const txt = document.getElementById('header-mission-text');
+      txt.textContent = '实验任务: ' + total + ' / 3';
+      if (total === 3) {
+        pill.className = 'flex items-center gap-1.5 rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald glow-emerald transition-all duration-300';
+        dot.className = 'h-2 w-2 rounded-full bg-accentEmerald';
+      }
+    }
+
+    // =========================================================================
+    // MODULE 6.1: 多核负载均衡 + 吞吐/延迟权衡曲线 (Canvas #1)
+    // =========================================================================
+    let m61Cores = 2;
+    let m61Procs = 2;
+
+    function setM61Cores(c) {
+      m61Cores = c;
+      [1, 2, 4].forEach(function (k) {
+        const b = document.getElementById('m61-core-' + k);
+        if (k === c) {
+          b.className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-1.5 font-mono text-xs font-semibold transition';
+        } else {
+          b.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan';
+        }
+      });
+      syncM61();
+    }
+
+    function setM61Procs(val) {
+      m61Procs = parseInt(val, 10);
+      syncM61();
+    }
+
+    function syncM61(recordVisit = true) {
+      document.getElementById('m61-proc-val').textContent = m61Procs + ' 个';
+      const tp = Math.min(m61Procs, m61Cores) * 10;
+      const lat = m61Procs <= m61Cores ? 100 : Math.round((m61Procs / m61Cores) * 100);
+      const util = Math.min(100, Math.round((m61Procs / m61Cores) * 100));
+
+      document.getElementById('m61-stat-tp').textContent = tp + ' 进程/秒';
+      document.getElementById('m61-stat-lat').textContent = lat + ' ms';
+      document.getElementById('m61-stat-util').textContent = util + '%' + (m61Procs < m61Cores ? ' (有空闲核)' : ' (无空闲)');
+
+      const stEl = document.getElementById('m61-stat-status');
+      if (m61Procs < m61Cores) {
+        stEl.textContent = '算力未打满：存在空闲核心';
+        stEl.className = 'mt-0.5 text-[11px] text-accentCyan';
+      } else if (m61Procs === m61Cores) {
+        stEl.textContent = '✅ 理想饱和点：满吞吐且最低延迟';
+        stEl.className = 'mt-0.5 text-[11px] text-accentEmerald';
+      } else {
+        stEl.textContent = '⚠️ 吞吐已封顶，就绪排队拉长延迟';
+        stEl.className = 'mt-0.5 text-[11px] text-accentCoral';
+      }
+
+      if (recordVisit && m61Cores === 2 && m61Procs === 2) missions.m1Seen22 = true;
+      if (recordVisit && m61Cores === 2 && m61Procs === 4) missions.m1Seen24 = true;
+      updateMissionUI();
+      drawCanvas61();
+    }
+
+    function drawCanvas61() {
+      const canvas = document.getElementById('canvas-6-1');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      // 左右区留白隔离：左区 3%~44%，缓冲 44%~52%，右区 52%~96%
+      const lX = w * 0.03;
+      const lW = w * 0.41;
+      const rX = w * 0.52;
+      const rW = w * 0.44;
+
+      // ---- 左区：多核负载均衡分配队列 ----
+      ctx.fillStyle = '#c084fc';
+      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText('① 多核负载均衡分配 (' + m61Cores + ' 核 / ' + m61Procs + ' 进程)', lX, 22);
+
+      const coreLabels = m61Cores === 1 ? ['CPU 0'] : (m61Cores === 2 ? ['CPU 0', 'CPU 4'] : ['CPU 0', 'CPU 2', 'CPU 4', 'CPU 6']);
+      const rowGap = 12;
+      const availH = h - 54;
+      const rowH = Math.min(58, (availH - rowGap * (m61Cores - 1)) / m61Cores);
+
+      // 将 m61Procs 个进程均匀分配到各核
+      const buckets = [];
+      for (let c = 0; c < m61Cores; c++) buckets.push([]);
+      for (let p = 0; p < m61Procs; p++) buckets[p % m61Cores].push(p);
+
+      for (let c = 0; c < m61Cores; c++) {
+        const y = 38 + c * (rowH + rowGap);
+        const list = buckets[c];
+        const isIdle = list.length === 0;
+
+        drawRoundedRect(ctx, lX, y, lW, rowH, 8);
+        ctx.fillStyle = isIdle ? 'rgba(15, 22, 34, 0.7)' : '#141b26';
+        ctx.fill();
+        ctx.strokeStyle = isIdle ? '#233044' : (list.length > 1 ? '#f0b429' : '#4ade80');
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+
+        // 左侧核心名
+        ctx.fillStyle = isIdle ? '#64748b' : '#ffffff';
+        ctx.font = '700 11px "JetBrains Mono", monospace';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(coreLabels[c], lX + 10, y + rowH / 2);
+
+        if (isIdle) {
+          ctx.fillStyle = '#64748b';
+          ctx.font = '11px Inter, sans-serif';
+          ctx.fillText('空闲', lX + 68, y + rowH / 2);
+        } else {
+          let px = lX + 66;
+          const chipW = Math.min(46, (lW - 102) / Math.max(list.length, 1) - 6);
+          list.forEach(function (pid) {
+            drawRoundedRect(ctx, px, y + rowH / 2 - 13, chipW, 26, 5);
+            ctx.fillStyle = PROC_COLORS[pid % 8];
+            ctx.fill();
+            ctx.fillStyle = '#0d1117';
+            ctx.font = '700 10.5px "JetBrains Mono", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText('P' + pid, px + chipW / 2, y + rowH / 2);
+            px += chipW + 6;
+          });
+          if (list.length > 1) {
+            ctx.fillStyle = '#f0b429';
+            ctx.font = '600 9.5px "JetBrains Mono", monospace';
+            ctx.textAlign = 'right';
+            ctx.fillText('轮询', lX + lW - 8, y + rowH / 2);
+          }
+        }
+      }
+
+      // 中间分隔竖线
+      ctx.save();
+      ctx.strokeStyle = '#233044';
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(w * 0.48, 18);
+      ctx.lineTo(w * 0.48, h - 18);
+      ctx.stroke();
+      ctx.restore();
+
+      // ---- 右区：吞吐量封顶曲线 + 平均延迟飙升曲线 ----
+      ctx.fillStyle = '#4ade80';
+      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillText('② 吞吐量 (绿) vs 平均延迟 (金)', rX, 22);
+
+      const padL = rX + 34;
+      const padR = w - 36;
+      const padT = 46;
+      const padB = h - 36;
+      const plotW = Math.max(padR - padL, 100);
+      const plotH = padB - padT;
+
+      const xOf = function (n) { return padL + ((n - 1) / 7) * plotW; };
+      const yTp = function (tp) { return padB - (tp / 40) * plotH; }; // 0 ~ 40 进程/秒
+      const yLat = function (lat) { return padB - (Math.min(lat, 800) / 800) * plotH; }; // 0 ~ 800ms
+
+      // 水平网格
+      for (let i = 0; i <= 4; i++) {
+        const y = padB - (i / 4) * plotH;
+        ctx.strokeStyle = '#1f2b3d';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(padL, y);
+        ctx.lineTo(padR, y);
+        ctx.stroke();
+
+        ctx.fillStyle = '#4ade80';
+        ctx.font = '600 9.5px "JetBrains Mono", monospace';
+        ctx.textAlign = 'right';
+        ctx.fillText((i * 10) + '', padL - 6, y + 3);
+
+        ctx.fillStyle = '#f0b429';
+        ctx.textAlign = 'left';
+        ctx.fillText((i * 200) + 'ms', padR + 5, y + 3);
+      }
+
+      // X 轴 1..8
+      for (let n = 1; n <= 8; n++) {
+        const x = xOf(n);
+        ctx.fillStyle = n === m61Procs ? '#ffffff' : '#64748b';
+        ctx.font = (n === m61Procs ? '700 ' : '500 ') + '10px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('n=' + n, x, padB + 16);
+      }
+
+      // 吞吐量曲线 (Emerald)
+      ctx.beginPath();
+      ctx.strokeStyle = '#4ade80';
+      ctx.lineWidth = 2.4;
+      for (let n = 1; n <= 8; n++) {
+        const tp = Math.min(n, m61Cores) * 10;
+        const x = xOf(n), y = yTp(tp);
+        if (n === 1) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+
+      // 延迟曲线 (Gold)
+      ctx.beginPath();
+      ctx.strokeStyle = '#f0b429';
+      ctx.lineWidth = 2.4;
+      for (let n = 1; n <= 8; n++) {
+        const lat = n <= m61Cores ? 100 : (n / m61Cores) * 100;
+        const x = xOf(n), y = yLat(lat);
+        if (n === 1) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+
+      // 当前工作点竖线与圆点
+      const cx = xOf(m61Procs);
+      const curTp = Math.min(m61Procs, m61Cores) * 10;
+      const curLat = m61Procs <= m61Cores ? 100 : (m61Procs / m61Cores) * 100;
+
+      ctx.save();
+      ctx.strokeStyle = 'rgba(88, 196, 221, 0.75)';
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(cx, padT);
+      ctx.lineTo(cx, padB);
+      ctx.stroke();
+      ctx.restore();
+
+      [ { y: yTp(curTp), c: '#4ade80' }, { y: yLat(curLat), c: '#f0b429' } ].forEach(function (pt) {
+        ctx.beginPath();
+        ctx.arc(cx, pt.y, 4.8, 0, Math.PI * 2);
+        ctx.fillStyle = pt.c;
+        ctx.fill();
+        ctx.strokeStyle = '#0d1117';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      });
+    }
+
+    // Part B: 串行独占 vs 时间片轮询公平性对比 (Canvas #1B)
+    let m61FairMode = 'serial';
+
+    function setM61Fair(mode) {
+      m61FairMode = mode;
+      const bS = document.getElementById('m61b-btn-serial');
+      const bR = document.getElementById('m61b-btn-rr');
+      const note = document.getElementById('m61b-note');
+      if (mode === 'serial') {
+        bS.className = 'rounded-lg border border-accentCoral bg-accentCoral/15 px-2.5 py-1.5 font-mono text-xs font-semibold text-accentCoral transition';
+        bR.className = 'rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentEmerald';
+        note.innerHTML = '<span class="font-bold text-accentCoral">❌ 串行独占（非轮询）：</span>虽然吞吐量相同（10 进程/秒），但同时启动的进程 0 延迟 100ms、进程 1 延迟高达 200ms，出现严重不公平！';
+      } else {
+        bS.className = 'rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCoral';
+        bR.className = 'rounded-lg border border-accentEmerald bg-accentEmerald/15 px-2.5 py-1.5 font-mono text-xs font-semibold text-accentEmerald transition';
+        note.innerHTML = '<span class="font-bold text-accentEmerald">✅ 时间片轮询：</span>每次运行 10 ms 就换另一个进程。P1 只需等 10 ms 就能开始，P0、P1 分别在 190 ms 和 200 ms 完成。';
+      }
+      drawCanvas61B();
+    }
+
+    function drawCanvas61B() {
+      const canvas = document.getElementById('canvas-6-1b');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 46, padR = 22, padT = 20, padB = 30;
+      const plotW = w - padL - padR;
+      const plotH = h - padT - padB;
+      const xOf = function (ms) { return padL + (ms / 200) * plotW; };
+      const yOf = function (pct) { return padT + plotH - (pct / 100) * plotH; };
+
+      // 网格
+      ctx.strokeStyle = '#1f2b3d';
+      ctx.lineWidth = 1;
+      [0, 50, 100].forEach(function (p) {
+        const y = yOf(p);
+        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + plotW, y); ctx.stroke();
+        ctx.fillStyle = '#9ca3af'; ctx.font = '10px "JetBrains Mono", monospace'; ctx.textAlign = 'right';
+        ctx.fillText(p + '%', padL - 6, y + 3);
+      });
+      [0, 100, 200].forEach(function (ms) {
+        const x = xOf(ms);
+        ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, padT + plotH); ctx.stroke();
+        ctx.fillStyle = '#9ca3af'; ctx.textAlign = 'center';
+        ctx.fillText(ms + 'ms', x, padT + plotH + 16);
+      });
+
+      if (m61FairMode === 'serial') {
+        // 进程 0: 0->100ms 线性到达 100%
+        ctx.strokeStyle = '#58c4dd'; ctx.lineWidth = 2.6;
+        ctx.beginPath(); ctx.moveTo(xOf(0), yOf(0)); ctx.lineTo(xOf(100), yOf(100)); ctx.stroke();
+        // 进程 1: 100->200ms 才开始跑
+        ctx.strokeStyle = '#ff6b6b'; ctx.lineWidth = 2.6;
+        ctx.beginPath(); ctx.moveTo(xOf(100), yOf(0)); ctx.lineTo(xOf(200), yOf(100)); ctx.stroke();
+
+        ctx.fillStyle = '#58c4dd'; ctx.font = '700 11px Inter, sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText('进程 0 (延迟 100ms)', xOf(48), yOf(64));
+        ctx.fillStyle = '#ff6b6b';
+        ctx.fillText('进程 1 (干等后延迟 200ms)', xOf(152), yOf(42));
+      } else {
+        // 轮询锯齿双线
+        let p0 = 0, p1 = 0;
+        for (let t = 0; t < 200; t += 10) {
+          const isP0 = ((t / 10) % 2 === 0);
+          if (isP0) {
+            ctx.strokeStyle = '#58c4dd'; ctx.lineWidth = 2.5;
+            ctx.beginPath(); ctx.moveTo(xOf(t), yOf(p0)); ctx.lineTo(xOf(t + 10), yOf(p0 + 10)); ctx.stroke();
+            p0 += 10;
+          } else {
+            ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 2.5;
+            ctx.beginPath(); ctx.moveTo(xOf(t), yOf(p1)); ctx.lineTo(xOf(t + 10), yOf(p1 + 10)); ctx.stroke();
+            p1 += 10;
+          }
+        }
+        ctx.fillStyle = '#4ade80'; ctx.font = '700 11px Inter, sans-serif'; ctx.textAlign = 'left';
+        ctx.fillText('P0 与 P1 交替公平推进，几乎同时完成', xOf(14), yOf(82));
+      }
+    }
+
+    // sar -q 模拟切换
+    function setSarQ(n) {
+      [0, 1, 2].forEach(function (i) {
+        const b = document.getElementById('sarq-' + i);
+        if (i === n) b.className = 'tab-btn-active flex-1 rounded border border-accentCyan py-1.5 font-mono text-xs font-semibold transition';
+        else b.className = 'flex-1 rounded border border-borderDark bg-cardDark py-1.5 font-mono text-xs font-semibold text-gray-300 transition';
+      });
+      const row = document.getElementById('sarq-row');
+      const exp = document.getElementById('sarq-explain');
+      if (n === 0) {
+        row.textContent = '11:28:29        0       831     6.17        0';
+        row.className = 'whitespace-pre mt-1 font-bold text-accentEmerald';
+        exp.textContent = 'runq-sz = 0：此次采样没有观察到其他正在运行或就绪的任务。';
+      } else if (n === 1) {
+        row.textContent = '11:28:43        1       831     4.88        0';
+        row.className = 'whitespace-pre mt-1 font-bold text-accentCyan';
+        exp.textContent = 'runq-sz = 1：全机采到 1 个可运行任务。在本例中，它可以独占 CPU 0。';
+      } else {
+        row.textContent = '11:28:48        2       835     4.57        0';
+        row.className = 'whitespace-pre mt-1 font-bold text-accentCoral';
+        exp.textContent = 'runq-sz = 2：本例的两个任务都绑定 CPU 0，所以一个运行、一个等待。实际查看某个 CPU 的忙闲可用 sar -P ALL。';
+      }
+    }
+
+    // =========================================================================
+    // MODULE 6.2: real vs user + sys 甘特图解剖 (Canvas #2)
+    // =========================================================================
+    let m62Scene = 0;
+
+    const m62Scenes = [
+      {
+        cmd: '$ time taskset -c 0 ./sched 1 10000 10000',
+        real: '0m11.567s', user: '0m11.560s', sys: '0m0.000s',
+        formula: '执行时间 = CPU0 (1.8s 预处理 + 9.8s 进程0) ≈ 11.6s ≈ 运行时间 (real)',
+        desc: '单核独占 1 个进程时，运行时间与执行时间几乎相等。之所以不是 10.0s 而是 11.6s，是因为预处理 loops_per_msec() 消耗了约 1.8 秒。',
+        cores: 1, maxT: 24,
+        bars: [
+          { core: 0, s: 0, e: 1.8, label: '预处理 1.8s', c: '#c084fc' },
+          { core: 0, s: 1.8, e: 11.6, label: '进程 0 (9.8s)', c: '#58c4dd' }
+        ],
+        realEnd: 11.6
+      },
+      {
+        cmd: '$ time taskset -c 0 ./sched 2 10000 10000',
+        real: '0m21.487s', user: '0m21.480s', sys: '0m0.000s',
+        formula: '执行时间 = CPU0 (1.8s + 19.7s 轮询) ≈ 21.5s ≈ 运行时间 (real)',
+        desc: '两个计算进程在同一个核上交替运行，图中把许多短时间片合并显示。约 1.8 秒预处理加上约 19.7 秒计算，墙钟时间和累计 CPU 时间都约为 21.5 秒。',
+        cores: 1, maxT: 24,
+        bars: [
+          { core: 0, s: 0, e: 1.8, label: '预处理', c: '#c084fc' },
+          { core: 0, s: 1.8, e: 6.7, label: 'P0', c: '#58c4dd' },
+          { core: 0, s: 6.7, e: 11.6, label: 'P1', c: '#f0b429' },
+          { core: 0, s: 11.6, e: 16.5, label: 'P0', c: '#58c4dd' },
+          { core: 0, s: 16.5, e: 21.5, label: 'P1', c: '#f0b429' }
+        ],
+        realEnd: 21.5
+      },
+      {
+        cmd: '$ time taskset -c 0,1 ./sched 4 10000 10000',
+        real: '0m22.599s', user: '0m43.388s', sys: '0m0.000s',
+        formula: '执行时间 = CPU0 (1.8s + 20.8s) + CPU1 (20.8s) ≈ 43.4s ≈ 2 × real (22.6s)!',
+        desc: '图中把交替运行的片段合并示意：CPU 0 轮流运行 P0/P1，CPU 1 同时轮流运行 P2/P3。虽然墙钟只过了 22.6 秒，但两颗核累加的 CPU 执行时间高达 43.4 秒！',
+        cores: 2, maxT: 24,
+        bars: [
+          { core: 0, s: 0, e: 1.8, label: '预处理', c: '#c084fc' },
+          { core: 0, s: 1.8, e: 7.0, label: 'P0', c: '#58c4dd' },
+          { core: 0, s: 7.0, e: 12.2, label: 'P1', c: '#f0b429' },
+          { core: 0, s: 12.2, e: 17.4, label: 'P0', c: '#58c4dd' },
+          { core: 0, s: 17.4, e: 22.6, label: 'P1', c: '#f0b429' },
+          { core: 1, s: 0, e: 1.8, label: '空闲', c: '#334155' },
+          { core: 1, s: 1.8, e: 7.0, label: 'P2', c: '#4ade80' },
+          { core: 1, s: 7.0, e: 12.2, label: 'P3', c: '#c084fc' },
+          { core: 1, s: 12.2, e: 17.4, label: 'P2', c: '#4ade80' },
+          { core: 1, s: 17.4, e: 22.6, label: 'P3', c: '#c084fc' }
+        ],
+        realEnd: 22.6
+      },
+      {
+        cmd: '$ time sleep 10',
+        real: '0m10.001s', user: '0m0.000s', sys: '0m0.000s',
+        formula: '执行时间 = 启动极短瞬间 + 退出极短瞬间 ≈ 0.000s ≪ 运行时间 (10.0s)',
+        desc: 'sleep 等待定时器的这 10 秒几乎不用 CPU。期间 CPU 可以运行其他任务，也可以空闲。示例中的 CPU 时间太短，显示为 0.000 秒。',
+        cores: 1, maxT: 12,
+        bars: [
+          { core: 0, s: 0, e: 10.0, label: 'sleep 等待定时器，几乎不占 CPU', c: '#334155' }
+        ],
+        realEnd: 10.0
+      }
+    ];
+
+    function setM62Scene(idx) {
+      m62Scene = idx;
+      [0, 1, 2, 3].forEach(function (i) {
+        const b = document.getElementById('m62-sc-' + i);
+        if (i === idx) b.className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-2 font-mono text-xs font-semibold transition';
+        else b.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan';
+      });
+      const sc = m62Scenes[idx];
+      document.getElementById('m62-cmd').textContent = sc.cmd;
+      document.getElementById('m62-real').textContent = sc.real;
+      document.getElementById('m62-user').textContent = sc.user;
+      document.getElementById('m62-sys').textContent = sc.sys;
+      document.getElementById('m62-formula').textContent = sc.formula;
+      document.getElementById('m62-desc').textContent = sc.desc;
+
+      if (idx === 2) missions.m2SeenDual4 = true;
+      if (idx === 3) missions.m2SeenSleep = true;
+      updateMissionUI();
+      drawCanvas62();
+    }
+
+    function drawCanvas62() {
+      const canvas = document.getElementById('canvas-6-2');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const sc = m62Scenes[m62Scene];
+      const padL = 86, padR = 26, padT = 56, padB = 42;
+      const plotW = Math.max(w - padL - padR, 160);
+      const xOf = function (t) { return padL + (t / sc.maxT) * plotW; };
+
+      // 顶部 real 墙钟括号标尺
+      const xEnd = xOf(sc.realEnd);
+      ctx.strokeStyle = '#f0b429';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(padL, 34); ctx.lineTo(xEnd, 34);
+      ctx.moveTo(padL, 28); ctx.lineTo(padL, 40);
+      ctx.moveTo(xEnd, 28); ctx.lineTo(xEnd, 40);
+      ctx.stroke();
+
+      ctx.fillStyle = '#f0b429';
+      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('墙钟运行时间 real ≈ ' + sc.realEnd + ' 秒', (padL + xEnd) / 2, 22);
+
+      // 绘制各核心甘特轨道
+      const rowH = sc.cores === 1 ? 68 : 58;
+      const rowGap = 26;
+      for (let c = 0; c < sc.cores; c++) {
+        const y = padT + 20 + c * (rowH + rowGap);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '700 12px "JetBrains Mono", monospace';
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(m62Scene === 3 ? 'sleep 进程' : '逻辑 CPU ' + c, padL - 12, y + rowH / 2);
+
+        drawRoundedRect(ctx, padL, y, plotW, rowH, 6);
+        ctx.fillStyle = '#0f1622';
+        ctx.fill();
+        ctx.strokeStyle = '#233044';
+        ctx.stroke();
+      }
+
+      sc.bars.forEach(function (b) {
+        const y = padT + 20 + b.core * (rowH + rowGap);
+        const x1 = xOf(b.s);
+        const x2 = xOf(b.e);
+        drawRoundedRect(ctx, x1 + 1, y + 4, Math.max(x2 - x1 - 2, 4), rowH - 8, 5);
+        ctx.fillStyle = b.c === '#334155' ? 'rgba(51, 65, 85, 0.55)' : b.c;
+        ctx.fill();
+
+        if (x2 - x1 > 34) {
+          ctx.fillStyle = b.c === '#334155' ? '#94a3b8' : '#0d1117';
+          ctx.font = '700 11px "JetBrains Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(b.label, (x1 + x2) / 2, y + rowH / 2);
+        }
+      });
+
+      // 底部时间刻度
+      const stepT = sc.maxT <= 12 ? 2 : 4;
+      ctx.textBaseline = 'alphabetic';
+      for (let t = 0; t <= sc.maxT; t += stepT) {
+        const x = xOf(t);
+        ctx.fillStyle = '#64748b';
+        ctx.font = '600 10px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(t + 's', x, h - 14);
+      }
+    }
+
+    // =========================================================================
+    // MODULE 6.3: nice() 优先级天平与 sched_nice.c 实验 (Canvas #3)
+    // =========================================================================
+    let m63Nice = 5;
+
+    function setM63Nice(val) {
+      document.getElementById('m63-nice-slider').value = val;
+      updateM63(val);
+    }
+
+    function updateM63(val) {
+      m63Nice = parseInt(val, 10);
+      document.getElementById('m63-nice-val').textContent = (m63Nice > 0 ? '+' : '') + m63Nice;
+
+      // Linux CFS 权重近似公式：每 +1 nice 权重约为 1 / 1.25
+      const w0 = 1024;
+      const w1 = 1024 / Math.pow(1.25, m63Nice);
+      const frac0 = w0 / (w0 + w1);
+      const frac1 = 1 - frac0;
+
+      // 进程 0 需要 100ms CPU 算力，在双进程竞争期速率为 frac0，完工时刻为 100 / frac0
+      const p0End = Math.round(100 / frac0);
+
+      document.getElementById('m63-p0-end').textContent = p0End + ' ms';
+      document.getElementById('m63-weight-ratio').textContent = Math.round(frac0 * 100) + '% : ' + Math.round(frac1 * 100) + '%';
+
+      if (m63Nice > 5) {
+        missions.m3NiceHigh = true;
+        updateMissionUI();
+      }
+      drawCanvas63(frac0, frac1, p0End);
+    }
+
+    function drawCanvas63(frac0, frac1, p0End) {
+      const canvas = document.getElementById('canvas-6-3');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      // 左区 4%~58%：进度分叉曲线 (图 4-38)；缓冲 58%~65%；右区 65%~96%：sar %user vs %nice 柱状图
+      const padL = w * 0.07;
+      const padR = w * 0.58;
+      const padT = 40;
+      const padB = h - 38;
+      const plotW = Math.max(padR - padL, 140);
+      const plotH = padB - padT;
+
+      const xOf = function (ms) { return padL + (ms / 200) * plotW; };
+      const yOf = function (pct) { return padB - (pct / 100) * plotH; };
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText('① 进程 0 (nice=0) vs 进程 1 (nice=+' + m63Nice + ') 进度分叉', padL, 22);
+
+      // 网格
+      for (let i = 0; i <= 4; i++) {
+        const pct = i * 25;
+        const y = yOf(pct);
+        ctx.strokeStyle = '#1f2b3d'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padR, y); ctx.stroke();
+        ctx.fillStyle = '#9ca3af'; ctx.font = '10px "JetBrains Mono", monospace'; ctx.textAlign = 'right';
+        ctx.fillText(pct + '%', padL - 6, y + 3);
+      }
+      [0, 50, 100, 150, 200].forEach(function (ms) {
+        const x = xOf(ms);
+        ctx.strokeStyle = '#1f2b3d';
+        ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, padB); ctx.stroke();
+        ctx.fillStyle = '#9ca3af'; ctx.textAlign = 'center';
+        ctx.fillText(ms + 'ms', x, padB + 16);
+      });
+
+      // 进程 0 折线（先以 frac0 速率在 p0End 到达 100%）
+      ctx.strokeStyle = '#58c4dd';
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      ctx.moveTo(xOf(0), yOf(0));
+      ctx.lineTo(xOf(p0End), yOf(100));
+      ctx.stroke();
+
+      // 进程 1 折线（0~p0End 以 frac1 速率慢爬，p0End~200ms 独占单核以 100% 斜率冲刺到 100%）
+      const p1AtP0End = p0End * frac1;
+      ctx.strokeStyle = '#f0b429';
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      ctx.moveTo(xOf(0), yOf(0));
+      ctx.lineTo(xOf(p0End), yOf(p1AtP0End));
+      ctx.lineTo(xOf(200), yOf(100));
+      ctx.stroke();
+
+      // 标注 p0 完工拐点竖线
+      ctx.save();
+      ctx.strokeStyle = 'rgba(88, 196, 221, 0.55)';
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(xOf(p0End), padT);
+      ctx.lineTo(xOf(p0End), padB);
+      ctx.stroke();
+      ctx.fillStyle = '#58c4dd';
+      ctx.font = '700 10px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('P0 完工 (' + p0End + 'ms)', xOf(p0End), padT - 6);
+      ctx.restore();
+
+      // 中间分隔线
+      ctx.save();
+      ctx.strokeStyle = '#233044';
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(w * 0.62, 18);
+      ctx.lineTo(w * 0.62, h - 18);
+      ctx.stroke();
+      ctx.restore();
+
+      // ---- 右区：sar -P ALL (%user vs %nice) ----
+      const rX = w * 0.66;
+      const rW = w * 0.30;
+      ctx.fillStyle = '#f0b429';
+      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText('② 竞争期间 · 单核占比', rX, 22);
+
+      // 在前 p0End 竞争期内，P0 计入 %user，P1 (若 nice > 0) 计入 %nice
+      const userPct = m63Nice === 0 ? 100 : Math.round(frac0 * 100);
+      const nicePct = m63Nice === 0 ? 0 : Math.round(frac1 * 100);
+      const barBaseY = padB;
+      const barMaxH = plotH - 20;
+      const bw = Math.min(rW * 0.34, 58);
+
+      // %user 柱子
+      const uX = rX + rW * 0.12;
+      const uH = Math.max(4, (userPct / 100) * barMaxH);
+      drawRoundedRect(ctx, uX, barBaseY - uH, bw, uH, 5);
+      ctx.fillStyle = 'rgba(88, 196, 221, 0.32)'; ctx.fill();
+      ctx.strokeStyle = '#58c4dd'; ctx.lineWidth = 1.6; ctx.stroke();
+      ctx.fillStyle = '#58c4dd'; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText(userPct + '%', uX + bw / 2, barBaseY - uH - 8);
+      ctx.fillStyle = '#cbd5e1'; ctx.fillText('%user', uX + bw / 2, barBaseY + 16);
+
+      // %nice 柱子
+      const nX = rX + rW * 0.56;
+      const nH = (nicePct / 100) * barMaxH;
+      if (nH > 0) {
+        drawRoundedRect(ctx, nX, barBaseY - nH, bw, nH, Math.min(5, nH / 2));
+        ctx.fillStyle = 'rgba(240, 180, 41, 0.32)'; ctx.fill();
+        ctx.strokeStyle = '#f0b429'; ctx.lineWidth = 1.6; ctx.stroke();
+      }
+      ctx.fillStyle = '#f0b429'; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText(nicePct + '%', nX + bw / 2, barBaseY - nH - 8);
+      ctx.fillStyle = '#cbd5e1'; ctx.fillText('%nice', nX + bw / 2, barBaseY + 16);
+    }
+
+    function runNiceFault(type) {
+      const box = document.getElementById('m63-fault-box');
+      if (type === 'raise') {
+        box.innerHTML =
+          '<div class="font-bold text-accentCoral">$ nice -n -5 nice</div>' +
+          '<div class="mt-1 text-accentCoral">nice: cannot set niceness: Permission denied</div>' +
+          '<div>0</div>' +
+          '<div class="mt-1 text-gray-300">默认权限下，普通用户不能把 nice 从 0 调到 -5。GNU nice 给出警告后仍会运行后面的 nice 命令，所以输出原值 0。</div>';
+        missions.m3PermDenied = true;
+        updateMissionUI();
+      } else {
+        box.innerHTML =
+          '<div class="font-bold text-accentEmerald">$ taskset -c 0 nice -n 5 python3 ./loop.py &amp;</div>' +
+          '<div class="mt-1 text-gray-300">[1] 17831  (普通用户主动降低优先级，内核立即放行！)</div>' +
+          '<div class="mt-1 text-accentGold">采样示例：若该任务独占 CPU 0 做用户态计算，sar 中该核的 %nice 可接近 100%。</div>';
+      }
+    }
+
+    // =========================================================================
+    // MODULE 6.4 Part A: 离线 CLI 排障终端模拟器
+    // =========================================================================
+    const cliPresets = {
+      sarq: {
+        out: [
+          '$ sar -q 1 1',
+          '11:28:47      runq-sz  plist-sz   ldavg-1   ldavg-5  ldavg-15   blocked',
+          '11:28:48            2       835      4.57      4.87      2.42         0'
+        ].join('\n'),
+        exp: '💡 解读：runq-sz = 2 表示此次采样全机有 2 个任务正在运行或等待 CPU。若它们能在两个核上同时运行，就无需相互等待。'
+      },
+      time4: {
+        out: [
+          '$ time taskset -c 0,1 ./sched 4 10000 10000',
+          '0\t20850\t100',
+          '1\t20584\t100',
+          '2\t19910\t100',
+          '3\t20871\t100',
+          '',
+          'real\t0m22.599s',
+          'user\t0m43.388s',
+          'sys\t0m0.000s'
+        ].join('\n'),
+        exp: '💡 解读：每个逻辑 CPU 同一时刻运行一个任务。两核同时工作，四个子进程轮流运行，累计用户态 CPU 时间约为墙钟时间的两倍。'
+      },
+      pstime: {
+        out: [
+          '$ ps -eo pid,comm,etime,time',
+          '  PID COMMAND             ELAPSED     TIME',
+          ' 3739 chromium-browse  3-00:35:00 00:10:04',
+          ' 8562 emacs            2-23:18:06 00:00:33',
+          '21304 python3               00:19 00:00:10'
+        ].join('\n'),
+        exp: '💡 解读：两个交互式进程累计占用 CPU 的时间都很短。示例中的 python3 和另一个计算进程共享单核，19 秒内用了约 10 秒 CPU。'
+      },
+      nicesar: {
+        out: [
+          '$ taskset -c 0 nice -n 5 python3 ./loop.py &',
+          '[1] 17831',
+          '$ sar -P ALL 1 1',
+          '18:28:27        CPU     %user     %nice   %system   %iowait    %steal     %idle',
+          '18:28:28        all      0.25     12.52      0.00      0.00      0.00     87.23',
+          '18:28:28          0      0.00    100.00      0.00      0.00      0.00      0.00',
+          '$ kill "$!"'
+        ].join('\n'),
+        exp: '💡 本例中 nice 为 +5 的任务独占 CPU 0 做用户态计算，该核的 %nice 接近 100%。all 行是全机平均值。'
+      }
+    };
+
+    function runCliCmd(key) {
+      const d = cliPresets[key];
+      document.getElementById('cli-output').textContent = d.out;
+      document.getElementById('cli-explain').textContent = d.exp;
+    }
+
+    // =========================================================================
+    // MODULE 6.4 Part B: 安全代码库（字符串数组 + .textContent）
+    // =========================================================================
+    const codeRepo = {
+      sched_nice_c: [
+        '/* sched_nice.c：根据原书第 4 章调度实验改编 */',
+        '/* 编译：cc -O2 -o sched_nice sched_nice.c */',
+        '/* 运行示例（将 0 换成允许使用的逻辑 CPU）：taskset -c 0 ./sched_nice 100 1 */',
+        '#include <sys/types.h>',
+        '#include <sys/wait.h>',
+        '#include <time.h>',
+        '#include <unistd.h>',
+        '#include <stdio.h>',
+        '#include <stdlib.h>',
+        '#include <err.h>',
+        '',
+        '#include <limits.h>',
+        '#include <errno.h>',
+        '',
+        '#define NLOOP_FOR_ESTIMATION 100000000ULL',
+        '#define NSECS_PER_MSEC       1000000LL',
+        '#define NSECS_PER_SEC        1000000000LL',
+        '',
+        'static long long diff_nsec(struct timespec before, struct timespec after) {',
+        '    return (after.tv_sec - before.tv_sec) * NSECS_PER_SEC + after.tv_nsec - before.tv_nsec;',
+        '}',
+        '',
+        'static void load(unsigned long long nloop) {',
+        '    /* volatile 保留计数操作，使优化编译后的负载仍然存在。 */',
+        '    for (volatile unsigned long long i = 0; i < nloop; i++) { }',
+        '}',
+        '',
+        'static unsigned long long loops_per_msec(void) {',
+        '    struct timespec before, after;',
+        '    clock_gettime(CLOCK_MONOTONIC, &before);',
+        '    load(NLOOP_FOR_ESTIMATION);',
+        '    clock_gettime(CLOCK_MONOTONIC, &after);',
+        '    long long elapsed = diff_nsec(before, after);',
+        '    if (elapsed <= 0) errx(EXIT_FAILURE, "calibration failed");',
+        '    return NLOOP_FOR_ESTIMATION * NSECS_PER_MSEC / elapsed;',
+        '}',
+        '',
+        'static int positive_arg(const char *text) {',
+        '    char *end;',
+        '    errno = 0;',
+        '    long value = strtol(text, &end, 10);',
+        '    if (errno || *end || value < 1 || value > INT_MAX)',
+        '        errx(EXIT_FAILURE, "expected a positive integer: %s", text);',
+        '    return (int)value;',
+        '}',
+        '',
+        'static void child_fn(int id, struct timespec *buf, int nrecord,',
+        '                     unsigned long long nloop_per_resol, struct timespec start) {',
+        '    for (int i = 0; i < nrecord; i++) {',
+        '        struct timespec ts;',
+        '        load(nloop_per_resol);',
+        '        clock_gettime(CLOCK_MONOTONIC, &ts);',
+        '        buf[i] = ts;',
+        '    }',
+        '    for (int i = 0; i < nrecord; i++) {',
+        '        printf("%d\\t%lld\\t%lld\\n", id,',
+        '               diff_nsec(start, buf[i]) / NSECS_PER_MSEC,',
+        '               (i + 1LL) * 100 / nrecord);',
+        '    }',
+        '    exit(EXIT_SUCCESS);',
+        '}',
+        '',
+        'int main(int argc, char *argv[]) {',
+        '    if (argc != 3) {',
+        '        fprintf(stderr, "usage: %s <total[ms]> <resol[ms]>\\n", argv[0]);',
+        '        exit(EXIT_FAILURE);',
+        '    }',
+        '    int total = positive_arg(argv[1]);',
+        '    int resol = positive_arg(argv[2]);',
+        '    if (total % resol) errx(EXIT_FAILURE, "total must be divisible by resol");',
+        '    int nrecord = total / resol;',
+        '    struct timespec *logbuf = calloc(nrecord, sizeof(struct timespec));',
+        '    if (!logbuf) err(EXIT_FAILURE, "calloc(logbuf) failed");',
+        '',
+        '    fprintf(stderr, "estimating workload for one millisecond\\n");',
+        '    unsigned long long nloop_per_resol = loops_per_msec() * resol;',
+        '    fprintf(stderr, "end estimation\\n");',
+        '',
+        '    struct timespec start;',
+        '    clock_gettime(CLOCK_MONOTONIC, &start);',
+        '    int started = 0;',
+        '    int result = EXIT_SUCCESS;',
+        '    for (; started < 2; started++) {',
+        '        pid_t pid = fork();',
+        '        if (pid < 0) { warn("fork"); result = EXIT_FAILURE; break; }',
+        '        if (pid == 0) {',
+        '            /* 让第二个子进程在继承的 nice 值上增加 5。 */',
+        '            errno = 0;',
+        '            if (started == 1 && nice(5) == -1 && errno) err(EXIT_FAILURE, "nice");',
+        '            child_fn(started, logbuf, nrecord, nloop_per_resol, start);',
+        '        }',
+        '    }',
+        '    for (int i = 0; i < started; i++) {',
+        '        int status;',
+        '        pid_t child;',
+        '        do { child = wait(&status); } while (child < 0 && errno == EINTR);',
+        '        if (child < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0)',
+        '            result = EXIT_FAILURE;',
+        '    }',
+        '    free(logbuf);',
+        '    return result;',
+        '}'
+      ].join('\n'),
+      run_multicore_sh: [
+        "#!/bin/bash",
+        "# 将第四章的 sched.c 放在当前目录，再运行 bash run_multicore.sh。",
+        "set -eu",
+        "cc -O2 -o sched sched.c",
+        "",
+        "# 取当前进程可用的前两个逻辑 CPU，编号可能不连续。",
+        "cpus=$(python3 -c 'import os; print(\",\".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')",
+        "if [[ $cpus != *,* ]]; then",
+        "    echo \"双核实验至少需要两个可用的逻辑 CPU，当前可用：$cpus\" >&2",
+        "    exit 1",
+        "fi",
+        "",
+        "echo \"在逻辑 CPU $cpus 上比较 1、2、4 个进程\"",
+        "for n in 1 2 4; do",
+        "    log=\"2core-${n}proc.txt\"",
+        "    taskset -c \"$cpus\" ./sched \"$n\" 100 1 > \"$log\"",
+        "    echo \"进度记录已写入 $log\"",
+        "done",
+        "",
+        "echo \"两颗逻辑 CPU 运行四份计算任务，比较 user 与 real\"",
+        "time taskset -c \"$cpus\" ./sched 4 10000 10000",
+        "",
+        "echo \"sleep 10 的 real 约为十秒，CPU 时间很少\"",
+        "time sleep 10"
+      ].join('\n'),
+      check_etime_sh: [
+        "#!/bin/bash",
+        "# check_etime_nice.sh - 观测进程时间与 %nice（sar 由 sysstat 提供）",
+        "set -eu",
+        "for cmd in sar taskset nice python3; do",
+        "    command -v \"$cmd\" >/dev/null || { echo \"缺少命令：$cmd\" >&2; exit 1; }",
+        "done",
+        "",
+        "echo \"ELAPSED 是启动后经过的时间，TIME 是累计 CPU 时间\"",
+        "ps -eo pid,comm,etime,time | head -n 12",
+        "",
+        "cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')",
+        "echo \"将计算进程的 nice 值增加 5，观测逻辑 CPU $cpu 的 %nice\"",
+        "taskset -c \"$cpu\" nice -n 5 python3 -c 'while True: pass' &",
+        "pid=$!",
+        "cleanup() {",
+        "    kill \"$pid\" 2>/dev/null || true",
+        "    wait \"$pid\" 2>/dev/null || true",
+        "}",
+        "trap cleanup EXIT",
+        "trap 'exit 130' INT",
+        "trap 'exit 143' TERM",
+        "sleep 1",
+        "kill -0 \"$pid\"",
+        "sar -P \"$cpu\" 1 1"
+      ].join('\n')
+    };
+
+    let currentCodeKey = 'sched_nice_c';
+
+    function switchCodeTab(key) {
+      currentCodeKey = key;
+      ['sched_nice_c', 'run_multicore_sh', 'check_etime_sh'].forEach(function (k) {
+        const el = document.getElementById('code-tab-' + k);
+        if (k === key) el.className = 'code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition';
+        else el.className = 'px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200';
+      });
+      document.getElementById('code-display').textContent = codeRepo[key];
+    }
+
+    let copyFeedbackTimer;
+
+    function copyCurrentCode() {
+      const text = codeRepo[currentCodeKey];
+      const btn = document.getElementById('copy-code-btn');
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      let copied = false;
+      try {
+        ta.select();
+        copied = document.execCommand('copy');
+      } catch {
+        copied = false;
+      } finally {
+        document.body.removeChild(ta);
+      }
+      if (copied) {
+        btn.textContent = '✅ 已复制到剪贴板';
+        btn.className = 'rounded-lg border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-semibold text-accentEmerald transition';
+      } else {
+        btn.textContent = '⚠️ 请手动选择复制';
+        btn.className = 'rounded-lg border border-accentGold/50 bg-accentGold/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentGold transition';
+      }
+      clearTimeout(copyFeedbackTimer);
+      copyFeedbackTimer = setTimeout(function () {
+        btn.textContent = '📋 一键复制代码';
+        btn.className = 'rounded-lg border border-accentCyan/40 bg-accentCyan/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/20';
+      }, 2000);
+    }
+
+    // =========================================================================
+    // MODULE 6.4 Part C: 5 题互动测验（含读 time / sar -q 实战题）
+    // =========================================================================
+    const quizData = [
+      {
+        q: '1. 在本章的理想均衡模型中，每个任务需 100ms CPU 时间。用 2 个核把并发数从 2 增至 4 时，吞吐量与平均延迟如何变化？',
+        options: [
+          'A. 吞吐量翻倍（40 进程/秒），平均延迟不变（100ms）',
+          'B. 吞吐量封顶不变（20 进程/秒），平均延迟翻倍（200ms）',
+          'C. 吞吐量减半（10 进程/秒），平均延迟减半（50ms）',
+          'D. 吞吐量与延迟均保持不变'
+        ],
+        ans: 1,
+        exp: '这两个核每秒合计可完成 20 个任务。并发数从 2 增至 4 后，每个任务平均分得的算力减半，完成延迟翻倍。'
+      },
+      {
+        q: '2. 【读表实战】执行 time taskset -c 0,1 ./sched 4 10000 10000 测得 real 22.6s、user 43.4s、sys 0.0s，为什么 user 远大于 real？',
+        options: [
+          'A. time 命令发生了时钟漂移 Bug',
+          'B. 进程处于睡眠态导致 user 虚高',
+          'C. 2 个逻辑 CPU 并行运行 4 个进程，执行时间（user+sys）是被计时任务在两核上使用的 CPU 时间总和，约为 real 的 2 倍',
+          'D. 因为预处理函数 loops_per_msec() 运行了 40 秒'
+        ],
+        ans: 2,
+        exp: 'time 在这里把父进程和已等待结束的子进程的 CPU 时间加在一起（CPU0 约 22.6s + CPU1 约 20.8s ≈ 43.4s），因此在多核并行时完全可以大于墙钟 real。'
+      },
+      {
+        q: '3. 【排障实战】在只有 1 个逻辑 CPU 的机器上，sar -q 1 1 显示 runq-sz = 2。这次采样说明什么？',
+        options: [
+          'A. 系统完全空闲，没有任何进程在运行',
+          'B. 有 2 个可运行任务，至少 1 个需要等待 CPU',
+          'C. 磁盘 I/O 发生了严重阻塞',
+          'D. 系统中总共只有 2 个进程存在'
+        ],
+        ans: 1,
+        exp: '一个逻辑 CPU 同一时刻只能运行一个任务。判断排队是否持续，可多看几次采样。'
+      },
+      {
+        q: '4. 在单核模型中（两个进程各需 100ms CPU 时间，同时开始，nice 分别为 0 和 5，忽略开销），以下哪项描述正确？',
+        options: [
+          'A. 进程 1 优先级更高，会比进程 0 更早结束',
+          'B. 进程 0 优先级更高会更早完工，但 2 个进程全部结束的总耗时依然是 200ms',
+          'C. 因为提高了优先级，两个进程全部结束的总耗时会缩短到 130ms',
+          'D. 进程 1 永远不会被分配到 CPU 时间'
+        ],
+        ans: 1,
+        exp: 'nice 值越小优先级越高（0 高于 5），因此进程 0 获得更多时间片率先完工；但总计算量不变，全部处理完依然需要 200ms。'
+      },
+      {
+        q: '5. 关于 nice 命令的权限规则与 sar 监控指标，以下说法正确的是？',
+        options: [
+          'A. 普通用户可以随意执行 nice -n -10 提高进程优先级',
+          'B. 只有 root 才能降低进程优先级，普通用户不能修改 nice 值',
+          'C. 普通用户可以降低自己任务的优先级；nice 值大于 0 的任务使用的用户态 CPU 时间计入 %nice',
+          'D. 修改 nice 值后的进程在 sar 中依然只计入 %system 字段'
+        ],
+        ans: 2,
+        exp: '普通用户可以调大自己任务的 nice 值。默认权限下调小会被拒绝。sar 把正 nice 值任务的用户态 CPU 时间单列在 %nice 中。'
+      }
+    ];
+
+    const quizAnswered = {};
+
+    function renderQuiz() {
+      const container = document.getElementById('quiz-container');
+      container.innerHTML = '';
+      quizData.forEach(function (item, qIdx) {
+        const card = document.createElement('div');
+        card.className = 'rounded-xl border border-borderDark bg-cardDark p-4';
+
+        const qTitle = document.createElement('div');
+        qTitle.className = 'mb-3 text-sm font-semibold text-white';
+        qTitle.textContent = item.q;
+        card.appendChild(qTitle);
+
+        const optsWrap = document.createElement('div');
+        optsWrap.className = 'space-y-2';
+
+        const fb = document.createElement('div');
+        fb.className = 'mt-3 hidden rounded-lg border p-3 text-xs leading-relaxed';
+
+        item.options.forEach(function (optText, oIdx) {
+          const btn = document.createElement('button');
+          btn.className = 'w-full rounded-lg border border-borderDark bg-panelDark px-3.5 py-2.5 text-left text-xs text-gray-300 transition hover:border-accentCyan/60 hover:text-white';
+          btn.textContent = optText;
+          btn.onclick = function () {
+            if (quizAnswered[qIdx] !== undefined) return;
+            quizAnswered[qIdx] = (oIdx === item.ans);
+
+            const siblings = optsWrap.querySelectorAll('button');
+            siblings.forEach(function (b, bi) {
+              b.disabled = true;
+              if (bi === item.ans) {
+                b.className = 'w-full rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentEmerald';
+              } else if (bi === oIdx && oIdx !== item.ans) {
+                b.className = 'w-full rounded-lg border border-accentCoral bg-accentCoral/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentCoral';
+              } else {
+                b.className = 'w-full rounded-lg border border-borderDark/60 bg-panelDark/50 px-3.5 py-2.5 text-left text-xs text-gray-500';
+              }
+            });
+
+            fb.classList.remove('hidden');
+            if (oIdx === item.ans) {
+              fb.className = 'mt-3 rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-3 text-xs leading-relaxed text-emerald-200';
+              fb.textContent = '✅ 回答正确！' + item.exp;
+            } else {
+              fb.className = 'mt-3 rounded-lg border border-accentCoral/40 bg-accentCoral/10 p-3 text-xs leading-relaxed text-red-200';
+              fb.textContent = '❌ 回答有误。解析：' + item.exp;
+            }
+
+            const score = Object.values(quizAnswered).filter(Boolean).length;
+            const scoreBadge = document.getElementById('quiz-score-badge');
+            scoreBadge.textContent = '得分: ' + score + ' / ' + quizData.length;
+            if (score === quizData.length) {
+              scoreBadge.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3.5 py-1 font-mono text-xs font-bold text-accentEmerald';
+            }
+          };
+          optsWrap.appendChild(btn);
+        });
+
+        card.appendChild(optsWrap);
+        card.appendChild(fb);
+        container.appendChild(card);
+      });
+    }
+
+    // =========================================================================
+    // DOMContentLoaded 全量初始化与 resize 自适应重绘
+    // =========================================================================
+    function redrawAllCanvases() {
+      drawCanvas61();
+      drawCanvas61B();
+      drawCanvas62();
+      updateM63(m63Nice);
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+      syncM61(false);
+      setM61Fair('serial');
+      setSarQ(0);
+      setM62Scene(0);
+      setM63Nice(5);
+      runCliCmd('sarq');
+      switchCodeTab('sched_nice_c');
+      renderQuiz();
+      redrawAllCanvases();
+
+      window.addEventListener('resize', function () {
+        redrawAllCanvases();
+      });
+    });
+  </script>
+</body>
+</html>

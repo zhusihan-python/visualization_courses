@@ -1,0 +1,1881 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>L13：内核 Page Cache、脏页回写与调优 | How Linux Works 可视化互动课程</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            bgDark: '#0d1117',
+            cardDark: '#141b26',
+            panelDark: '#0f1622',
+            termDark: '#070a0f',
+            borderDark: '#233044',
+            accentCyan: '#58c4dd',
+            accentGold: '#f0b429',
+            accentEmerald: '#4ade80',
+            accentCoral: '#ff6b6b',
+            accentViolet: '#c084fc'
+          },
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+            mono: ['JetBrains Mono', 'Fira Code', 'Consolas', 'ui-monospace', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      overflow-wrap: anywhere;
+      background-color: #0d1117;
+      color: #c9d1d9;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    }
+    /* 自定义暗黑细滚动条 */
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0d1117;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #233044;
+      border-radius: 4px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #334663;
+    }
+    .glow-cyan { box-shadow: 0 0 18px rgba(88, 196, 221, 0.16); }
+    .glow-gold { box-shadow: 0 0 18px rgba(240, 180, 41, 0.16); }
+    .glow-emerald { box-shadow: 0 0 18px rgba(74, 222, 128, 0.18); }
+    .glow-violet { box-shadow: 0 0 18px rgba(192, 132, 252, 0.16); }
+    .glow-coral { box-shadow: 0 0 18px rgba(255, 107, 107, 0.18); }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.25); }
+    }
+    .pulse-dot {
+      animation: pulseDot 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    }
+    canvas {
+      min-width: 800px;
+      display: block;
+      width: 100%;
+    }
+    .tab-btn-active {
+      background-color: rgba(88, 196, 221, 0.16);
+      border-color: #58c4dd;
+      color: #58c4dd;
+    }
+    .code-tab-active {
+      background-color: #141b26;
+      color: #58c4dd;
+      border-bottom: 2px solid #58c4dd;
+    }
+    input[type="range"] {
+      accent-color: #58c4dd;
+    }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-accentCyan/30 selection:text-white">
+
+  <!-- ===================================================================== -->
+  <!-- 1. 吸顶导航栏 (Sticky Header)                                          -->
+  <!-- ===================================================================== -->
+  <header class="sticky top-0 z-50 border-b border-borderDark bg-bgDark/90 backdrop-blur-md">
+    <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+      <div class="flex items-center gap-3">
+        <span class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-2.5 py-0.5 font-mono text-xs font-bold tracking-wider text-accentCyan">
+          LESSON 13
+        </span>
+        <span class="text-sm font-bold text-white sm:text-base">
+          内核 Page Cache、脏页回写与调优
+        </span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 sm:gap-4">
+        <nav class="hidden items-center gap-3 text-xs font-medium text-gray-400 md:flex">
+          <a href="#sec-13-1" class="transition hover:text-accentCyan">13.1 Page Cache</a>
+          <a href="#sec-13-2" class="transition hover:text-accentCyan">13.2 断电与 O_SYNC</a>
+          <a href="#sec-13-3" class="transition hover:text-accentCyan">13.3 脏页调优</a>
+          <a href="#sec-13-4" class="transition hover:text-accentCyan">13.4 实战测验</a>
+        </nav>
+        <div id="header-mission-pill" class="flex items-center gap-1.5 rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold transition-all duration-300">
+          <span id="header-mission-dot" class="h-2 w-2 rounded-full bg-accentGold"></span>
+          <span id="header-mission-text">实验任务: 0 / 3</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ===================================================================== -->
+  <!-- 2. 首屏概览区 (Hero Section)                                           -->
+  <!-- ===================================================================== -->
+  <section class="relative overflow-hidden border-b border-borderDark bg-gradient-to-b from-[#111927] via-bgDark to-bgDark">
+    <div class="pointer-events-none absolute -left-24 -top-24 h-80 w-80 rounded-full bg-accentCyan/10 blur-3xl"></div>
+    <div class="pointer-events-none absolute -right-24 top-10 h-80 w-80 rounded-full bg-accentGold/10 blur-3xl"></div>
+
+    <div class="relative mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16">
+      <div class="mb-4 inline-flex items-center gap-2 rounded-full border border-borderDark bg-cardDark/80 px-3.5 py-1.5 font-mono text-xs text-accentCyan">
+        <span class="pulse-dot h-2 w-2 rounded-full bg-accentCyan"></span>
+        <span>第四篇 · 存储层次与缓存加速 · 收官讲（原书 6.8 ~ 6.14 节）</span>
+      </div>
+
+      <h1 class="mb-4 text-3xl font-extrabold tracking-tight text-white sm:text-4xl lg:text-5xl">
+        内核 Page Cache、脏页回写与调优
+        <span class="mt-2 block bg-gradient-to-r from-accentCyan via-accentEmerald to-accentGold bg-clip-text text-xl font-bold text-transparent sm:text-2xl lg:text-3xl">
+          —— 为什么第二次读文件快 20 倍，以及断电丢数据的真相？
+        </span>
+      </h1>
+      <p class="mb-8 max-w-3xl text-sm leading-relaxed text-gray-300 sm:text-base">
+        如果说 CPU 高速缓存抹平了寄存器与内存的鸿沟，那么内核中的 <strong>Page Cache（页面缓存）</strong> 就是用来填平内存与外部存储器之间“几个数量级”速度断层的终极桥梁。本讲带你亲历 1 GB 文件二次读取提速 20 倍的实证现场，亲手拔掉电源目睹脏页蒸发，并调校 <span class="font-mono text-accentGold">sysctl vm.dirty_*</span> 掌控刷盘节奏。
+      </p>
+
+      <!-- 4 张 KPI 黄金胶囊卡片 -->
+      <div class="mb-8 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="glow-emerald rounded-xl border border-accentEmerald/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentEmerald">Page Cache Read</div>
+          <div class="text-lg font-bold text-white">20× 二次读取提速</div>
+          <p class="mt-1 text-xs text-gray-400">1 GB 文件首次冷读 2.00s，二次命中 Page Cache 仅 0.10s 且零磁盘 I/O</p>
+        </div>
+        <div class="glow-cyan rounded-xl border border-accentCyan/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentCyan">Buffered Write</div>
+          <div class="text-lg font-bold text-white">约 8.5× 写入速度差</div>
+          <p class="mt-1 text-xs text-gray-400">直接 I/O 写 2.56s (419 MB/s) vs 缓存写脏页 0.30s (3.6 GB/s)，较早返回</p>
+        </div>
+        <div class="glow-gold rounded-xl border border-accentGold/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentGold">Dirty Thresholds</div>
+          <div class="text-lg font-bold text-white">示例阈值 10% / 20%</div>
+          <p class="mt-1 text-xs text-gray-400">后台阈值触发回写，较高阈值会让持续制造脏页的写入者限速</p>
+        </div>
+        <div class="glow-violet rounded-xl border border-accentViolet/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentViolet">Writeback Cycle</div>
+          <div class="text-lg font-bold text-white">500 厘秒 (5 秒)</div>
+          <p class="mt-1 text-xs text-gray-400">vm.dirty_writeback_centisecs 示例每 5 秒唤醒回写线程检查老脏页</p>
+        </div>
+      </div>
+
+      <!-- 5 步快速导航条 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark/90 p-3">
+        <div class="mb-2 flex items-center justify-between px-1">
+          <span class="font-mono text-xs text-gray-400">本讲探索路线（点击直达对应实验模块）</span>
+          <span class="font-mono text-xs text-accentCyan">3 个高分屏画布 · 3 项自动通关任务</span>
+        </div>
+        <div class="grid grid-cols-2 gap-2 sm:grid-cols-5">
+          <a href="#sec-13-1" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentEmerald/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentEmerald/15 font-mono font-bold text-accentEmerald">1</span>
+            <span class="truncate text-gray-200 group-hover:text-white">Page Cache 读写</span>
+          </a>
+          <a href="#sec-13-2" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCoral/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCoral/15 font-mono font-bold text-accentCoral">2</span>
+            <span class="truncate text-gray-200 group-hover:text-white">断电 vs O_SYNC</span>
+          </a>
+          <a href="#sec-13-2-pitfalls" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentViolet/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentViolet/15 font-mono font-bold text-accentViolet">3</span>
+            <span class="truncate text-gray-200 group-hover:text-white">概念避坑诊所</span>
+          </a>
+          <a href="#sec-13-3" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentGold/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentGold/15 font-mono font-bold text-accentGold">4</span>
+            <span class="truncate text-gray-200 group-hover:text-white">sysctl 调优与清缓</span>
+          </a>
+          <a href="#sec-13-4" class="col-span-2 group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCyan/60 sm:col-span-1">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCyan/15 font-mono font-bold text-accentCyan">5</span>
+            <span class="truncate text-gray-200 group-hover:text-white">CLI 源码与测验</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- 主体实验模块容器                                                        -->
+  <!-- ===================================================================== -->
+  <main class="mx-auto max-w-6xl space-y-10 px-4 py-10 sm:px-6">
+
+    <!-- =================================================================== -->
+    <!-- Module 13.1: Page Cache 读写剧场与 read-twice.sh / write.sh 实证对比  -->
+    <!-- =================================================================== -->
+    <section id="sec-13-1" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentEmerald/15 px-2 py-0.5 font-mono text-xs font-bold text-accentEmerald">MODULE 13.1</span>
+          <span class="font-mono text-xs text-gray-400">原书 6.8, 6.11 ~ 6.12 节 · 图 6-12 ~ 6-16</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">Page Cache 读写剧场与 read-twice.sh / write.sh 实证对比</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          切换下方 4 种原书实测模式，追踪数据如何在<strong>外部存储器</strong>、<strong>内核 Page Cache（含管理表）</strong>与<strong>用户进程内存</strong>之间流转，并同步观测 <span class="font-mono text-accentCyan">free</span>、<span class="font-mono text-accentViolet">sar -B</span> 与 <span class="font-mono text-accentGold">sar -d -p</span> 的示例读数。耗时取自样机，监控卡片为示意。
+        </p>
+      </div>
+
+      <!-- Part A: 4 模式切换 + High-DPI Retina Canvas -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap gap-2">
+          <button id="m131-btn-read1" onclick="setM131Mode('read1')" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-2 font-mono text-xs font-semibold transition">
+            ① 首次读取 1GB (冷缓存 · 2.002s)
+          </button>
+          <button id="m131-btn-read2" onclick="setM131Mode('read2')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentEmerald/60">
+            ② 二次读取 1GB (热命中 · 0.100s · 20×!)
+          </button>
+          <button id="m131-btn-direct" onclick="setM131Mode('direct')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCoral/60">
+            ③ 直接 I/O 写 oflag=direct (绕过缓存 · 2.561s)
+          </button>
+          <button id="m131-btn-bufwrite" onclick="setM131Mode('bufwrite')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentGold/60">
+            ④ 缓存写入 (写脏页 · 0.302s · 约 8.5×)
+          </button>
+        </div>
+
+        <!-- Canvas #1 (3 清晰分区：左外存 | 中内核 Page Cache + 管理表 | 右用户进程) -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-13-1" class="h-[340px]"></canvas>
+        </div>
+
+        <div id="m131-desc-bar" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300"></div>
+
+        <!-- Part B: 实时联动仪表盘 (free + sar -B + sar -d -p) -->
+        <div class="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-12">
+          <!-- free 内存条卡 -->
+          <div class="rounded-xl border border-borderDark bg-termDark p-3.5 font-mono text-xs lg:col-span-5">
+            <div class="mb-2 flex items-center justify-between">
+              <span class="font-bold text-accentEmerald">$ free (32 GiB 内存示意)</span>
+              <span id="m131-free-delta" class="rounded bg-accentCyan/15 px-2 py-0.5 text-[10.5px] font-bold text-accentCyan">buff/cache +1.0 GB</span>
+            </div>
+            <div class="mb-2 h-5 w-full overflow-hidden rounded bg-panelDark border border-borderDark flex">
+              <div class="h-full bg-accentCyan/60" style="width: 0.63%;" title="used"></div>
+              <div id="m131-cache-bar" class="h-full bg-accentViolet/75 transition-all duration-500" style="width: 4.03%;" title="buff/cache"></div>
+              <div class="h-full flex-1 bg-accentEmerald/15" title="free"></div>
+            </div>
+            <div class="flex justify-between text-[11px] text-gray-400">
+              <span>used: 205 MiB</span>
+              <span id="m131-cache-txt" class="font-bold text-accentViolet">buff/cache: 1,319 MiB</span>
+              <span id="m131-free-txt">free: 30.5 GiB</span>
+            </div>
+          </div>
+
+          <!-- sar -B & sar -d -p 指标卡 -->
+          <div class="grid grid-cols-2 gap-2.5 font-mono sm:grid-cols-4 lg:col-span-7">
+            <div class="rounded-xl border border-borderDark bg-cardDark p-3">
+              <div class="text-[10.5px] text-gray-400">执行耗时 (real)</div>
+              <div id="m131-kpi-time" class="mt-1 text-base font-bold text-accentCoral">2.002 s</div>
+              <div id="m131-kpi-speed" class="mt-0.5 text-[10px] text-gray-500">内核 CPU 时间 0.468 s</div>
+            </div>
+            <div class="rounded-xl border border-borderDark bg-cardDark p-3">
+              <div class="text-[10.5px] text-gray-400">sar -B 调入/调出</div>
+              <div id="m131-kpi-sarb" class="mt-1 text-base font-bold text-accentGold">读入约 1 GiB（累计）</div>
+              <div class="mt-0.5 text-[10px] text-gray-500">pgpgin/s、pgpgout/s：KiB/s</div>
+            </div>
+            <div class="rounded-xl border border-borderDark bg-cardDark p-3">
+              <div class="text-[10.5px] text-gray-400">sar -d -p (sda 扇区)</div>
+              <div id="m131-kpi-sard" class="mt-1 text-base font-bold text-accentCoral">rd 1 GB</div>
+              <div class="mt-0.5 text-[10px] text-gray-500">1 扇区 = 512 Bytes</div>
+            </div>
+            <div class="rounded-xl border border-borderDark bg-cardDark p-3">
+              <div class="text-[10.5px] text-gray-400">磁盘忙时 %util</div>
+              <div id="m131-kpi-util" class="mt-1 text-base font-bold text-accentCoral">100.0%</div>
+              <div id="m131-kpi-util-sub" class="mt-0.5 text-[10px] text-gray-500">采样期间设备一直忙</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 随堂实验任务 1 -->
+      <div id="mission-1-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">1</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #1：比较冷读、热读与缓冲写</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请依次点击上方「① 首次读取」「② 二次读取（20× 提速）」与「④ 缓存写入（约 8.5× 提速）」，观察热读如何省去文件数据读取，以及缓冲写如何推迟设备写入。
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m1-step-a" class="text-gray-400">○ ① 体验首次冷读 (2.002s, sda 忙)</span>
+              <span id="m1-step-b" class="text-gray-400">○ ② 体验二次热读 (0.100s, 磁盘 0 访问)</span>
+              <span id="m1-step-c" class="text-gray-400">○ ③ 体验缓存写脏页 (0.302s, 允许延后回写)</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-1-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/3)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 13.2: 脏页断电故障注入 vs O_SYNC 同步写入诊所                  -->
+    <!-- =================================================================== -->
+    <section id="sec-13-2" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentCoral/15 px-2 py-0.5 font-mono text-xs font-bold text-accentCoral">MODULE 13.2</span>
+          <span class="font-mono text-xs text-gray-400">Fault Injection · 原书 6.9 ~ 6.11 节</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">脏页断电故障注入 vs O_SYNC 同步写入诊所</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          普通写入成功返回后，数据可能仍在内存里。如果在回写前断电会怎样？在下方安全沙盒中分别测试<strong>默认异步缓存写</strong>与 <strong>open(..., O_SYNC)</strong>，观察已有订单文件中三笔新记录的去向。切换模式会开始独立的新一轮。
+        </p>
+      </div>
+
+      <!-- Part A: 断电故障沙盒 + High-DPI Canvas #2 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <!-- 模式开关 -->
+          <div class="flex flex-wrap gap-2">
+            <button id="m132-mode-async" onclick="setM132Mode('async')" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-2 text-xs font-semibold transition">
+              ⚡ 默认异步缓存写（快 · 有断电窗口）
+            </button>
+            <button id="m132-mode-sync" onclick="setM132Mode('osync')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentEmerald/60">
+              🔒 open(..., O_SYNC) 同步写（安全 · 每次落盘）
+            </button>
+          </div>
+          <!-- 操作按钮 -->
+          <div class="flex flex-wrap gap-2">
+            <button id="m132-write" onclick="writeM132Orders()" class="rounded-lg border border-accentGold/60 bg-accentGold/15 px-3 py-2 font-mono text-xs font-bold text-accentGold transition hover:bg-accentGold/25 active:scale-95">
+              📝 写入 3 笔订单数据
+            </button>
+            <button id="m132-cut" onclick="pullPowerPlug()" class="rounded-lg border border-accentCoral bg-accentCoral/25 px-3.5 py-2 font-mono text-xs font-bold text-white shadow transition hover:bg-accentCoral/40 active:scale-95">
+              ⚡ 突然拔掉电源！
+            </button>
+            <button id="m132-reboot" onclick="resetM132Sandbox()" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs text-gray-400 transition hover:text-white">
+              ↺ 重新通电
+            </button>
+          </div>
+        </div>
+
+        <!-- Canvas #2 -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-13-2" class="h-[310px]"></canvas>
+        </div>
+
+        <div id="m132-verdict" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300"></div>
+      </div>
+
+      <!-- Part B: 三大易混概念避坑诊所 -->
+      <div id="sec-13-2-pitfalls" class="scroll-mt-24 mb-5 grid grid-cols-1 gap-3.5 md:grid-cols-3">
+        <div class="rounded-xl border border-accentViolet/35 bg-panelDark p-4">
+          <div class="mb-1.5 font-mono text-xs font-bold text-accentViolet">① Page Cache vs Buffer Cache</div>
+          <p class="text-xs leading-relaxed text-gray-300">普通文件内容通常缓存在页缓存中。Linux 还使用块缓冲来管理块设备数据和文件系统元数据。<code>free</code> 的 <code>buff/cache</code> 汇总多种缓存，也包括可回收的内核对象。</p>
+        </div>
+        <div class="rounded-xl border border-accentGold/35 bg-panelDark p-4">
+          <div class="mb-1.5 font-mono text-xs font-bold text-accentGold">② 内存不足时如何回收文件页（图 6.8）</div>
+          <p class="text-xs leading-relaxed text-gray-300">干净的文件页已有磁盘副本，回收后仍可重新读取。要保留脏页里的更新，通常需要先完成回写；大量回写可能拖慢前台业务。</p>
+        </div>
+        <div class="rounded-xl border border-accentCoral/35 bg-panelDark p-4">
+          <div class="mb-1.5 font-mono text-xs font-bold text-accentCoral">③ 排障避坑：%util vs %iowait</div>
+          <p class="text-xs leading-relaxed text-gray-300">设备的 <code>%util</code> 描述采样期间有 I/O 活动的时间比例，CPU 的 <code>%iowait</code> 描述有待处理 I/O 时的空闲时间。判断设备是否成为瓶颈，还应结合吞吐量和请求延迟。</p>
+        </div>
+      </div>
+
+      <!-- 随堂实验任务 2 -->
+      <div id="mission-2-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">2</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #2：对比断电脏页蒸发与 O_SYNC 零丢失</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请在默认异步模式下写入订单并点击「<strong>⚡ 突然拔掉电源！</strong>」目睹脏页蒸发，再切换至 <strong>O_SYNC</strong> 模式重新写入并拔电源验证 0 丢失！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m2-step-a" class="text-gray-400">○ ① 默认异步模式：写入并断电触发脏页丢失</span>
+              <span id="m2-step-b" class="text-gray-400">○ ② O_SYNC 模式：写入并断电验证 0 丢失</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-2-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 13.3: sysctl 脏页回写调优仪表盘与 drop_caches 沙盒             -->
+    <!-- =================================================================== -->
+    <section id="sec-13-3" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentGold/15 px-2 py-0.5 font-mono text-xs font-bold text-accentGold">MODULE 13.3</span>
+          <span class="font-mono text-xs text-gray-400">原书 6.13 ~ 6.14 节 · vm.dirty_* &amp; drop_caches</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">sysctl 脏页回写调优仪表盘与 drop_caches 沙盒</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          本模型把可用于产生脏页的内存固定为 32 GiB，每次采样推进一秒。比较持续写入、后台回写与前台限速如何改变脏页占比。实际内核的比例基数会随可用内存变化。
+        </p>
+      </div>
+
+      <!-- Part A: 交互控制区 + High-DPI Retina Canvas 实时滚动监控仪 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <!-- 4 滑块面板 -->
+        <div class="mb-4 grid grid-cols-1 gap-3 rounded-xl border border-borderDark bg-cardDark p-3.5 md:grid-cols-2 lg:grid-cols-4">
+          <div>
+            <div class="mb-1 flex justify-between font-mono text-[11px]">
+              <span class="text-accentGold">dirty_background_ratio</span>
+              <span id="m133-bg-val" class="font-bold text-accentGold">10%</span>
+            </div>
+            <input id="m133-bg-slider" type="range" min="5" max="25" step="1" value="10" oninput="onM133ParamChange()" class="w-full cursor-pointer" />
+            <div class="mt-0.5 text-[10px] text-gray-500">超此值启动后台异步刷盘</div>
+          </div>
+
+          <div>
+            <div class="mb-1 flex justify-between font-mono text-[11px]">
+              <span class="text-accentCoral">dirty_ratio</span>
+              <span id="m133-fg-val" class="font-bold text-accentCoral">20%</span>
+            </div>
+            <input id="m133-fg-slider" type="range" min="10" max="40" step="1" value="20" oninput="onM133ParamChange()" class="w-full cursor-pointer" />
+            <div class="mt-0.5 text-[10px] text-gray-500">持续产生脏页的写入者可能被限速</div>
+          </div>
+
+          <div>
+            <div class="mb-1 flex justify-between font-mono text-[11px]">
+              <span class="text-accentViolet">writeback_centisecs</span>
+              <span id="m133-wb-val" class="font-bold text-accentViolet">500 (5.0s)</span>
+            </div>
+            <input id="m133-wb-slider" type="range" min="0" max="1000" step="100" value="500" oninput="onM133ParamChange()" class="w-full cursor-pointer" />
+            <div id="m133-wb-warn" class="mt-0.5 text-[10px] text-gray-500">单位为厘秒，0 关闭周期唤醒</div>
+          </div>
+
+          <div>
+            <div class="mb-1 flex justify-between font-mono text-[11px]">
+              <span class="text-accentCyan">业务持续写入速率</span>
+              <span id="m133-rate-val" class="font-bold text-accentCyan">300 MiB/s</span>
+            </div>
+            <input id="m133-rate-slider" type="range" min="100" max="1200" step="50" value="300" oninput="onM133ParamChange()" class="w-full cursor-pointer" />
+            <div class="mt-0.5 text-[10px] text-gray-500">对比磁盘刷盘上限 400 MiB/s</div>
+          </div>
+        </div>
+
+        <!-- 2 个快捷按钮 + 实时状态指示灯 -->
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2.5">
+          <div class="flex flex-wrap gap-2">
+            <button onclick="injectBurstWrite()" class="rounded-lg border border-accentCoral/60 bg-accentCoral/20 px-3.5 py-2 font-mono text-xs font-bold text-white shadow transition hover:bg-accentCoral/30 active:scale-95">
+              🔥 注入突发大文件写入（冲击 dirty_ratio）
+            </button>
+            <button onclick="runDropCaches()" class="rounded-lg border border-accentCyan/60 bg-accentCyan/15 px-3.5 py-2 font-mono text-xs font-bold text-accentCyan transition hover:bg-accentCyan/25 active:scale-95">
+              🧹 echo 3 &gt; /proc/sys/vm/drop_caches
+            </button>
+          </div>
+          <span id="m133-state-pill" class="rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald">
+            🟢 正常缓冲：写入流畅
+          </span>
+        </div>
+
+        <!-- Canvas #3 (左区 4%~32% 脏页水位柱 | 缓冲留白 32%~42% | 右区 42%~96% 实时滚动折线图) -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-13-3" class="h-[310px]"></canvas>
+        </div>
+
+        <!-- Part B: 三段状态诊断器 + drop_caches 反馈 + bytes/ratio 互斥提示 -->
+        <div class="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-12">
+          <div id="m133-diag-card" class="rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-3.5 text-xs leading-relaxed text-gray-300 lg:col-span-7">
+            <div id="m133-diag-title" class="mb-1 font-mono font-bold text-accentEmerald">🟢 阶段 1：正常缓冲（脏页 &lt; background_ratio）</div>
+            <p id="m133-diag-body">当前脏页占比安全，仅靠每 5 秒一次的周期性后台回写平稳落盘，前台业务享受内存级极速写入。</p>
+          </div>
+          <div class="rounded-xl border border-borderDark bg-cardDark p-3.5 text-xs leading-relaxed text-gray-300 lg:col-span-5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">📐 百分比 vs 字节参数互斥规则</div>
+            <p class="text-gray-400">
+              除百分比参数外，内核还提供 <span class="font-mono text-white">vm.dirty_background_bytes</span> 与 <span class="font-mono text-white">vm.dirty_bytes</span>。后台阈值和前台阈值各有一对参数；每一对选择比例或字节数，写入其中一个会使对应的另一个归零。
+            </p>
+            <p id="m133-drop-note" aria-live="polite" class="mt-2 text-xs text-accentCyan"></p>
+          </div>
+        </div>
+      </div>
+
+      <!-- 随堂实验任务 3 -->
+      <div id="mission-3-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">3</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #3：触发前台写限速并实操调优 / 清理缓存</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请点击「<strong>🔥 注入突发大文件写入</strong>」让脏页突破 <span class="font-mono text-accentCoral">dirty_ratio</span> 触发一次前台限速（🔴），再执行「<strong>🧹 drop_caches</strong>」或调低 <span class="font-mono text-accentGold">dirty_background_ratio</span>！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m3-step-a" class="text-gray-400">○ ① 触发一次前台写限速（🔴 超 dirty_ratio）</span>
+              <span id="m3-step-b" class="text-gray-400">○ ② 执行 drop_caches 或调低 dirty_background_ratio</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-3-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 13.4: 章末实战 CLI、完整源码库、5 题测验与 12 条总结矩阵         -->
+    <!-- =================================================================== -->
+    <section id="sec-13-4" class="scroll-mt-20 space-y-6 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div>
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentCyan/15 px-2 py-0.5 font-mono text-xs font-bold text-accentCyan">MODULE 13.4</span>
+          <span class="font-mono text-xs text-gray-400">CLI 排障 · 代码清单 6-2 ~ 6-3 · 5 题测验 · 第四篇收官总结</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">离线 Linux 排障终端、完整源码库与随堂测验</h2>
+      </div>
+
+      <!-- Part A: 离线排障 CLI 终端模拟器 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div id="sec-13-5" class="scroll-mt-20 mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part A · 离线 Linux Page Cache 排障终端（点击查看示例输出）</h3>
+          <span class="font-mono text-xs text-gray-500">ubuntu@how-linux-works:~/ch06$</span>
+        </div>
+        <div class="mb-3 flex flex-wrap gap-2">
+          <button onclick="runCliCmd('readtwice')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentEmerald transition hover:border-accentEmerald">
+            $ ./read-twice.sh
+          </button>
+          <button onclick="runCliCmd('sarb')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentViolet transition hover:border-accentViolet">
+            $ sar -B 1 (页面调入/调出)
+          </button>
+          <button onclick="runCliCmd('sard')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentGold transition hover:border-accentGold">
+            $ sar -d -p 1 (sda 扇区与 %util)
+          </button>
+          <button onclick="runCliCmd('sysctl_drop')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentCyan transition hover:border-accentCyan">
+            $ sysctl vm.dirty* &amp;&amp; drop_caches
+          </button>
+        </div>
+        <div class="rounded-xl border border-borderDark bg-termDark p-4 font-mono text-xs leading-relaxed">
+          <pre id="cli-output" class="overflow-x-auto whitespace-pre-wrap text-gray-200"></pre>
+          <div id="cli-explain" class="mt-3 border-t border-borderDark/80 pt-2.5 text-accentGold"></div>
+        </div>
+      </div>
+
+      <!-- Part B: 多标签完整代码库 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part B · 改编自代码清单 6-2、6-3 的脚本与 O_SYNC 写入实验</h3>
+          <button id="copy-code-btn" onclick="copyCurrentCode()" class="rounded-lg border border-accentCyan/40 bg-accentCyan/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/20">
+            📋 一键复制代码
+          </button>
+        </div>
+
+        <div class="flex flex-wrap rounded-t-lg border-b border-borderDark bg-termDark/70">
+          <button onclick="switchCodeTab('read_twice_sh')" id="code-tab-read_twice_sh" class="code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition">
+            read-twice.sh
+          </button>
+          <button onclick="switchCodeTab('write_sh')" id="code-tab-write_sh" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            write.sh
+          </button>
+          <button onclick="switchCodeTab('osync_c')" id="code-tab-osync_c" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            osync_vs_buffered.c
+          </button>
+        </div>
+        <div class="overflow-x-auto rounded-b-lg border border-t-0 border-borderDark bg-termDark p-4">
+          <pre class="font-mono text-xs leading-relaxed text-gray-200"><code id="code-display"></code></pre>
+        </div>
+      </div>
+
+      <!-- Part C: 5 题互动测验 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4 sm:p-5">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part C · 5 题随堂互动测验（第四篇收官检验）</h3>
+            <p class="text-xs text-gray-400">涵盖 free/sar -B/sar -d -p 读表排障、O_SYNC 断电、dirty 双阈值、%iowait 避坑与 drop_caches</p>
+          </div>
+          <div id="quiz-score-badge" class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-3.5 py-1 font-mono text-xs font-bold text-accentCyan">
+            得分: 0 / 5
+          </div>
+        </div>
+        <div id="quiz-container" class="space-y-4"></div>
+      </div>
+
+      <!-- Part D: 12 条核心要点总结矩阵 -->
+      <div>
+        <h3 class="mb-3 text-sm font-bold text-white">Part D · L13 核心要点速查矩阵（12 条 · 第四篇收官）</h3>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">01 · Page Cache 的核心使命</div>
+            <p class="text-xs text-gray-400">以页为单位把外部存储器的文件数据缓存在内核内存中，填平内存与外存间数个数量级的速度差。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">02 · 跨进程共享与样机热读结果</div>
+            <p class="text-xs text-gray-400">不同进程读取同一文件时可复用已缓存的数据。二次读取 1 GB 文件直接命中内存，耗时从 2.00s 骤降至 0.10s。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">03 · 缓存写入脏页与 约 8.5× 提速</div>
+            <p class="text-xs text-gray-400">样机上，普通写入在 0.30s 后返回，直接 I/O 写用时 2.56s。普通写入可以推迟回写。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">04 · 断电丢脏页与 O_SYNC 护盾</div>
+            <p class="text-xs text-gray-400">未回写脏页在强制断电时会直接丢失；在 open() 中指定 O_SYNC 要求 write() 成功返回时，本次写入已满足同步持久化要求。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">05 · Page Cache vs Buffer Cache</div>
+            <p class="text-xs text-gray-400">文件内容通常进入页缓存；块缓冲也用于管理块设备数据和文件系统元数据。free 的 buff/cache 是多种缓存的合计。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">06 · 回收干净页与脏页</div>
+            <p class="text-xs text-gray-400">干净文件页回收后可从磁盘重读；有待保留的脏数据通常要先回写。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">07 · dirty_writeback_centisecs</div>
+            <p class="text-xs text-gray-400">以厘秒控制后台检查老脏页的间隔。500 表示 5 秒；设为 0 后，达到脏页阈值或显式同步仍可触发回写。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">08 · 后台回写与前台限速</div>
+            <p class="text-xs text-gray-400">达到后台阈值开始后台回写；达到较高的 dirty_ratio 后，持续产生脏页的写入者会受回写速度限制。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">09 · drop_caches 压测利器</div>
+            <p class="text-xs text-gray-400">往 /proc/sys/vm/drop_caches 写入 3 会回收可释放的干净页缓存和目录项、inode 等对象，脏页仍保留，用于基准测试对比冷/热缓存效果。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">10 · sar -B 与 sar -d -p 联查</div>
+            <p class="text-xs text-gray-400">sar -B 观测 pgpgin/s 与 pgpgout/s；sar -d -p 按 512B 扇区观测 rd_sec/s、wr_sec/s 与设备 %util。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">11 · 区分 %util 与 %iowait</div>
+            <p class="text-xs text-gray-400">%util 看设备忙时，%iowait 看 CPU 等待 I/O 时的空闲时间。排查瓶颈时要同时看设备吞吐量和请求延迟。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">12 · 第四篇存储层次圆满收官</div>
+            <p class="text-xs text-gray-400">L11 CPU 缓存 → L12 TLB 与超线程 → L13 Page Cache 调优，下一篇正式开启第五篇「文件系统与外部存储器」！</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- 页脚 (Footer)                                                         -->
+  <!-- ===================================================================== -->
+  <footer class="border-t border-borderDark bg-panelDark/50 py-8 text-center">
+    <div class="mx-auto max-w-6xl px-4">
+      <div class="font-mono text-xs font-semibold text-accentCyan">
+        《How Linux Works》L13：内核 Page Cache、脏页回写与调优 · 3Blue1Brown 工程美学标准
+      </div>
+      <p class="mt-1.5 text-xs text-gray-500">
+        第四篇「存储层次与缓存加速」收官讲（原书 6.8 ~ 6.14 节） · 下一讲：L14 文件系统结构、元数据与设备文件
+      </p>
+    </div>
+  </footer>
+
+  <!-- ===================================================================== -->
+  <!-- 核心交互与高分屏 Retina Canvas 引擎脚本                                 -->
+  <!-- ===================================================================== -->
+  <script>
+    // =========================================================================
+    // 0. 通用工具函数：High-DPI Canvas 初始化 & 兼容圆角矩形 & 箭头
+    // =========================================================================
+    function setupCanvas(canvas) {
+      if (!canvas) return null;
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      const width = Math.max(rect.width || 600, 280);
+      const height = rect.height || 300;
+      const pixelsWide = Math.round(width * dpr);
+      const pixelsHigh = Math.round(height * dpr);
+      if (canvas.width !== pixelsWide) canvas.width = pixelsWide;
+      if (canvas.height !== pixelsHigh) canvas.height = pixelsHigh;
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.scale(dpr, dpr);
+      return { ctx, width, height };
+    }
+
+    function drawRoundedRect(ctx, x, y, w, h, r) {
+      const radius = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.lineTo(x + w - radius, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+      ctx.lineTo(x + w, y + h - radius);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+      ctx.lineTo(x + radius, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+      ctx.lineTo(x, y + radius);
+      ctx.quadraticCurveTo(x, y, x + radius, y);
+      ctx.closePath();
+    }
+
+    function drawArrow(ctx, x1, y1, x2, y2, color, lw) {
+      const headLen = 8;
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = lw || 1.8;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
+      ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // =========================================================================
+    // 全局 3 项随堂实验任务状态管理
+    // =========================================================================
+    const missions = {
+      m1Read1: false,
+      m1Read2: false,
+      m1BufWrite: false,
+      m1Done: false,
+      m2AsyncLost: false,
+      m2SyncSafe: false,
+      m2Done: false,
+      m3BlockedHit: false,
+      m3TunedOrDrop: false,
+      m3Done: false
+    };
+
+    function updateMissionUI() {
+      // Mission 1
+      if (missions.m1Read1) {
+        const el = document.getElementById('m1-step-a');
+        el.textContent = '✅ ① 已体验首次冷读 (2.002s, sda 忙)';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m1Read2) {
+        const el = document.getElementById('m1-step-b');
+        el.textContent = '✅ ② 已体验二次热读 (0.100s, 磁盘 0 访问)';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m1BufWrite) {
+        const el = document.getElementById('m1-step-c');
+        el.textContent = '✅ ③ 已体验缓存写脏页 (0.302s, 允许延后回写)';
+        el.className = 'text-accentEmerald';
+      }
+      const m1Cnt = (missions.m1Read1 ? 1 : 0) + (missions.m1Read2 ? 1 : 0) + (missions.m1BufWrite ? 1 : 0);
+      const b1 = document.getElementById('mission-1-badge');
+      const c1 = document.getElementById('mission-1-card');
+      if (m1Cnt === 3) {
+        missions.m1Done = true;
+        b1.textContent = '✅ 任务 1 通关';
+        b1.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c1.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b1.textContent = '进行中 (' + m1Cnt + '/3)';
+      }
+
+      // Mission 2
+      if (missions.m2AsyncLost) {
+        const el = document.getElementById('m2-step-a');
+        el.textContent = '✅ ① 默认异步模式：已触发断电脏页丢失';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m2SyncSafe) {
+        const el = document.getElementById('m2-step-b');
+        el.textContent = '✅ ② O_SYNC 模式：已验证断电 0 丢失';
+        el.className = 'text-accentEmerald';
+      }
+      const m2Cnt = (missions.m2AsyncLost ? 1 : 0) + (missions.m2SyncSafe ? 1 : 0);
+      const b2 = document.getElementById('mission-2-badge');
+      const c2 = document.getElementById('mission-2-card');
+      if (m2Cnt === 2) {
+        missions.m2Done = true;
+        b2.textContent = '✅ 任务 2 通关';
+        b2.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c2.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b2.textContent = '进行中 (' + m2Cnt + '/2)';
+      }
+
+      // Mission 3
+      if (missions.m3BlockedHit) {
+        const el = document.getElementById('m3-step-a');
+        el.textContent = '✅ ① 已触发前台写限速（🔴 超 dirty_ratio）';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m3TunedOrDrop) {
+        const el = document.getElementById('m3-step-b');
+        el.textContent = '✅ ② 已执行 drop_caches 或调优回写阈值';
+        el.className = 'text-accentEmerald';
+      }
+      const m3Cnt = (missions.m3BlockedHit ? 1 : 0) + (missions.m3TunedOrDrop ? 1 : 0);
+      const b3 = document.getElementById('mission-3-badge');
+      const c3 = document.getElementById('mission-3-card');
+      if (m3Cnt === 2) {
+        missions.m3Done = true;
+        b3.textContent = '✅ 任务 3 通关';
+        b3.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c3.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b3.textContent = '进行中 (' + m3Cnt + '/2)';
+      }
+
+      // Header Pill
+      const total = (missions.m1Done ? 1 : 0) + (missions.m2Done ? 1 : 0) + (missions.m3Done ? 1 : 0);
+      const pill = document.getElementById('header-mission-pill');
+      const dot = document.getElementById('header-mission-dot');
+      const txt = document.getElementById('header-mission-text');
+      txt.textContent = '实验任务: ' + total + ' / 3';
+      if (total === 3) {
+        pill.className = 'flex items-center gap-1.5 rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald glow-emerald transition-all duration-300';
+        dot.className = 'h-2 w-2 rounded-full bg-accentEmerald';
+      }
+    }
+
+    // =========================================================================
+    // MODULE 13.1: Page Cache 读写剧场 (Canvas #1) & 联动仪表盘
+    // =========================================================================
+    let m131Mode = 'read1'; // 'read1' | 'read2' | 'direct' | 'bufwrite'
+    let m131Phase = 0;
+
+    const m131Meta = {
+      read1: {
+        desc: '① [首次冷读 1GB · cat testfile >/dev/null]：数据不在缓存中！内核先从外存读入 Page Cache 并在管理表登记，再复制到进程内存。耗时 2.002s（其中 sys 是内核 CPU 时间，0.468s），buff/cache 暴涨 +1GB！',
+        delta: 'buff/cache +1.0 GB',
+        cacheW: '4.03%',
+        cacheTxt: 'buff/cache: 1,319 MiB',
+        freeTxt: 'free: 30.5 GiB',
+        time: '2.002 s', timeCls: 'text-accentCoral',
+        speed: '内核 CPU 时间 0.468 s',
+        sarb: '读入约 1 GiB（累计）', sarbCls: 'text-accentGold',
+        sard: 'rd 1.0 GB', sardCls: 'text-accentCoral',
+        util: '100.0%', utilCls: 'text-accentCoral', utilSub: '采样期间设备一直忙'
+      },
+      read2: {
+        desc: '② [二次热读 1GB · Page Cache 命中!]：testfile 已驻留内核 Page Cache！直接内存拷贝给进程（跨进程共享），耗时骤降至 0.100s（提速 20×！），本文件的数据无需再从设备读取。',
+        delta: 'buff/cache 不变 (命中)',
+        cacheW: '4.03%',
+        cacheTxt: 'buff/cache: 1,319 MiB',
+        freeTxt: 'free: 30.5 GiB',
+        time: '0.100 s', timeCls: 'text-accentEmerald',
+        speed: '约为首次读取速度的 20 倍',
+        sarb: '几乎无调入', sarbCls: 'text-accentEmerald',
+        sard: 'rd_sec/s = 0', sardCls: 'text-accentEmerald',
+        util: '0.0%', utilCls: 'text-accentEmerald', utilSub: '本文件无需再次读盘'
+      },
+      direct: {
+        desc: '③ [直接 I/O 写 oflag=direct · 绕过 Page Cache]：dd 通过直接 I/O 写入 1 GiB，绕过了页缓存。样机耗时 2.561s（吞吐 419 MB/s）。O_DIRECT 本身不保证断电持久性。',
+        delta: 'buff/cache 无增长',
+        cacheW: '0.90%',
+        cacheTxt: 'buff/cache: 295 MiB',
+        freeTxt: 'free: 31.5 GiB',
+        time: '2.561 s', timeCls: 'text-accentCoral',
+        speed: '419 MB/s (直接 I/O)',
+        sarb: '写出约 1 GiB（累计）', sarbCls: 'text-accentCoral',
+        sard: 'wr 1.0 GB', sardCls: 'text-accentCoral',
+        util: '79.0%', utilCls: 'text-accentCoral', utilSub: '设备处理写请求'
+      },
+      bufwrite: {
+        desc: '④ [缓冲写入]：本例写入 1 GiB 耗时 0.302s，计到写入返回为止。未回写的更改留在页缓存中；内核可在写入期间或之后回写。图中选取尚未回写的时刻。',
+        delta: '新增 +1.0 GB 脏页',
+        cacheW: '4.03%',
+        cacheTxt: 'buff/cache: 1,319 MiB（含脏页）',
+        freeTxt: 'free: 30.5 GiB',
+        time: '0.302 s', timeCls: 'text-accentEmerald',
+        speed: '3.6 GB/s (提速 约 8.5×!)',
+        sarb: '此样本未见调出', sarbCls: 'text-accentEmerald',
+        sard: 'wr_sec/s = 0', sardCls: 'text-accentEmerald',
+        util: '0.0%', utilCls: 'text-accentEmerald', utilSub: '后台稍后异步刷盘'
+      }
+    };
+
+    function setM131Mode(mode, countVisit = true) {
+      m131Mode = mode;
+      m131Phase = 0;
+      ['read1', 'read2', 'direct', 'bufwrite'].forEach(function (k) {
+        const b = document.getElementById('m131-btn-' + k);
+        if (k === mode) b.className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-2 font-mono text-xs font-semibold transition';
+        else b.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan/50';
+      });
+
+      const d = m131Meta[mode];
+      document.getElementById('m131-desc-bar').textContent = d.desc;
+      document.getElementById('m131-free-delta').textContent = d.delta;
+      document.getElementById('m131-cache-bar').style.width = d.cacheW;
+      document.getElementById('m131-cache-txt').textContent = d.cacheTxt;
+      document.getElementById('m131-free-txt').textContent = d.freeTxt;
+
+      const tEl = document.getElementById('m131-kpi-time');
+      tEl.textContent = d.time;
+      tEl.className = 'mt-1 text-base font-bold ' + d.timeCls;
+      document.getElementById('m131-kpi-speed').textContent = d.speed;
+
+      const sb = document.getElementById('m131-kpi-sarb');
+      sb.textContent = d.sarb;
+      sb.className = 'mt-1 text-base font-bold ' + d.sarbCls;
+
+      const sd = document.getElementById('m131-kpi-sard');
+      sd.textContent = d.sard;
+      sd.className = 'mt-1 text-base font-bold ' + d.sardCls;
+
+      const ut = document.getElementById('m131-kpi-util');
+      ut.textContent = d.util;
+      ut.className = 'mt-1 text-base font-bold ' + d.utilCls;
+      document.getElementById('m131-kpi-util-sub').textContent = d.utilSub;
+
+      if (countVisit && mode === 'read1') missions.m1Read1 = true;
+      if (countVisit && mode === 'read2') missions.m1Read2 = true;
+      if (countVisit && mode === 'bufwrite') missions.m1BufWrite = true;
+      updateMissionUI();
+      drawCanvas131();
+    }
+
+    function drawCanvas131() {
+      const canvas = document.getElementById('canvas-13-1');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      // 三区严格留白：左外存 3%~24% | 留白 24%~31% | 中内核 Page Cache 31%~69% | 留白 69%~76% | 右用户进程 76%~97%
+      const lX = w * 0.03, lW = w * 0.21;
+      const mX = w * 0.31, mW = w * 0.38;
+      const rX = w * 0.76, rW = w * 0.21;
+
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#f0b429'; ctx.fillText('外部存储器 (磁盘 sda)', lX + lW / 2, 22);
+      ctx.fillStyle = '#c084fc'; ctx.fillText('内核内存：Page Cache + 管理表', mX + mW / 2, 22);
+      ctx.fillStyle = '#58c4dd'; ctx.fillText('用户进程内存', rX + rW / 2, 22);
+
+      // 1. 左区：外部存储器文件 A
+      const diskActive = (m131Mode === 'read1' || m131Mode === 'direct');
+      drawRoundedRect(ctx, lX, 46, lW, 250, 10);
+      ctx.fillStyle = diskActive ? 'rgba(255,107,107,0.10)' : '#0f1622';
+      ctx.fill();
+      ctx.strokeStyle = diskActive ? '#ff6b6b' : '#233044';
+      ctx.lineWidth = diskActive ? 2 : 1.3;
+      ctx.stroke();
+
+      drawRoundedRect(ctx, lX + 12, 82, lW - 24, 92, 7);
+      ctx.fillStyle = '#141b26'; ctx.fill();
+      ctx.strokeStyle = '#f0b429'; ctx.lineWidth = 1.4; ctx.stroke();
+      ctx.fillStyle = '#ffffff'; ctx.font = '700 12px "JetBrains Mono", monospace';
+      ctx.fillText('testfile (1 GB)', lX + lW / 2, 114);
+      ctx.fillStyle = '#f0b429'; ctx.font = '700 12px "JetBrains Mono", monospace';
+      ctx.fillText(m131Mode === 'direct' ? '新数据 ×××' : '数据 ○○○', lX + lW / 2, 144);
+
+      ctx.fillStyle = diskActive ? '#ff6b6b' : '#4ade80';
+      ctx.font = '700 10.5px "JetBrains Mono", monospace';
+      ctx.fillText(diskActive ? '🔥 磁盘 I/O 繁忙' : '❄️ 本例此刻无数据 I/O', lX + lW / 2, 224);
+      ctx.fillStyle = '#64748b'; ctx.font = '10px Inter, sans-serif';
+      ctx.fillText(m131Mode === 'bufwrite' ? '(稍后后台异步刷盘)' : '偏移 0 ~ 1GB', lX + lW / 2, 248);
+
+      // 2. 中区：内核内存 (上：Page Cache 页块 | 下：管理表)
+      const isBypass = (m131Mode === 'direct');
+      const isDirty = (m131Mode === 'bufwrite');
+      drawRoundedRect(ctx, mX, 46, mW, 250, 10);
+      ctx.fillStyle = isBypass ? 'rgba(15,22,34,0.5)' : 'rgba(192,132,252,0.08)';
+      ctx.fill();
+      ctx.strokeStyle = isBypass ? '#334155' : (isDirty ? '#f0b429' : '#c084fc');
+      ctx.lineWidth = isBypass ? 1.2 : 1.8;
+      ctx.stroke();
+
+      // Page Cache 页块
+      drawRoundedRect(ctx, mX + 14, 62, mW - 28, 78, 7);
+      if (isBypass) {
+        ctx.fillStyle = '#070a0f'; ctx.strokeStyle = '#334155'; ctx.setLineDash([4, 3]);
+      } else if (isDirty) {
+        ctx.fillStyle = 'rgba(240,180,41,0.22)'; ctx.strokeStyle = '#f0b429';
+      } else {
+        ctx.fillStyle = 'rgba(74,222,128,0.18)'; ctx.strokeStyle = '#4ade80';
+      }
+      ctx.fill(); ctx.lineWidth = 1.8; ctx.stroke(); ctx.setLineDash([]);
+
+      ctx.fillStyle = isBypass ? '#64748b' : '#ffffff';
+      ctx.font = '700 12px "JetBrains Mono", monospace';
+      ctx.fillText(isBypass ? 'Page Cache（本次已绕过）' : 'Page Cache 页块 (200~300)', mX + mW / 2, 90);
+      ctx.fillStyle = isBypass ? '#475569' : (isDirty ? '#f0b429' : '#4ade80');
+      ctx.font = '700 12px "JetBrains Mono", monospace';
+      ctx.fillText(
+        isBypass ? 'oflag=direct 直通外存' : (isDirty ? '新数据 ×××  [● DIRTY 脏页]' : '缓存数据 ○○○  [○ 干净页]'),
+        mX + mW / 2,
+        118
+      );
+
+      // 内核管理表（文件名 | 偏移 | 内存地址 | 脏标记）
+      const tblY = 158;
+      drawRoundedRect(ctx, mX + 14, tblY, mW - 28, 120, 7);
+      ctx.fillStyle = '#070a0f'; ctx.fill();
+      ctx.strokeStyle = '#233044'; ctx.lineWidth = 1.2; ctx.stroke();
+
+      ctx.fillStyle = '#c084fc'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+      ctx.fillText('Page Cache 管理区域（原书图 6-13 / 6-15）', mX + mW / 2, tblY + 20);
+
+      // 表头
+      const cols = [0.16, 0.40, 0.66, 0.88];
+      const hdrs = ['文件名', '偏移量', '内存地址', '脏标记'];
+      ctx.fillStyle = '#64748b'; ctx.font = '600 9.5px "JetBrains Mono", monospace';
+      hdrs.forEach(function (hd, i) {
+        ctx.fillText(hd, mX + 14 + (mW - 28) * cols[i], tblY + 46);
+      });
+
+      ctx.strokeStyle = '#1f2b3d'; ctx.beginPath();
+      ctx.moveTo(mX + 22, tblY + 56); ctx.lineTo(mX + mW - 22, tblY + 56); ctx.stroke();
+
+      if (!isBypass) {
+        const vals = ['testfile', '0~1GB', '200~300', isDirty ? '○ (脏)' : '—'];
+        vals.forEach(function (vl, i) {
+          ctx.fillStyle = (i === 3 && isDirty) ? '#f0b429' : '#e2e8f0';
+          ctx.font = (i === 3 && isDirty ? '700 ' : '600 ') + '10.5px "JetBrains Mono", monospace';
+          ctx.fillText(vl, mX + 14 + (mW - 28) * cols[i], tblY + 80);
+        });
+        ctx.fillStyle = '#9ca3af'; ctx.font = '10px Inter, sans-serif';
+        ctx.fillText(m131Mode === 'read2' ? '⚡ 命中索引！免磁盘直接返回' : (isDirty ? '存在差异：内核稍后后台回写' : '驻留期间再读可命中'), mX + mW / 2, tblY + 106);
+      } else {
+        ctx.fillStyle = '#64748b'; ctx.font = '10.5px Inter, sans-serif';
+        ctx.fillText('未登记任何缓存条目', mX + mW / 2, tblY + 84);
+      }
+
+      // 3. 右区：用户进程内存
+      drawRoundedRect(ctx, rX, 46, rW, 250, 10);
+      ctx.fillStyle = 'rgba(88,196,221,0.08)'; ctx.fill();
+      ctx.strokeStyle = '#58c4dd'; ctx.lineWidth = 1.6; ctx.stroke();
+
+      drawRoundedRect(ctx, rX + 12, 82, rW - 24, 92, 7);
+      ctx.fillStyle = '#141b26'; ctx.fill();
+      ctx.strokeStyle = '#58c4dd'; ctx.stroke();
+      ctx.fillStyle = '#ffffff'; ctx.font = '700 12px "JetBrains Mono", monospace';
+      ctx.fillText(m131Mode === 'read1' || m131Mode === 'read2' ? 'cat 进程' : 'dd 进程', rX + rW / 2, 114);
+      ctx.fillStyle = '#58c4dd'; ctx.font = '700 12px "JetBrains Mono", monospace';
+      ctx.fillText(m131Mode === 'read1' || m131Mode === 'read2' ? '接收 ○○○' : '写入 ×××', rX + rW / 2, 144);
+
+      ctx.fillStyle = '#9ca3af'; ctx.font = '10.5px Inter, sans-serif';
+      ctx.fillText(m131Mode === 'read2' ? '⚡ 0.100s 极速完成' : (m131Mode === 'bufwrite' ? '⚡ 0.302s 立即返回' : '🐢 阻塞等待磁盘...'), rX + rW / 2, 224);
+
+      // 4. 箭头与流动粒子动画
+      const p = (m131Phase % 100) / 100;
+      const midY = 104;
+
+      if (m131Mode === 'read1') {
+        drawArrow(ctx, lX + lW + 4, midY, mX - 4, midY, '#ff6b6b', 2.2);
+        drawArrow(ctx, mX + mW + 4, midY, rX - 4, midY, '#58c4dd', 2.2);
+        const px = p < 0.65 ? (lX + lW + (mX - lX - lW) * (p / 0.65)) : (mX + mW + (rX - mX - mW) * ((p - 0.65) / 0.35));
+        ctx.save(); ctx.beginPath(); ctx.arc(px, midY, 5.5, 0, Math.PI * 2);
+        ctx.fillStyle = p < 0.65 ? '#ff6b6b' : '#58c4dd'; ctx.shadowColor = ctx.fillStyle; ctx.shadowBlur = 12; ctx.fill(); ctx.restore();
+      } else if (m131Mode === 'read2') {
+        drawArrow(ctx, mX + mW + 4, midY, rX - 4, midY, '#4ade80', 2.8);
+        const px = mX + mW + (rX - mX - mW) * p;
+        ctx.save(); ctx.beginPath(); ctx.arc(px, midY, 6, 0, Math.PI * 2);
+        ctx.fillStyle = '#4ade80'; ctx.shadowColor = '#4ade80'; ctx.shadowBlur = 14; ctx.fill(); ctx.restore();
+      } else if (m131Mode === 'bufwrite') {
+        drawArrow(ctx, rX - 4, midY, mX + mW + 4, midY, '#f0b429', 2.6);
+        const px = rX - (rX - mX - mW) * p;
+        ctx.save(); ctx.beginPath(); ctx.arc(px, midY, 6, 0, Math.PI * 2);
+        ctx.fillStyle = '#f0b429'; ctx.shadowColor = '#f0b429'; ctx.shadowBlur = 14; ctx.fill(); ctx.restore();
+      } else {
+        // 直写：底部绕过弧线直达磁盘
+        ctx.save();
+        ctx.strokeStyle = '#ff6b6b'; ctx.lineWidth = 2.4; ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.moveTo(rX + rW / 2, 298);
+        ctx.quadraticCurveTo(w / 2, 336, lX + lW / 2, 298);
+        ctx.stroke();
+        ctx.restore();
+        const t = p;
+        const px = (1 - t) * (1 - t) * (rX + rW / 2) + 2 * (1 - t) * t * (w / 2) + t * t * (lX + lW / 2);
+        const py = (1 - t) * (1 - t) * 298 + 2 * (1 - t) * t * 336 + t * t * 298;
+        ctx.save(); ctx.beginPath(); ctx.arc(px, py, 5.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#ff6b6b'; ctx.shadowColor = '#ff6b6b'; ctx.shadowBlur = 12; ctx.fill(); ctx.restore();
+        ctx.fillStyle = '#ff6b6b'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+        ctx.fillText('oflag=direct 绕过 Page Cache 直接写设备 (2.561s)', w / 2, 326);
+      }
+    }
+
+    // =========================================================================
+    // MODULE 13.2: 脏页断电故障注入 vs O_SYNC 同步写入沙盒 (Canvas #2)
+    // =========================================================================
+    let m132Mode = 'async'; // 'async' | 'osync'
+    let m132OrdersWritten = 0; // 0 or 3
+    let m132PowerCut = false;
+    let m132DiskSaved = false;
+    let m132Blink = 0;
+
+    function setM132Mode(mode) {
+      if (mode !== m132Mode) {
+        m132OrdersWritten = 0;
+        m132DiskSaved = false;
+        m132PowerCut = false;
+      }
+      m132Mode = mode;
+      const bA = document.getElementById('m132-mode-async');
+      const bS = document.getElementById('m132-mode-sync');
+      if (mode === 'async') {
+        bA.className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-2 text-xs font-semibold transition';
+        bS.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentEmerald/60';
+      } else {
+        bA.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentCyan/60';
+        bS.className = 'rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3 py-2 text-xs font-bold text-accentEmerald transition';
+      }
+      updateM132Verdict();
+      drawCanvas132();
+    }
+
+    function writeM132Orders() {
+      if (m132PowerCut || m132OrdersWritten || m132DiskSaved) return;
+      m132DiskSaved = m132Mode === 'osync';
+      m132OrdersWritten = 3;
+      updateM132Verdict();
+      drawCanvas132();
+    }
+
+    function pullPowerPlug() {
+      if (m132PowerCut || !m132OrdersWritten) return;
+      m132PowerCut = true;
+      if (m132Mode === 'async') missions.m2AsyncLost = true;
+      else missions.m2SyncSafe = true;
+      updateMissionUI();
+      updateM132Verdict();
+      drawCanvas132();
+    }
+
+    function resetM132Sandbox() {
+      if (!m132PowerCut) return;
+      m132OrdersWritten = 0;
+      m132PowerCut = false;
+      updateM132Verdict();
+      drawCanvas132();
+    }
+
+    function updateM132Verdict() {
+      document.getElementById('m132-write').disabled = m132PowerCut || !!m132OrdersWritten || m132DiskSaved;
+      document.getElementById('m132-cut').disabled = m132PowerCut || !m132OrdersWritten;
+      document.getElementById('m132-reboot').disabled = !m132PowerCut;
+      const box = document.getElementById('m132-verdict');
+      if (!m132PowerCut && !m132OrdersWritten && m132DiskSaved) {
+        box.textContent = '重新通电后，磁盘上的三笔记录仍可读取。切换模式可开始新一轮实验。';
+        return;
+      }
+      if (!m132PowerCut && m132OrdersWritten === 0) {
+        box.className = 'mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300';
+        box.textContent = m132Mode === 'async'
+          ? '// 当前模式：默认异步缓存写。请先点击「📝 写入 3 笔订单数据」，再点击「⚡ 突然拔掉电源！」'
+          : '// 当前模式：open(..., O_SYNC) 同步写。请点击「📝 写入 3 笔订单数据」，再点击「⚡ 突然拔掉电源！」';
+      } else if (!m132PowerCut && m132OrdersWritten > 0) {
+        if (m132Mode === 'async') {
+          box.className = 'mt-3 rounded-lg border border-accentGold/40 bg-accentGold/10 p-3 font-mono text-xs leading-relaxed text-amber-100';
+          box.textContent = '📝 3 笔订单 (#101, #102, #103) 已写入页缓存并标为脏页，本场景在后台回写前暂停，磁盘中仍是旧数据！现在试试「⚡ 突然拔掉电源！」';
+        } else {
+          box.className = 'mt-3 rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-3 font-mono text-xs leading-relaxed text-emerald-100';
+          box.textContent = '🔒 [O_SYNC 生效] 每调用一次 write()，内核会等待该笔写入持久化后才返回成功。三笔订单现已保存。现在试试「⚡ 突然拔掉电源！」';
+        }
+      } else {
+        if (m132Mode === 'async') {
+          box.className = 'mt-3 rounded-lg border border-accentCoral/60 bg-accentCoral/15 p-3 font-mono text-xs font-bold leading-relaxed text-red-200';
+          box.textContent = '💥 [断电事故！数据丢失!] 内存掉电瞬间清空，Page Cache 中未回写的 3 笔金色脏页 (#101~#103) 彻底蒸发！重启后磁盘上依然只有旧数据！';
+        } else {
+          box.className = 'mt-3 rounded-lg border border-accentEmerald/60 bg-accentEmerald/15 p-3 font-mono text-xs font-bold leading-relaxed text-emerald-200';
+          box.textContent = '✅ [断电零丢失！] 虽然内存掉电清空，但 O_SYNC 已保证每笔返回成功的订单都提前同步落盘！重启后 3 笔订单 (#101~#103) 完好无损。';
+        }
+      }
+    }
+
+    function drawCanvas132() {
+      const canvas = document.getElementById('canvas-13-2');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      // 三区清晰留白：左进程 3%~24% | 中内存 Page Cache 33%~64% | 右磁盘 73%~97%
+      const lX = w * 0.03, lW = w * 0.21;
+      const mX = w * 0.33, mW = w * 0.31;
+      const rX = w * 0.73, rW = w * 0.24;
+
+      // 断电背景红闪提示
+      if (m132PowerCut) {
+        ctx.fillStyle = m132Mode === 'async' ? 'rgba(255, 107, 107, 0.06)' : 'rgba(74, 222, 128, 0.05)';
+        ctx.fillRect(0, 0, w, h);
+      }
+
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#58c4dd'; ctx.fillText('业务进程 write()', lX + lW / 2, 22);
+      ctx.fillStyle = m132PowerCut ? '#ff6b6b' : '#c084fc';
+      ctx.fillText(m132PowerCut ? '⚡ 内存已掉电清空！' : '内存 Page Cache (易失)', mX + mW / 2, 22);
+      ctx.fillStyle = '#4ade80'; ctx.fillText('物理磁盘 (非易失持久化)', rX + rW / 2, 22);
+
+      // 1. 左区：业务进程
+      drawRoundedRect(ctx, lX, 46, lW, 226, 10);
+      ctx.fillStyle = m132PowerCut ? '#0a0e14' : '#141b26'; ctx.fill();
+      ctx.strokeStyle = m132PowerCut ? '#334155' : '#58c4dd'; ctx.lineWidth = 1.5; ctx.stroke();
+
+      ctx.fillStyle = m132PowerCut ? '#64748b' : '#ffffff';
+      ctx.font = '700 12px "JetBrains Mono", monospace';
+      ctx.fillText(m132PowerCut ? '电源已断开' : '订单服务进程', lX + lW / 2, 92);
+      ctx.fillStyle = m132Mode === 'osync' ? '#4ade80' : '#f0b429';
+      ctx.font = '600 10.5px "JetBrains Mono", monospace';
+      ctx.fillText(m132Mode === 'osync' ? 'flag: O_SYNC' : 'flag: 默认异步', lX + lW / 2, 124);
+      ctx.fillStyle = '#9ca3af'; ctx.font = '10px Inter, sans-serif';
+      ctx.fillText(m132Mode === 'osync' ? '返回前等待同步完成' : '可在回写前返回', lX + lW / 2, 156);
+
+      // 2. 中区：内存 Page Cache 脏页队列
+      drawRoundedRect(ctx, mX, 46, mW, 226, 10);
+      ctx.fillStyle = m132PowerCut ? 'rgba(255,107,107,0.08)' : '#0f1622'; ctx.fill();
+      ctx.strokeStyle = m132PowerCut ? '#ff6b6b' : '#c084fc';
+      ctx.lineWidth = m132PowerCut ? 2.2 : 1.5; ctx.stroke();
+
+      const orders = ['订单 #101 (¥299)', '订单 #102 (¥580)', '订单 #103 (¥1200)'];
+      const blinkRed = (Math.floor(m132Blink / 15) % 2 === 0);
+
+      for (let i = 0; i < 3; i++) {
+        const oy = 68 + i * 56;
+        drawRoundedRect(ctx, mX + 14, oy, mW - 28, 44, 6);
+        if (m132OrdersWritten === 0) {
+          ctx.fillStyle = '#141b26'; ctx.strokeStyle = '#233044'; ctx.setLineDash([4, 3]);
+          ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
+          ctx.fillStyle = '#475569'; ctx.font = '10.5px "JetBrains Mono", monospace';
+          ctx.fillText('(空页槽)', mX + mW / 2, oy + 26);
+        } else if (m132PowerCut) {
+          if (m132Mode === 'async') {
+            ctx.fillStyle = blinkRed ? 'rgba(255,107,107,0.32)' : 'rgba(255,107,107,0.12)';
+            ctx.strokeStyle = '#ff6b6b'; ctx.setLineDash([4, 3]);
+            ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
+            ctx.fillStyle = '#ff6b6b'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+            ctx.fillText('💥 ' + orders[i] + ' 已蒸发!', mX + mW / 2, oy + 26);
+          } else {
+            ctx.fillStyle = '#070a0f'; ctx.strokeStyle = '#334155';
+            ctx.fill(); ctx.stroke();
+            ctx.fillStyle = '#64748b'; ctx.font = '10px "JetBrains Mono", monospace';
+            ctx.fillText('内存已断电 (磁盘已保存)', mX + mW / 2, oy + 26);
+          }
+        } else {
+          const isDirty = (m132Mode === 'async');
+          ctx.fillStyle = isDirty ? 'rgba(240,180,41,0.22)' : 'rgba(74,222,128,0.18)';
+          ctx.strokeStyle = isDirty ? '#f0b429' : '#4ade80';
+          ctx.lineWidth = 1.6; ctx.fill(); ctx.stroke();
+          ctx.fillStyle = '#ffffff'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+          ctx.fillText(orders[i] + (isDirty ? ' [脏]' : ' [已同步]'), mX + mW / 2, oy + 26);
+        }
+      }
+
+      // 3. 右区：物理磁盘
+      drawRoundedRect(ctx, rX, 46, rW, 226, 10);
+      ctx.fillStyle = '#141b26'; ctx.fill();
+      ctx.strokeStyle = (m132PowerCut && m132Mode === 'async') ? '#ff6b6b' : '#4ade80';
+      ctx.lineWidth = 1.8; ctx.stroke();
+
+      const diskHasNew = m132DiskSaved;
+      for (let i = 0; i < 3; i++) {
+        const oy = 68 + i * 56;
+        drawRoundedRect(ctx, rX + 12, oy, rW - 24, 44, 6);
+        if (diskHasNew) {
+          ctx.fillStyle = 'rgba(74,222,128,0.22)'; ctx.strokeStyle = '#4ade80';
+          ctx.lineWidth = 1.6; ctx.fill(); ctx.stroke();
+          ctx.fillStyle = '#4ade80'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+          ctx.fillText('✅ ' + orders[i], rX + rW / 2, oy + 26);
+        } else {
+          ctx.fillStyle = '#070a0f'; ctx.strokeStyle = '#233044';
+          ctx.fill(); ctx.stroke();
+          ctx.fillStyle = (m132PowerCut && m132Mode === 'async') ? '#ff6b6b' : '#64748b';
+          ctx.font = '600 10px "JetBrains Mono", monospace';
+          ctx.fillText((m132PowerCut && m132Mode === 'async') ? '❌ 缺失 (仍是旧值)' : '旧数据 (未刷盘)', rX + rW / 2, oy + 26);
+        }
+      }
+
+      // 连线
+      if (!m132PowerCut && m132OrdersWritten > 0) {
+        drawArrow(ctx, lX + lW + 4, 158, mX - 4, 158, '#58c4dd', 2.2);
+        if (m132Mode === 'osync') {
+          drawArrow(ctx, mX + mW + 4, 158, rX - 4, 158, '#4ade80', 2.6);
+          ctx.fillStyle = '#4ade80'; ctx.font = '700 10px "JetBrains Mono", monospace';
+          ctx.fillText('O_SYNC 同步落盘', (mX + mW + rX) / 2, 144);
+        } else {
+          ctx.save(); ctx.strokeStyle = '#f0b429'; ctx.setLineDash([4, 4]); ctx.lineWidth = 1.6;
+          ctx.beginPath(); ctx.moveTo(mX + mW + 4, 158); ctx.lineTo(rX - 6, 158); ctx.stroke(); ctx.restore();
+          ctx.fillStyle = '#f0b429'; ctx.font = '600 10px "JetBrains Mono", monospace';
+          ctx.fillText('尚未回写', (mX + mW + rX) / 2, 144);
+        }
+      }
+    }
+
+    // =========================================================================
+    // MODULE 13.3: sysctl 脏页回写调优仪表盘 & drop_caches (Canvas #3)
+    // =========================================================================
+    let m133BgRatio = 10;
+    let m133FgRatio = 20;
+    let m133WbCentisecs = 500;
+    let m133WriteRate = 300; // MiB/s
+    let m133DirtyPct = 4.5; // 脏页占模型可脏化内存的百分比
+    const m133CapacityMiB = 32768;
+    let m133CleanMiB = 1280; // 当前可回收的干净文件缓存
+    let m133WakeTicks = 0;
+    let m133BurstTicks = 0;
+    const m133Hist = [];
+    for (let i = 0; i < 45; i++) m133Hist.push({ dirty: 4.5, tp: 300 });
+
+    function onM133ParamChange() {
+      const previousBg = m133BgRatio;
+      const previousFg = m133FgRatio;
+      m133BgRatio = parseInt(document.getElementById('m133-bg-slider').value, 10);
+      m133FgRatio = parseInt(document.getElementById('m133-fg-slider').value, 10);
+      if (m133FgRatio <= m133BgRatio) {
+        if (m133FgRatio !== previousFg) m133BgRatio = m133FgRatio - 1;
+        else m133FgRatio = m133BgRatio + 1;
+        document.getElementById('m133-bg-slider').value = m133BgRatio;
+        document.getElementById('m133-fg-slider').value = m133FgRatio;
+      }
+      m133WbCentisecs = parseInt(document.getElementById('m133-wb-slider').value, 10);
+      const oldWriteRate = m133WriteRate;
+      m133WriteRate = parseInt(document.getElementById('m133-rate-slider').value, 10);
+
+      if (m133WriteRate !== oldWriteRate) m133BurstTicks = 0;
+      document.getElementById('m133-bg-val').textContent = m133BgRatio + '%';
+      document.getElementById('m133-fg-val').textContent = m133FgRatio + '%';
+      document.getElementById('m133-rate-val').textContent = m133WriteRate + ' MiB/s';
+
+      const wbVal = document.getElementById('m133-wb-val');
+      const wbWarn = document.getElementById('m133-wb-warn');
+      if (m133WbCentisecs === 0) {
+        wbVal.textContent = '0 (关闭周期唤醒)';
+        wbVal.className = 'font-bold text-accentCoral';
+        wbWarn.textContent = '周期唤醒已关闭，阈值回写及显式同步仍可进行。';
+        wbWarn.className = 'mt-0.5 text-[10px] font-bold text-accentCoral';
+      } else {
+        wbVal.textContent = m133WbCentisecs + ' (' + (m133WbCentisecs / 100).toFixed(1) + 's)';
+        wbVal.className = 'font-bold text-accentViolet';
+        wbWarn.textContent = '单位为厘秒，0 关闭周期唤醒';
+        wbWarn.className = 'mt-0.5 text-[10px] text-gray-500';
+      }
+
+      if (missions.m3BlockedHit && m133BgRatio < previousBg) {
+        missions.m3TunedOrDrop = true;
+        updateMissionUI();
+      }
+      refreshM133State();
+    }
+
+    function injectBurstWrite() {
+      // 从积压已形成的瞬间开始，再模拟五秒的突发流量。
+      m133BurstTicks = 5;
+      m133DirtyPct = Math.max(m133DirtyPct, m133FgRatio + 2);
+      m133CleanMiB = Math.min(m133CleanMiB, m133CapacityMiB * (1 - m133DirtyPct / 100));
+      recordM133Sample();
+      refreshM133State();
+    }
+
+    function runDropCaches() {
+      const released = Math.round(m133CleanMiB);
+      m133CleanMiB = 0;
+      document.getElementById('m133-drop-note').textContent = '本次模拟回收了 ' + released + ' MiB 干净文件缓存，脏页仍占 ' + m133DirtyPct.toFixed(1) + '%。实际写入 3 还会回收可释放的目录项和 inode。';
+      if (missions.m3BlockedHit) missions.m3TunedOrDrop = true;
+      updateMissionUI();
+    }
+
+    function m133EffectiveRate() {
+      const demand = m133BurstTicks > 0 ? 1200 : m133WriteRate;
+      return m133DirtyPct >= m133FgRatio ? Math.min(demand, 350) : demand;
+    }
+
+    function refreshM133State() {
+      if (m133DirtyPct >= m133FgRatio && (m133BurstTicks > 0 || m133WriteRate > 350)) missions.m3BlockedHit = true;
+      updateMissionUI();
+      updateM133Diagnostics(m133EffectiveRate());
+      drawCanvas133();
+    }
+
+    function recordM133Sample() {
+      m133Hist.push({ dirty: m133DirtyPct, tp: m133EffectiveRate() });
+      if (m133Hist.length > 45) m133Hist.shift();
+    }
+
+    function stepM133Tick() {
+      m133WakeTicks++;
+      const periodic = m133WbCentisecs > 0 && m133WakeTicks >= m133WbCentisecs / 100;
+      if (periodic || m133WbCentisecs === 0) m133WakeTicks = 0;
+      const dirtyMiB = m133DirtyPct * m133CapacityMiB / 100;
+      const written = m133EffectiveRate();
+      // 每个周期检查点假设有可写回的老脏页；省略实际的页龄队列。
+      const flush = periodic || m133DirtyPct >= m133BgRatio ? Math.min(400, dirtyMiB) : 0;
+      if (m133BurstTicks > 0) m133BurstTicks--;
+      const nextDirtyMiB = dirtyMiB + written - flush;
+      m133CleanMiB = Math.min(m133CleanMiB + flush, m133CapacityMiB - nextDirtyMiB);
+      m133DirtyPct = 100 * nextDirtyMiB / m133CapacityMiB;
+      recordM133Sample();
+      refreshM133State();
+    }
+
+    function updateM133Diagnostics(effTp) {
+      const pill = document.getElementById('m133-state-pill');
+      const card = document.getElementById('m133-diag-card');
+      const title = document.getElementById('m133-diag-title');
+      const body = document.getElementById('m133-diag-body');
+
+      if (m133DirtyPct >= m133FgRatio) {
+        pill.textContent = '🔴 达到前台阈值，请求 ' + (m133BurstTicks > 0 ? 1200 : m133WriteRate) + ' → 实际 ' + Math.round(effTp) + ' MiB/s';
+        pill.className = 'rounded-full border border-accentCoral bg-accentCoral/20 px-3 py-1 font-mono text-xs font-bold text-accentCoral';
+        card.className = 'rounded-xl border border-accentCoral/50 bg-accentCoral/10 p-3.5 text-xs leading-relaxed text-red-100 lg:col-span-7';
+        title.textContent = '🔴 阶段 3：达到前台限速阈值（脏页 ' + m133DirtyPct.toFixed(1) + '% ≥ ' + m133FgRatio + '%）';
+        title.className = 'mb-1 font-mono font-bold text-accentCoral';
+        body.textContent = '本模型将前台写入限制在 350 MiB/s 以内，后台最多写回 400 MiB/s，以便降低脏页水位。突发按钮模拟 5 秒的 1200 MiB/s 写入请求，随后恢复滑块设定。真实系统会调节写入者的速率，部分写入可能等待回写。';
+      } else if (m133DirtyPct >= m133BgRatio) {
+        pill.textContent = '🟡 后台异步回写中（脏页 ' + m133DirtyPct.toFixed(1) + '%）';
+        pill.className = 'rounded-full border border-accentGold/50 bg-accentGold/15 px-3 py-1 font-mono text-xs font-bold text-accentGold';
+        card.className = 'rounded-xl border border-accentGold/40 bg-accentGold/10 p-3.5 text-xs leading-relaxed text-amber-100 lg:col-span-7';
+        title.textContent = '🟡 阶段 2：后台异步回写已唤醒（脏页 ' + m133DirtyPct.toFixed(1) + '% ≥ ' + m133BgRatio + '%）';
+        title.className = 'mb-1 font-mono font-bold text-accentGold';
+        body.textContent = '脏页超过 vm.dirty_background_ratio，内核后台刷盘线程（flush/writeback）正全力将脏页写入磁盘，前台进程暂未阻塞。';
+      } else {
+        pill.textContent = '🟢 正常缓冲：脏页 ' + m133DirtyPct.toFixed(1) + '% | 吞吐 ' + Math.round(effTp) + ' MiB/s';
+        pill.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        card.className = 'rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-3.5 text-xs leading-relaxed text-gray-300 lg:col-span-7';
+        title.textContent = '🟢 阶段 1：正常缓冲（脏页 ' + m133DirtyPct.toFixed(1) + '% < ' + m133BgRatio + '%）';
+        title.className = 'mb-1 font-mono font-bold text-accentEmerald';
+        body.textContent = (m133WbCentisecs === 0 ? '当前关闭周期唤醒。达到后台阈值后仍会启动回写。' : '本模型每 ' + (m133WbCentisecs / 100) + ' 秒检查一次老脏页，前台按设定速率写入。');
+      }
+    }
+
+    function drawCanvas133() {
+      const canvas = document.getElementById('canvas-13-3');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      // 左区 4%~32% 脏页水位柱 | 缓冲 32%~42% | 右区 42%~96% 滚动双折线图
+      const lX = w * 0.04, lW = w * 0.28;
+      const rX = w * 0.44, rW = w * 0.52;
+      const topY = 40, botY = h - 34;
+      const plotH = botY - topY;
+      const maxPct = 45;
+      const yPct = function (p) { return botY - (Math.min(p, maxPct) / maxPct) * plotH; };
+
+      // ---- 1. 左区：32 GB 内存脏页实时水位柱 ----
+      ctx.fillStyle = '#f0b429';
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('① 脏页占可脏化内存的比例', lX + lW / 2, 22);
+
+      const tankX = lX + lW * 0.22;
+      const tankW = lW * 0.56;
+      drawRoundedRect(ctx, tankX, topY, tankW, plotH, 7);
+      ctx.fillStyle = '#0f1622'; ctx.fill();
+      ctx.strokeStyle = '#334663'; ctx.lineWidth = 1.5; ctx.stroke();
+
+      // 填充脏页液位
+      const fillH = Math.max(4, (Math.min(m133DirtyPct, maxPct) / maxPct) * plotH);
+      drawRoundedRect(ctx, tankX + 2, botY - fillH, tankW - 4, fillH - 1, 5);
+      ctx.fillStyle = m133DirtyPct >= m133FgRatio ? 'rgba(255,107,107,0.45)' : (m133DirtyPct >= m133BgRatio ? 'rgba(240,180,41,0.40)' : 'rgba(74,222,128,0.35)');
+      ctx.fill();
+
+      ctx.fillStyle = '#ffffff'; ctx.font = '700 13px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText(m133DirtyPct.toFixed(1) + '%', tankX + tankW / 2, Math.min(botY - 12, botY - fillH / 2 + 4));
+
+      // background_ratio 金色虚线
+      const yBg = yPct(m133BgRatio);
+      ctx.save(); ctx.strokeStyle = '#f0b429'; ctx.setLineDash([4, 3]); ctx.lineWidth = 1.8;
+      ctx.beginPath(); ctx.moveTo(tankX - 10, yBg); ctx.lineTo(tankX + tankW + 10, yBg); ctx.stroke(); ctx.restore();
+      ctx.fillStyle = '#f0b429'; ctx.font = '700 9.5px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+      ctx.fillText('bg ' + m133BgRatio + '%', tankX + tankW + 12, yBg + 3);
+
+      // dirty_ratio 珊瑚红实线
+      const yFg = yPct(m133FgRatio);
+      ctx.strokeStyle = '#ff6b6b'; ctx.lineWidth = 2.2;
+      ctx.beginPath(); ctx.moveTo(tankX - 10, yFg); ctx.lineTo(tankX + tankW + 10, yFg); ctx.stroke();
+      ctx.fillStyle = '#ff6b6b'; ctx.font = '700 9.5px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+      ctx.fillText('max ' + m133FgRatio + '%', tankX + tankW + 12, yFg + 3);
+
+      // 中间分隔竖线
+      ctx.save(); ctx.strokeStyle = '#233044'; ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(w * 0.37, 18); ctx.lineTo(w * 0.37, h - 18); ctx.stroke(); ctx.restore();
+
+      // ---- 2. 右区：实时滚动双折线图 (脏页% 金色 + 写吞吐量 青色) ----
+      ctx.fillStyle = '#58c4dd';
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText('② 实时滚动监控：脏页占比 % (金) · 写入吞吐 MiB/s (青)', rX, 22);
+
+      // 水平网格
+      for (let i = 0; i <= 4; i++) {
+        const y = botY - (i / 4) * plotH;
+        ctx.strokeStyle = '#1f2b3d'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(rX, y); ctx.lineTo(rX + rW, y); ctx.stroke();
+        ctx.fillStyle = '#64748b'; ctx.font = '9.5px "JetBrains Mono", monospace'; ctx.textAlign = 'right';
+        ctx.fillText(Math.round((maxPct / 4) * i) + '%', rX - 6, y + 3);
+      }
+
+      // 红线标注 dirty_ratio
+      ctx.save(); ctx.strokeStyle = 'rgba(255,107,107,0.45)'; ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(rX, yFg); ctx.lineTo(rX + rW, yFg); ctx.stroke(); ctx.restore();
+
+      // 脏页占比曲线 (Gold/Coral)
+      ctx.beginPath();
+      ctx.strokeStyle = '#f0b429';
+      ctx.lineWidth = 2.4;
+      m133Hist.forEach(function (pt, idx) {
+        const x = rX + (idx / (m133Hist.length - 1)) * rW;
+        const y = yPct(pt.dirty);
+        if (idx === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+
+      // 写入吞吐曲线 (Cyan, 满格 1200 MiB/s)
+      ctx.beginPath();
+      ctx.strokeStyle = '#58c4dd';
+      ctx.lineWidth = 2.0;
+      m133Hist.forEach(function (pt, idx) {
+        const x = rX + (idx / (m133Hist.length - 1)) * rW;
+        const y = botY - (Math.min(pt.tp, 1200) / 1200) * plotH;
+        if (idx === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+
+      ctx.fillStyle = '#64748b'; ctx.font = '10px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText('金线左轴 0–45% · 青线 0–1200 MiB/s', rX + rW / 2, h - 10);
+    }
+
+    // =========================================================================
+    // MODULE 13.4 Part A: 离线 CLI 排障终端模拟器
+    // =========================================================================
+    const cliPresets = {
+      readtwice: {
+        out: [
+          '$ ./read-twice.sh',
+          'Thu Dec 28 13:04:04: start file creation (dd oflag=direct 1GB)',
+          '1073741824 bytes (1.0 GiB) copied, 2.98329 s, 360 MB/s',
+          'Thu Dec 28 13:04:10: start 1st read  --> 耗时 ~2.002s (从外存读入 Page Cache)',
+          'Thu Dec 28 13:04:12: end 1st read',
+          'Thu Dec 28 13:04:15: start 2nd read  --> 耗时 ~0.100s (命中 Page Cache, 快 20 倍!)',
+          'Thu Dec 28 13:04:16: end 2nd read'
+        ].join('\n'),
+        exp: '💡 解读（原书 6.11 节）：首次读取从磁盘载入 1 GB 到 Page Cache 耗时约 2 秒；第二次读取直接复制内存缓存仅耗时 0.1 秒，提速 20 倍！'
+      },
+      sarb: {
+        out: [
+          '$ sar -B 1',
+          '13:04:10  pgpgin/s  pgpgout/s   fault/s  majflt/s',
+          '13:04:11 286208.00       0.00    275.00      0.00   <-- 首次读取：开始读文件（KiB/s）',
+          '13:04:12 524288.00       0.00      0.00      0.00',
+          '13:04:13 238080.00       0.00    361.00      0.00',
+          '13:04:15      0.00       0.00      0.00      0.00   <-- 二次读取：pgpgin/s = 0!',
+          '13:04:16    112.00       0.00    538.00      0.00'
+        ].join('\n'),
+        exp: '💡 解读：初次读期间 pgpgin/s 累计调入约 1 GB；二次读时几乎无页面调入，与该文件命中页缓存相符；这些计数还包括系统其他 I/O。'
+      },
+      sard: {
+        out: [
+          '$ sar -d -p 1',
+          '13:22:49  DEV      tps  rd_sec/s  wr_sec/s  avgqu-sz    await   %util',
+          '13:22:50  sda   296.00 534528.00      0.00      6.85    22.72   50.80  <-- 首次读',
+          '13:22:51  sda   577.00 1050624.0      0.00     13.64    23.63  100.00  <-- 该秒一直有 I/O',
+          '13:22:52  sda   282.00 512000.00      0.00      6.41    23.32   48.40',
+          '13:22:55  sda     0.00      0.00      0.00      0.00     0.00    0.00  <-- 二次读 0 I/O!'
+        ].join('\n'),
+        exp: '💡 解读：rd_sec/s 以 512B 扇区为单位；首次读 sda 累计读取 1 GB（%util 冲上 100%），二次读彻底归零！'
+      },
+      sysctl_drop: {
+        out: [
+          '$ sysctl vm.dirty_writeback_centisecs vm.dirty_background_ratio vm.dirty_ratio',
+          'vm.dirty_writeback_centisecs = 500',
+          'vm.dirty_background_ratio = 10',
+          'vm.dirty_ratio = 20',
+          '',
+          '# free (清理前 buff/cache ≈ 1.5 GB)',
+          'Mem:  32941348  241240  31163976  9664  1536132  32203152',
+          '# echo 3 > /proc/sys/vm/drop_caches',
+          '# free (清理后 buff/cache 降至 ≈ 251 MB)',
+          'Mem:  32941348  241084  32442940  9664   257324  32253412'
+        ].join('\n'),
+        exp: '💡 解读（原书 6.13 节）：示例中 buff/cache 下降。写入 3 会回收可释放的干净页缓存、目录项与 inode；具体回收量取决于当前状态。'
+      }
+    };
+
+    function runCliCmd(key) {
+      const d = cliPresets[key];
+      document.getElementById('cli-output').textContent = d.out;
+      document.getElementById('cli-explain').textContent = d.exp;
+    }
+
+    // =========================================================================
+    // MODULE 13.4 Part B: 安全代码库（字符串数组 + .textContent）
+    // =========================================================================
+    const codeRepo = {
+      read_twice_sh: [
+        "#!/bin/bash",
+        "# 改编自清单 6-2。在待测文件系统的目录运行；默认 1024 MiB。",
+        "# 示例：SIZE_MIB=32 bash read-twice.sh",
+        "set -eu",
+        "size=${SIZE_MIB:-1024}",
+        "[[ $size =~ ^[1-9][0-9]*$ ]] || { echo \"SIZE_MIB 需要正整数\" >&2; exit 2; }",
+        "file=$(mktemp ./read-twice.XXXXXXXX)",
+        "trap 'rm -f -- \"$file\"' EXIT",
+        "",
+        "# 在支持直接 I/O 的文件系统上创建新文件，尽量避免预先填热页缓存。",
+        "# oflag=direct 指定 I/O 路径；持久化另需同步操作。",
+        "dd if=/dev/zero of=\"$file\" oflag=direct bs=1M count=\"$size\"",
+        "for pass in 1 2; do",
+        "    echo \"第 $pass 次读取 $size MiB\"",
+        "    time cat \"$file\" >/dev/null",
+        "done"
+      ].join('\n'),
+      write_sh: [
+        "#!/bin/bash",
+        "# 改编自清单 6-3。在待测文件系统的目录运行；默认 1024 MiB。",
+        "# 示例：SIZE_MIB=32 bash write.sh",
+        "set -eu",
+        "size=${SIZE_MIB:-1024}",
+        "[[ $size =~ ^[1-9][0-9]*$ ]] || { echo \"SIZE_MIB 需要正整数\" >&2; exit 2; }",
+        "file=$(mktemp ./buffered-write.XXXXXXXX)",
+        "trap 'rm -f -- \"$file\"' EXIT",
+        "",
+        "echo \"缓冲写入 $size MiB（后台可能同时回写）\"",
+        "time dd if=/dev/zero of=\"$file\" bs=1M count=\"$size\"",
+        "echo \"单独等待该文件同步\"",
+        "time sync \"$file\""
+      ].join('\n'),
+      osync_c: [
+        "#define _GNU_SOURCE",
+        "/* 在待测文件系统的目录运行：cc -O2 -o osync_bench osync_vs_buffered.c && ./osync_bench */",
+        "#include <errno.h>",
+        "#include <err.h>",
+        "#include <fcntl.h>",
+        "#include <stdio.h>",
+        "#include <stdlib.h>",
+        "#include <time.h>",
+        "#include <unistd.h>",
+        "",
+        "static double now_ms(void) {",
+        "    struct timespec ts;",
+        "    if (clock_gettime(CLOCK_MONOTONIC, &ts) == -1) err(1, \"clock_gettime\");",
+        "    return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;",
+        "}",
+        "",
+        "static double bench_write(int flags) {",
+        "    char name[] = \"./osync-bench.XXXXXX\";",
+        "    char block[4096] = {0};",
+        "    int fd = mkostemp(name, flags);",
+        "    if (fd == -1) err(1, \"mkostemp\");",
+        "    if (unlink(name) == -1) err(1, \"unlink\"); /* fd 保留文件，关闭后自动清理 */",
+        "    double start = now_ms();",
+        "    for (int i = 0; i < 2000; i++) {",
+        "        size_t offset = 0;",
+        "        while (offset < sizeof(block)) {",
+        "            ssize_t n = write(fd, block + offset, sizeof(block) - offset);",
+        "            if (n < 0 && errno == EINTR) continue;",
+        "            if (n < 0) err(1, \"write\");",
+        "            if (n == 0) errx(1, \"write returned zero\");",
+        "            offset += (size_t)n;",
+        "        }",
+        "    }",
+        "    double elapsed = now_ms() - start;",
+        "    /* 只计写循环；在启动下一轮前等待本文件回写并检查错误。 */",
+        "    if (fsync(fd) == -1) err(1, \"fsync\");",
+        "    if (close(fd) == -1) err(1, \"close\");",
+        "    return elapsed;",
+        "}",
+        "",
+        "int main(void) {",
+        "    printf(\"默认缓冲写（2000 × 4 KiB）: %.2f ms\\n\", bench_write(0));",
+        "    printf(\"O_SYNC 写（2000 × 4 KiB）: %.2f ms\\n\", bench_write(O_SYNC));",
+        "    return 0;",
+        "}"
+      ].join('\n')
+    };
+
+    let currentCodeKey = 'read_twice_sh';
+
+    let copyTimer;
+    function resetCopyFeedback() {
+      clearTimeout(copyTimer);
+      document.getElementById('copy-code-btn').textContent = '📋 一键复制代码';
+    }
+
+    function switchCodeTab(key) {
+      resetCopyFeedback();
+      currentCodeKey = key;
+      ['read_twice_sh', 'write_sh', 'osync_c'].forEach(function (k) {
+        const el = document.getElementById('code-tab-' + k);
+        if (k === key) el.className = 'code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition';
+        else el.className = 'px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200';
+      });
+      document.getElementById('code-display').textContent = codeRepo[key];
+    }
+
+    function copyCurrentCode() {
+      const text = codeRepo[currentCodeKey];
+      const btn = document.getElementById('copy-code-btn');
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        if (!document.execCommand('copy')) throw new Error('Copy failed');
+        btn.textContent = '✅ 已复制到剪贴板';
+      } catch (e) {
+        btn.textContent = '⚠️ 请手动选择复制';
+      }
+      document.body.removeChild(ta);
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(resetCopyFeedback, 2000);
+    }
+
+    // =========================================================================
+    // MODULE 13.4 Part C: 5 题互动测验
+    // =========================================================================
+    const quizData = [
+      {
+        q: '1. 【读表实战】执行 read-twice.sh 读取 1 GB 文件，首次读取耗时 2.002s 且 free 中 buff/cache 增加 1 GB，第二次读取仅耗时 0.100s 且 sar -d -p 显示 sda 的 rd_sec/s 为 0，原因是什么？',
+        options: [
+          'A. 第二次读取时 cat 命令跳过了文件内容没有真正读取',
+          'B. 首次读取已将文件载入内核 Page Cache，第二次直接从内存页面缓存复制数据，无需访问外部存储器',
+          'C. 硬盘在第二次读取时自动开启了 20 倍物理加速模式',
+          'D. 因为 testfile 被自动移动到了 CPU L1 高速缓存中'
+        ],
+        ans: 1,
+        exp: '原书 6.11 节实证：Page Cache 将文件数据缓存在内存中，二次读取直接命中内存缓存，速度达到首次磁盘读取的 20 倍且磁盘零访问。'
+      },
+      {
+        q: '2. 当业务程序通过普通 write() 写入关键账单数据后系统突然强制断电，为何已返回成功的写入仍可能丢失？应如何防范？',
+        options: [
+          'A. 普通 write() 成功时更新可能仍在内存中，断电前未刷盘就会丢失；可在 open() 时指定 O_SYNC 强制同步落盘',
+          'B. 因为 Linux 的 write() 每次只随机保存一半数据',
+          'C. 只要开启了虚拟内存就不会丢数据',
+          'D. 把 vm.dirty_writeback_centisecs 设为 0 即可防丢'
+        ],
+        ans: 0,
+        exp: '原书 6.9 节指出：强制断电会导致 Page Cache 中尚未回写的脏页丢失；若不允许丢失，可在 open() 时设定 O_SYNC 标志让每次 write() 同步写入外存。'
+      },
+      {
+        q: '3. 关于 sysctl 的 vm.dirty_background_ratio（此例 10%）与 vm.dirty_ratio（此例 20%）的区别，以下哪项完全正确？',
+        options: [
+          'A. 两者功能完全一样，只是单位不同',
+          'B. 脏页超 dirty_background_ratio 触发后台异步回写；达到 dirty_ratio 时，持续制造脏页的写入者会受到限速，可能等待回写',
+          'C. 超 dirty_background_ratio 直接触发 OOM Killer 强杀进程',
+          'D. 可以同时把 *_ratio 与 *_bytes 设为非零值叠加生效'
+        ],
+        ans: 1,
+        exp: '本例的 10% 用于触发后台回写，20% 用于限制继续产生脏页的写入。每个阈值的比例参数与对应的字节参数互斥。'
+      },
+      {
+        q: '4. 在排查磁盘 I/O 性能瓶颈时，关于 sar -d -p 的 %util 与 sar -P ALL 的 %iowait，两者分别描述什么？',
+        options: [
+          'A. 只看 %iowait 就足够，%util 毫无用处',
+          'B. %util 看设备忙时，%iowait 看 CPU 有待处理 I/O 时的空闲时间；还应结合吞吐和延迟判断设备瓶颈',
+          'C. %iowait 等于 100% 意味着磁盘已经彻底物理损坏',
+          'D. %util 和 %iowait 永远保持数值相等'
+        ],
+        ans: 1,
+        exp: '两个指标观察的是不同对象。并行设备即使一直有请求，也可能仍有余力。'
+      },
+      {
+        q: '5. 在进行磁盘读取性能基准测试前，工程师常以 root 身份执行 echo 3 > /proc/sys/vm/drop_caches，该操作的直接效果是？',
+        options: [
+          'A. 彻底删除磁盘上的所有测试文件',
+          'B. 强制清空所有进程正在使用的堆栈内存',
+          'C. 回收可释放的干净页缓存及目录项、inode 等对象，保留尚未写回的脏页',
+          'D. 永久关闭 Linux 内核的 Page Cache 功能'
+        ],
+        ans: 2,
+        exp: '值 3 同时请求回收干净页缓存与可回收的内核对象。脏页需要另行回写，测试中可先执行 sync，再回收干净缓存。'
+      }
+    ];
+
+    const quizAnswered = {};
+
+    function renderQuiz() {
+      const container = document.getElementById('quiz-container');
+      container.innerHTML = '';
+      quizData.forEach(function (item, qIdx) {
+        const card = document.createElement('div');
+        card.className = 'rounded-xl border border-borderDark bg-cardDark p-4';
+
+        const qTitle = document.createElement('div');
+        qTitle.className = 'mb-3 text-sm font-semibold text-white';
+        qTitle.textContent = item.q;
+        card.appendChild(qTitle);
+
+        const optsWrap = document.createElement('div');
+        optsWrap.className = 'space-y-2';
+
+        const fb = document.createElement('div');
+        fb.className = 'mt-3 hidden rounded-lg border p-3 text-xs leading-relaxed';
+
+        item.options.forEach(function (optText, oIdx) {
+          const btn = document.createElement('button');
+          btn.className = 'w-full rounded-lg border border-borderDark bg-panelDark px-3.5 py-2.5 text-left text-xs text-gray-300 transition hover:border-accentCyan/60 hover:text-white';
+          btn.textContent = optText;
+          btn.onclick = function () {
+            if (quizAnswered[qIdx] !== undefined) return;
+            quizAnswered[qIdx] = (oIdx === item.ans);
+
+            const siblings = optsWrap.querySelectorAll('button');
+            siblings.forEach(function (b, bi) {
+              b.disabled = true;
+              if (bi === item.ans) {
+                b.className = 'w-full rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentEmerald';
+              } else if (bi === oIdx && oIdx !== item.ans) {
+                b.className = 'w-full rounded-lg border border-accentCoral bg-accentCoral/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentCoral';
+              } else {
+                b.className = 'w-full rounded-lg border border-borderDark/60 bg-panelDark/50 px-3.5 py-2.5 text-left text-xs text-gray-500';
+              }
+            });
+
+            fb.classList.remove('hidden');
+            if (oIdx === item.ans) {
+              fb.className = 'mt-3 rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-3 text-xs leading-relaxed text-emerald-200';
+              fb.textContent = '✅ 回答正确！' + item.exp;
+            } else {
+              fb.className = 'mt-3 rounded-lg border border-accentCoral/40 bg-accentCoral/10 p-3 text-xs leading-relaxed text-red-200';
+              fb.textContent = '❌ 回答有误。解析：' + item.exp;
+            }
+
+            const score = Object.values(quizAnswered).filter(Boolean).length;
+            const scoreBadge = document.getElementById('quiz-score-badge');
+            scoreBadge.textContent = '得分: ' + score + ' / ' + quizData.length;
+            if (score === quizData.length) {
+              scoreBadge.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3.5 py-1 font-mono text-xs font-bold text-accentEmerald';
+            }
+          };
+          optsWrap.appendChild(btn);
+        });
+
+        card.appendChild(optsWrap);
+        card.appendChild(fb);
+        container.appendChild(card);
+      });
+    }
+
+    // =========================================================================
+    // 主动画循环、定时滚动监控与 DOMContentLoaded 全量初始化
+    // =========================================================================
+    function animateLoop() {
+      m131Phase = (m131Phase + (m131Mode === 'read2' || m131Mode === 'bufwrite' ? 2.2 : 0.85)) % 100;
+      m132Blink = (m132Blink + 1) % 10000;
+      drawCanvas131();
+      if (m132PowerCut && m132Mode === 'async' && m132Blink % 3 === 0) {
+        drawCanvas132();
+      }
+      requestAnimationFrame(animateLoop);
+    }
+
+    function redrawAllCanvases() {
+      drawCanvas131();
+      drawCanvas132();
+      drawCanvas133();
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+      setM131Mode('read1', false);
+      setM132Mode('async');
+      onM133ParamChange();
+      stepM133Tick();
+      runCliCmd('readtwice');
+      switchCodeTab('read_twice_sh');
+      renderQuiz();
+      redrawAllCanvases();
+      requestAnimationFrame(animateLoop);
+
+      // 每 350ms 推进一次 13.3 实时滚动监控仪
+      setInterval(function () {
+        stepM133Tick();
+      }, 350);
+
+      window.addEventListener('resize', function () {
+        redrawAllCanvases();
+      });
+    });
+  </script>
+</body>
+</html>

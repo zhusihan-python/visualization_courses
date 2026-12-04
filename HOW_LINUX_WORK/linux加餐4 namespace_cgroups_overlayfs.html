@@ -1,0 +1,1842 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>加餐 4：容器的底层真相 —— Namespace、Cgroups 与 OverlayFS | How Linux Works</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            bgDark: '#0d1117',
+            cardDark: '#141b26',
+            panelDark: '#0f1622',
+            termDark: '#070a0f',
+            borderDark: '#233044',
+            accentCyan: '#58c4dd',
+            accentGold: '#f0b429',
+            accentEmerald: '#4ade80',
+            accentCoral: '#ff6b6b',
+            accentViolet: '#c084fc'
+          },
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+            mono: ['JetBrains Mono', 'Fira Code', 'Consolas', 'ui-monospace', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      background-color: #0d1117;
+      color: #c9d1d9;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    }
+    /* 自定义 8px 暗色滚动条 */
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: #0d1117; }
+    ::-webkit-scrollbar-thumb { background: #233044; border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: #334663; }
+
+    /* 语义柔光 */
+    .glow-cyan { box-shadow: 0 0 18px rgba(88, 196, 221, 0.16); }
+    .glow-gold { box-shadow: 0 0 18px rgba(240, 180, 41, 0.16); }
+    .glow-emerald { box-shadow: 0 0 18px rgba(74, 222, 128, 0.18); }
+    .glow-violet { box-shadow: 0 0 18px rgba(192, 132, 252, 0.18); }
+    .glow-coral { box-shadow: 0 0 18px rgba(255, 107, 107, 0.18); }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.25); }
+    }
+    .pulse-dot { animation: pulseDot 2s cubic-bezier(0.4, 0, 0.6, 1) infinite; }
+    canvas { display: block; width: 100%; min-width: 850px; }
+    .diagram-scroll { min-width: 0; overflow-x: auto; }
+    main { overflow-wrap: anywhere; }
+    main pre { max-width: 100%; overflow-x: auto; }
+    main .grid > * { min-width: 0; }
+    .tab-btn-active {
+      background-color: rgba(88, 196, 221, 0.16);
+      border-color: #58c4dd;
+      color: #58c4dd;
+    }
+    .code-tab-active {
+      background-color: #141b26;
+      color: #58c4dd;
+      border-bottom: 2px solid #58c4dd;
+    }
+    input[type="range"] { accent-color: #58c4dd; }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-accentCyan/30 selection:text-white">
+
+  <!-- ===================================================================== -->
+  <!-- 1. 吸顶导航栏 (Sticky Header)                                          -->
+  <!-- ===================================================================== -->
+  <header class="sticky top-0 z-50 border-b border-borderDark bg-bgDark/90 backdrop-blur-md">
+    <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+      <div class="flex items-center gap-3">
+        <span class="rounded-full border border-accentViolet/50 bg-gradient-to-r from-accentCyan/25 to-accentViolet/30 px-3 py-0.5 font-mono text-xs font-bold tracking-wider text-white">
+          BONUS 4
+        </span>
+        <span class="text-sm font-bold text-white sm:text-base">
+          容器的底层真相：Namespace、Cgroups 与 OverlayFS
+        </span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 sm:gap-4">
+        <nav class="hidden items-center gap-3 text-xs font-medium text-gray-400 md:flex">
+          <a href="#sec-b4-1" class="transition hover:text-accentCyan">B4.1 Namespace</a>
+          <a href="#sec-b4-2" class="transition hover:text-accentCyan">B4.2 Cgroups v2</a>
+          <a href="#sec-b4-3" class="transition hover:text-accentCyan">B4.3 OverlayFS</a>
+          <a href="#sec-b4-4" class="transition hover:text-accentCyan">B4.4 手搓容器</a>
+          <a href="#sec-b4-5" class="transition hover:text-accentCyan">B4.5 实战测验</a>
+        </nav>
+        <div id="header-mission-pill" class="flex items-center gap-1.5 rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold transition-all duration-300">
+          <span id="header-mission-dot" class="h-2 w-2 rounded-full bg-accentGold"></span>
+          <span id="header-mission-text">实验任务: 0 / 3</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ===================================================================== -->
+  <!-- 2. 首屏概览区 (Hero Section)                                           -->
+  <!-- ===================================================================== -->
+  <section class="relative overflow-hidden border-b border-borderDark bg-gradient-to-b from-[#111927] via-bgDark to-bgDark">
+    <div class="pointer-events-none absolute -left-24 -top-24 h-80 w-80 rounded-full bg-accentCyan/15 blur-3xl"></div>
+    <div class="pointer-events-none absolute -right-24 top-10 h-80 w-80 rounded-full bg-accentViolet/15 blur-3xl"></div>
+
+    <div class="relative mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16">
+      <div class="mb-4 inline-flex items-center gap-2 rounded-full border border-borderDark bg-cardDark/80 px-3.5 py-1.5 font-mono text-xs text-accentCyan">
+        <span class="pulse-dot h-2 w-2 rounded-full bg-accentCyan"></span>
+        <span>HOW LINUX WORKS · BONUS 4 · 云原生内核基石</span>
+      </div>
+
+      <h1 class="mb-4 text-3xl font-extrabold tracking-tight text-white sm:text-4xl lg:text-5xl">
+        容器的底层真相：Namespace、Cgroups 与 OverlayFS
+        <span class="mt-2 block bg-gradient-to-r from-accentCyan via-accentViolet to-accentEmerald bg-clip-text text-xl font-bold text-transparent sm:text-2xl lg:text-3xl">
+          —— 破除“轻量级虚拟机”迷思：给普通进程戴上三层内核滤镜
+        </span>
+      </h1>
+      <p class="mb-8 max-w-3xl text-sm leading-relaxed text-gray-300 sm:text-base">
+        为什么镜像已就绪时， <span class="font-mono text-accentCyan">docker run</span> 通常比启动整台虚拟机更快？容器里看到的 <span class="font-mono text-accentViolet">PID 1</span>、独立网卡和全新根目录究竟从哪来？本讲分别用命名空间、cgroup 和 OverlayFS 演示进程视图、资源限制与容器文件层。
+      </p>
+
+      <!-- 4 张 KPI 黄金胶囊卡片 -->
+      <div class="mb-8 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="glow-cyan rounded-xl border border-accentCyan/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentCyan">No Container Entity</div>
+          <div class="text-lg font-bold text-white">容器中的进程在宿主机上可见</div>
+          <p class="mt-1 text-xs text-gray-400">宿主机 ps 直接可见，本质上就是共享宿主机内核的普通 task_struct 进程</p>
+        </div>
+        <div class="glow-violet rounded-xl border border-accentViolet/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentViolet">Vision Illusion</div>
+          <div class="text-lg font-bold text-white">Namespace 视野隔离</div>
+          <p class="mt-1 text-xs text-gray-400">PID / MNT / NET / UTS / IPC / USER 六种常见滤镜，为进程制造“独占整机”的幻觉</p>
+        </div>
+        <div class="glow-emerald rounded-xl border border-accentEmerald/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentEmerald">Resource Quota</div>
+          <div class="text-lg font-bold text-white">Cgroups v2 硬配额</div>
+          <p class="mt-1 text-xs text-gray-400">通过 cpu.max 与 memory.max 筑起资源围栏，精准挡住“吵闹邻居”拖垮宿主机</p>
+        </div>
+        <div class="glow-gold rounded-xl border border-accentGold/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentGold">Layered Copy-on-Write</div>
+          <div class="text-lg font-bold text-white">OverlayFS 写时复制</div>
+          <p class="mt-1 text-xs text-gray-400">修改只读层触发 Copy-up，删除底层文件则用 0,0 字符设备 Whiteout 白障遮挡</p>
+        </div>
+      </div>
+
+      <!-- 5 步快速导航条 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark/90 p-3">
+        <div class="mb-2 flex items-center justify-between px-1">
+          <span class="font-mono text-xs text-gray-400">本讲探索路线（点击直达对应互动模块）</span>
+          <span class="font-mono text-xs text-accentCyan">3 个高分屏画布 · 4 步手搓剧场 · 3 项自动通关任务</span>
+        </div>
+        <div class="grid grid-cols-2 gap-2 sm:grid-cols-5">
+          <a href="#sec-b4-1" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCyan/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCyan/15 font-mono font-bold text-accentCyan">1</span>
+            <span class="truncate text-gray-200 group-hover:text-white">VM vs 容器 &amp; NS</span>
+          </a>
+          <a href="#sec-b4-2" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentEmerald/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentEmerald/15 font-mono font-bold text-accentEmerald">2</span>
+            <span class="truncate text-gray-200 group-hover:text-white">Cgroups v2 围栏</span>
+          </a>
+          <a href="#sec-b4-3" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentGold/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentGold/15 font-mono font-bold text-accentGold">3</span>
+            <span class="truncate text-gray-200 group-hover:text-white">OverlayFS 白障</span>
+          </a>
+          <a href="#sec-b4-4" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentViolet/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentViolet/15 font-mono font-bold text-accentViolet">4</span>
+            <span class="truncate text-gray-200 group-hover:text-white">容器拼装四步</span>
+          </a>
+          <a href="#sec-b4-5" class="col-span-2 group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCoral/60 sm:col-span-1">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCoral/15 font-mono font-bold text-accentCoral">5</span>
+            <span class="truncate text-gray-200 group-hover:text-white">CLI 源码与测验</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- 主体互动模块容器                                                        -->
+  <!-- ===================================================================== -->
+  <main class="mx-auto max-w-6xl space-y-10 px-4 py-10 sm:px-6">
+
+    <!-- =================================================================== -->
+    <!-- Module B4.1: VM vs 容器架构与 Namespace 视野隔离                      -->
+    <!-- =================================================================== -->
+    <section id="sec-b4-1" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentCyan/15 px-2 py-0.5 font-mono text-xs font-bold text-accentCyan">MODULE B4.1</span>
+          <span class="font-mono text-xs text-gray-400">VM vs Container · 六种常见 Namespace 视野滤镜</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">VM vs 容器架构与 Namespace 视野隔离</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          每台虚拟机使用虚拟硬件启动自己的 Guest Kernel。常见 Linux 容器复用宿主机内核，通过 <span class="font-mono text-accentViolet">Namespace</span> 改变进程“看见的世界”。点击切换下方两种模式直观对比！
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Retina Canvas 实验室 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <!-- 主视图切换：模式 1 (架构对比) vs 模式 2 (视野滤镜) -->
+          <div class="flex flex-wrap gap-2">
+            <button id="b41-mode-arch" onclick="setB41Mode('arch')" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-2 text-xs font-bold transition">
+              🏗️ 模式 1：传统虚拟机 (VM) vs Linux 容器
+            </button>
+            <button id="b41-mode-view" onclick="setB41Mode('view')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentViolet">
+              👁️ 模式 2：宿主机全局视角 vs 容器隔离视角
+            </button>
+          </div>
+
+          <!-- 子切换按钮（随主模式动态切换） -->
+          <div id="b41-sub-arch" class="flex gap-1.5">
+            <button id="b41-arch-vm" onclick="setB41ArchSub('vm')" class="rounded-lg border border-accentGold/60 bg-accentGold/15 px-2.5 py-1.5 font-mono text-xs font-bold text-accentGold">高亮 VM</button>
+            <button id="b41-arch-ct" onclick="setB41ArchSub('ct')" class="rounded-lg border border-accentCyan/60 bg-accentCyan/15 px-2.5 py-1.5 font-mono text-xs font-bold text-accentCyan">高亮容器</button>
+          </div>
+          <div id="b41-sub-view" class="hidden flex gap-1.5">
+            <button id="b41-view-host" onclick="setB41ViewSub('host')" class="rounded-lg border border-accentEmerald/60 bg-accentEmerald/15 px-2.5 py-1.5 font-mono text-xs font-bold text-accentEmerald">🖥️ 宿主机全局视角</button>
+            <button id="b41-view-ct" onclick="setB41ViewSub('ct')" class="rounded-lg border border-accentViolet/60 bg-accentViolet/15 px-2.5 py-1.5 font-mono text-xs font-bold text-accentViolet">📦 容器滤镜视角 (PID 1)</button>
+          </div>
+        </div>
+
+        <!-- Canvas #1 -->
+        <div class="diagram-scroll rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-b41" class="h-[340px]"></canvas>
+        </div>
+
+        <!-- 6 个 Namespace 过滤片卡片 -->
+        <div class="mt-4">
+          <div class="mb-2 flex items-center justify-between font-mono text-xs">
+            <span class="font-bold text-accentViolet">🔬 点击 六种常见 Namespace 滤镜，查看 clone() 标志与双视角对比：</span>
+            <span id="b41-ns-flag-pill" class="rounded bg-accentGold/15 px-2 py-0.5 text-[11px] font-bold text-accentGold">CLONE_NEWPID</span>
+          </div>
+          <div class="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+            <button id="ns-card-pid" onclick="selectNsCard('pid')" class="ns-card rounded-lg border border-accentCyan bg-accentCyan/15 p-2.5 text-left font-mono text-xs transition">
+              <div class="font-bold text-accentCyan">PID</div>
+              <div class="mt-0.5 text-[10px] text-gray-300">进程编号空间</div>
+            </button>
+            <button id="ns-card-mnt" onclick="selectNsCard('mnt')" class="ns-card rounded-lg border border-borderDark bg-cardDark p-2.5 text-left font-mono text-xs transition hover:border-accentCyan/60">
+              <div class="font-bold text-white">MNT</div>
+              <div class="mt-0.5 text-[10px] text-gray-400">挂载点与根目录</div>
+            </button>
+            <button id="ns-card-net" onclick="selectNsCard('net')" class="ns-card rounded-lg border border-borderDark bg-cardDark p-2.5 text-left font-mono text-xs transition hover:border-accentCyan/60">
+              <div class="font-bold text-white">NET</div>
+              <div class="mt-0.5 text-[10px] text-gray-400">网卡/端口/路由</div>
+            </button>
+            <button id="ns-card-uts" onclick="selectNsCard('uts')" class="ns-card rounded-lg border border-borderDark bg-cardDark p-2.5 text-left font-mono text-xs transition hover:border-accentCyan/60">
+              <div class="font-bold text-white">UTS</div>
+              <div class="mt-0.5 text-[10px] text-gray-400">主机名与 NIS 域名</div>
+            </button>
+            <button id="ns-card-ipc" onclick="selectNsCard('ipc')" class="ns-card rounded-lg border border-borderDark bg-cardDark p-2.5 text-left font-mono text-xs transition hover:border-accentCyan/60">
+              <div class="font-bold text-white">IPC</div>
+              <div class="mt-0.5 text-[10px] text-gray-400">共享内存/信号量</div>
+            </button>
+            <button id="ns-card-user" onclick="selectNsCard('user')" class="ns-card rounded-lg border border-borderDark bg-cardDark p-2.5 text-left font-mono text-xs transition hover:border-accentCyan/60">
+              <div class="font-bold text-white">USER</div>
+              <div class="mt-0.5 text-[10px] text-gray-400">UID/GID 映射</div>
+            </button>
+          </div>
+          <div id="b41-ns-detail" class="mt-2.5 grid grid-cols-1 gap-2.5 rounded-lg border border-borderDark bg-termDark p-3 font-mono text-xs sm:grid-cols-2"></div>
+        </div>
+      </div>
+
+      <!-- Part B: 故障注入诊所 -->
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part B · 故障注入诊所：共享内核代价与 /proc/meminfo 骗局</h3>
+            <p class="text-xs text-gray-400">Namespace 并非万能隔离墙——点击下方两个高频生产痛点，看清容器的真实脆弱面：</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button onclick="showB41Fault('panic')" class="rounded-lg border border-accentCoral/60 bg-accentCoral/15 px-3 py-1.5 font-mono text-xs font-bold text-accentCoral transition hover:bg-accentCoral/25 active:scale-95">
+              ⚡ 查看共享内核故障场景
+            </button>
+            <button onclick="showB41Fault('meminfo')" class="rounded-lg border border-accentGold/60 bg-accentGold/15 px-3 py-1.5 font-mono text-xs font-bold text-accentGold transition hover:bg-accentGold/25 active:scale-95">
+              ⚠️ 触发 /proc/meminfo 视野骗局
+            </button>
+          </div>
+        </div>
+        <div id="b41-fault-box" class="rounded-lg border border-borderDark bg-termDark p-3.5 font-mono text-xs leading-relaxed text-gray-300">
+          <span class="text-gray-500">// 点击按钮查看两种场景的解释。</span>
+        </div>
+      </div>
+
+      <!-- 随堂任务 1 -->
+      <div id="mission-1-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">1</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #1：看穿容器“共享内核 + Namespace 滤镜”真相</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请在上方完成：① 点击高亮 VM 或容器，对比两侧架构；② 切换至「模式 2：宿主机 vs 容器视角」并切换容器滤镜；③ 触发任意 1 个故障诊所！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m1-step-a" class="text-gray-400">○ ① 对比 VM vs 容器架构</span>
+              <span id="m1-step-b" class="text-gray-400">○ ② 体验宿主机 vs 容器视角切换</span>
+              <span id="m1-step-c" class="text-gray-400">○ ③ 触发 1 次共享内核或 /proc/meminfo 故障</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-1-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/3)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module B4.2: Cgroups v2 资源围栏与“吵闹邻居”实验                      -->
+    <!-- =================================================================== -->
+    <section id="sec-b4-2" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentEmerald/15 px-2 py-0.5 font-mono text-xs font-bold text-accentEmerald">MODULE B4.2</span>
+          <span class="font-mono text-xs text-gray-400">Cgroups v2 · cpu.max · memory.max · 吵闹邻居防线</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">Cgroups v2 资源围栏与“吵闹邻居”实验</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          Namespace 只管“能看见什么”，不管“能用多少资源”。本例让两个容器共享一颗 CPU。容器 B 需要 40% 的 CPU 时间，容器 A 可以启动多个忙线程或持续申请内存。切换 A 的配额，观察 B 是否还能获得足够的 CPU 时间。
+        </p>
+      </div>
+
+      <!-- Part A: 控制器 + High-DPI Retina Canvas 双区实时监控 -->
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <!-- 开关与动作按钮 -->
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap gap-2">
+            <button id="b42-cg-on" onclick="setCgroupEnabled(true)" class="rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3 py-2 font-mono text-xs font-bold text-accentEmerald transition">
+              🛡️ 开启 Cgroups v2 围栏
+            </button>
+            <button id="b42-cg-off" onclick="setCgroupEnabled(false)" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCoral">
+              🔓 关闭 A 的配额
+            </button>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button id="b42-cpu-burn-btn" onclick="toggleContainerACpuBurn()" class="rounded-lg border border-accentGold/60 bg-accentGold/15 px-3 py-2 font-mono text-xs font-bold text-accentGold transition hover:bg-accentGold/25 active:scale-95">
+              🔥 容器 A 注入 CPU 压测
+            </button>
+            <button id="b42-leak-btn" onclick="leakContainerAMem()" class="rounded-lg border border-accentCoral/60 bg-accentCoral/20 px-3 py-2 font-mono text-xs font-bold text-white shadow transition hover:bg-accentCoral/35 active:scale-95">
+              💣 容器 A 泄漏内存 (+128 MiB)
+            </button>
+            <button onclick="resetB42()" class="rounded-lg border border-borderDark bg-cardDark px-2.5 py-2 font-mono text-xs text-gray-400 hover:text-white">
+              🔄 重置压测
+            </button>
+          </div>
+        </div>
+
+        <!-- Cgroups v2 配额滑块 -->
+        <div id="b42-sliders-wrap" class="mb-4 grid grid-cols-1 gap-3 rounded-lg border border-borderDark bg-cardDark p-3.5 md:grid-cols-2 transition">
+          <div>
+            <div class="mb-1 flex justify-between font-mono text-xs">
+              <span class="text-accentGold">容器 A cpu.max（配额与周期，单位 µs）</span>
+              <span id="b42-cpu-max-val" class="font-bold text-accentGold">40% (40000 100000)</span>
+            </div>
+            <input id="b42-cpu-slider" type="range" min="20" max="100" step="10" value="40" oninput="onB42Sliders()" class="w-full cursor-pointer" />
+          </div>
+          <div>
+            <div class="mb-1 flex justify-between font-mono text-xs">
+              <span class="text-accentCoral">容器 A memory.max 硬上限</span>
+              <span id="b42-mem-max-val" class="font-bold text-accentCoral">512 MiB</span>
+            </div>
+            <input id="b42-mem-slider" type="range" min="256" max="1024" step="128" value="512" oninput="onB42Sliders()" class="w-full cursor-pointer" />
+          </div>
+        </div>
+
+        <!-- Canvas #2 (左区 4%~55% CPU 曲线 | 留白 55%~64% | 右区 64%~96% 内存水位柱) -->
+        <div class="diagram-scroll rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-b42" class="h-[310px]"></canvas>
+        </div>
+
+        <!-- 实时指标状态栏 -->
+        <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3 font-mono text-xs">
+          <div class="rounded-lg border border-borderDark bg-cardDark p-3">
+            <div class="text-[11px] text-gray-400">cpu.stat → nr_throttled</div>
+            <div id="b42-throttled-val" class="mt-1 text-base font-bold text-accentGold">0 次限流</div>
+          </div>
+          <div class="rounded-lg border border-borderDark bg-cardDark p-3">
+            <div class="text-[11px] text-gray-400">邻居容器 B (核心业务) 状态</div>
+            <div id="b42-neighbor-val" class="mt-1 text-base font-bold text-accentEmerald">✅ 健康稳定 (~40% CPU)</div>
+          </div>
+          <div class="rounded-lg border border-borderDark bg-cardDark p-3">
+            <div class="text-[11px] text-gray-400">容器 A 实时状态</div>
+            <div id="b42-ctA-val" class="mt-1 text-base font-bold text-accentCyan">运行中 (128 MiB)</div>
+          </div>
+        </div>
+        <div id="b42-log-bar" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300">
+          提示：关闭 A 的配额并启动 CPU 压测，比较两组的使用率；再开启限额，观察配额与限流周期数。
+        </div>
+      </div>
+
+      <!-- 随堂任务 2 -->
+      <div id="mission-2-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">2</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #2：对比裸奔“吵闹邻居”与 Cgroups v2 围栏保护</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              分别在「<strong>关闭 A 的配额</strong>」下观察 CPU 竞争或内存压力，并在「<strong>开启 Cgroups v2 围栏</strong>」下触发 CPU 削峰或容器级 OOM (Exit 137) 保护！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m2-step-a" class="text-gray-400">○ ① 关闭 A 的配额，观察资源竞争</span>
+              <span id="m2-step-b" class="text-gray-400">○ ② 开启 Cgroups 触发 CPU 削峰或容器级 OOM 保护</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-2-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module B4.3: OverlayFS 联合文件系统 —— Copy-up 与 Whiteout 白障       -->
+    <!-- =================================================================== -->
+    <section id="sec-b4-3" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentGold/15 px-2 py-0.5 font-mono text-xs font-bold text-accentGold">MODULE B4.3</span>
+          <span class="font-mono text-xs text-gray-400">OverlayFS · lowerdir / upperdir / merged · Copy-up · 0,0 Whiteout</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">OverlayFS 联合文件系统 —— Copy-up 与 Whiteout 白障</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          100 个容器共用同一个 500 MB 的只读镜像却几乎不重复占硬盘，秘诀就是 <strong>OverlayFS</strong>。亲自点击下方 5 个文件操作，直击内核如何做到“只读镜像纹丝不动，容器内却能任意修改与删除”！
+        </p>
+      </div>
+
+      <!-- Part A: 5 大操作按钮 + High-DPI Canvas 3 三层文件系统 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap gap-2">
+          <button onclick="runOverlayOp('read')" class="rounded-lg border border-accentCyan/60 bg-accentCyan/15 px-3 py-2 font-mono text-xs font-bold text-accentCyan transition hover:bg-accentCyan/25 active:scale-95">
+            📖 读 /etc/app.conf
+          </button>
+          <button onclick="runOverlayOp('modify')" class="rounded-lg border border-accentGold/60 bg-accentGold/15 px-3 py-2 font-mono text-xs font-bold text-accentGold transition hover:bg-accentGold/25 active:scale-95">
+            ✏️ 改 /etc/app.conf (触发 Copy-up)
+          </button>
+          <button onclick="runOverlayOp('delete')" class="rounded-lg border border-accentCoral/60 bg-accentCoral/15 px-3 py-2 font-mono text-xs font-bold text-accentCoral transition hover:bg-accentCoral/25 active:scale-95">
+            🗑️ 删 /usr/bin/curl (生成 Whiteout)
+          </button>
+          <button onclick="runOverlayOp('create')" class="rounded-lg border border-accentEmerald/60 bg-accentEmerald/15 px-3 py-2 font-mono text-xs font-bold text-accentEmerald transition hover:bg-accentEmerald/25 active:scale-95">
+            ➕ 新建 /tmp/data.log
+          </button>
+          <button onclick="runOverlayOp('recreate')" class="rounded-lg border border-accentViolet/60 bg-accentViolet/15 px-3 py-2 font-mono text-xs font-bold text-accentViolet transition hover:bg-accentViolet/25 active:scale-95">
+            💥 删除并重建容器
+          </button>
+        </div>
+
+        <!-- Canvas #3 -->
+        <div class="diagram-scroll rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-b43" class="h-[350px]"></canvas>
+        </div>
+
+        <div id="b43-desc-bar" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300">
+          初始态：lowerdir 包含 3 个只读镜像文件，upperdir 完全为空（0 字节增量），merged 透明穿透展示全部 3 个文件。点击上方按钮实操！
+        </div>
+      </div>
+
+      <!-- Part B: OverlayFS 省空间与性能坑点说明卡 -->
+      <div class="mb-5 grid grid-cols-1 gap-4 md:grid-cols-2">
+        <div class="rounded-xl border border-accentEmerald/35 bg-panelDark p-4">
+          <div class="mb-1.5 font-mono text-xs font-bold text-accentEmerald">📦 100 个容器共享 500 MB 镜像的磁盘账本</div>
+          <p class="text-xs leading-relaxed text-gray-300">
+            同一宿主机上的 100 个容器可以共享一份 500 MB 镜像。读取相同的底层文件时，已缓存的数据页也能复用。每个容器修改或新增的文件会计入自己的可写层。
+          </p>
+        </div>
+        <div class="rounded-xl border border-accentCoral/35 bg-panelDark p-4">
+          <div class="mb-1.5 font-mono text-xs font-bold text-accentCoral">⚠️ 生产避坑：为什么数据库常使用独立数据卷？</div>
+          <p class="text-xs leading-relaxed text-gray-300">
+            ① <strong>首次修改大文件的 Copy-up 风暴</strong>：哪怕只改镜像里 1 GB 数据文件的 1 个字节，OverlayFS 也可能先把整个文件复制到 <span class="font-mono text-accentGold">upperdir</span> 再写！② <strong>容器重建即丢数据</strong>：删容器会立刻清空 <span class="font-mono text-accentGold">upperdir</span>。需要跨容器重建保留的本地数据，可使用 <strong>Volume / Bind Mount</strong> 绕过 OverlayFS！
+          </p>
+        </div>
+      </div>
+
+      <!-- 随堂任务 3 -->
+      <div id="mission-3-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">3</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #3：亲手触发 Copy-up 与 0,0 Whiteout 白障</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请在上方 OverlayFS 实验室中分别点击「<strong>✏️ 改 /etc/app.conf (触发 Copy-up)</strong>」与「<strong>🗑️ 删 /usr/bin/curl (生成 Whiteout)</strong>」！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m3-step-a" class="text-gray-400">○ ① 触发 Copy-up 修改底层配置文件</span>
+              <span id="m3-step-b" class="text-gray-400">○ ② 触发 Whiteout (c 0, 0) 白障删除</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-3-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module B4.4: 迷你容器 —— 从零拼装 4 步剧场                    -->
+    <!-- =================================================================== -->
+    <section id="sec-b4-4" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentViolet/15 px-2 py-0.5 font-mono text-xs font-bold text-accentViolet">MODULE B4.4</span>
+          <span class="font-mono text-xs text-gray-400">runc / Docker 底层 4 步拼装流水线</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">迷你容器 —— 从零拼装 4 步剧场</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          下面用四步伪代码串起一次容器启动：父进程设置资源限制，子进程在私有挂载空间里准备根目录，最后启动应用。章末 C 示例单独演示 PID、UTS 和挂载命名空间。
+        </p>
+      </div>
+
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <span class="font-mono text-xs font-bold text-accentCyan">🎬 点击任意步骤卡片，或自动播放完整构建过程</span>
+          <div class="flex gap-2">
+            <button onclick="stepB44()" class="rounded-lg border border-accentCyan/50 bg-accentCyan/15 px-3 py-1.5 font-mono text-xs font-bold text-accentCyan hover:bg-accentCyan/25">下一步 ⏭</button>
+            <button id="b44-auto-btn" onclick="toggleB44Auto()" class="rounded-lg border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-bold text-accentEmerald hover:bg-accentEmerald/25">▶ 自动播放</button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4" id="b44-cards">
+          <button onclick="setB44Step(0)" id="b44-c-0" class="rounded-xl border border-accentCyan bg-accentCyan/15 p-3.5 text-left transition">
+            <div class="mb-1 font-mono text-[11px] font-bold text-accentCyan">STEP 1 · 戴上视野滤镜</div>
+            <div class="mb-1.5 rounded bg-termDark px-2 py-1 font-mono text-[11px] text-white">clone(NEWPID|NEWNS|NEWUTS|NEWNET)</div>
+            <p class="text-xs text-gray-300">一步创建出拥有独立 PID、挂载、主机名与网络命名空间的新进程（容器内为 PID 1）。</p>
+          </button>
+
+          <button onclick="setB44Step(1)" id="b44-c-1" class="rounded-xl border border-borderDark bg-cardDark p-3.5 text-left transition hover:border-accentEmerald/60">
+            <div class="mb-1 font-mono text-[11px] font-bold text-accentEmerald">STEP 2 · 套上资源围栏</div>
+            <div class="mb-1.5 rounded bg-termDark px-2 py-1 font-mono text-[11px] text-white">/sys/fs/cgroup/mybox/</div>
+            <p class="text-xs text-gray-400">写入 <span class="font-mono text-white">cpu.max</span> 与 <span class="font-mono text-white">memory.max</span>，再把新进程宿主机 PID 写入 <span class="font-mono text-white">cgroup.procs</span>。</p>
+          </button>
+
+          <button onclick="setB44Step(2)" id="b44-c-2" class="rounded-xl border border-borderDark bg-cardDark p-3.5 text-left transition hover:border-accentGold/60">
+            <div class="mb-1 font-mono text-[11px] font-bold text-accentGold">STEP 3 · 拼接联合镜像</div>
+            <div class="mb-1.5 rounded bg-termDark px-2 py-1 font-mono text-[11px] text-white">mount -t overlay ... merged</div>
+            <p class="text-xs text-gray-400">将只读镜像 <span class="font-mono text-white">lowerdir</span> 与空白可写层 <span class="font-mono text-white">upperdir</span> 联合挂载到 <span class="font-mono text-white">merged</span>。</p>
+          </button>
+
+          <button onclick="setB44Step(3)" id="b44-c-3" class="rounded-xl border border-borderDark bg-cardDark p-3.5 text-left transition hover:border-accentViolet/60">
+            <div class="mb-1 font-mono text-[11px] font-bold text-accentViolet">STEP 4 · 切换根并夺舍</div>
+            <div class="mb-1.5 rounded bg-termDark px-2 py-1 font-mono text-[11px] text-white">pivot_root + /proc + execve</div>
+            <p class="text-xs text-gray-400">把根目录切到 <span class="font-mono text-white">merged</span>，重新挂载隔离版 <span class="font-mono text-white">/proc</span>，最后 <span class="font-mono text-white">execve("/bin/sh")</span>！</p>
+          </button>
+        </div>
+
+        <!-- 底部对应伪代码/系统调用聚焦窗 -->
+        <div id="b44-code-focus" class="whitespace-pre-wrap break-words mt-4 rounded-xl border border-borderDark bg-termDark p-3.5 font-mono text-xs leading-relaxed text-gray-200"></div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module B4.5: 章末排障 CLI、源码库、5 题测验与 12 条总结矩阵             -->
+    <!-- =================================================================== -->
+    <section id="sec-b4-5" class="scroll-mt-20 space-y-6 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div>
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentEmerald/15 px-2 py-0.5 font-mono text-xs font-bold text-accentEmerald">MODULE B4.5</span>
+          <span class="font-mono text-xs text-gray-400">CLI 排障 · 3 份可运行源码 · 5 题测验 · 12 条总结矩阵</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">离线排障终端、完整源码库与随堂测验</h2>
+      </div>
+
+      <!-- Part A: CLI 终端模拟器 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part A · 离线 Linux 容器底层探查终端（点击预设命令执行）</h3>
+          <span class="font-mono text-xs text-gray-500">root@how-linux-works:~/bonus4#</span>
+        </div>
+        <div class="mb-3 flex flex-wrap gap-2">
+          <button onclick="runCliCmd('proc_ns')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentViolet transition hover:border-accentViolet">
+            $ ls -l /proc/$$/ns
+          </button>
+          <button onclick="runCliCmd('unshare')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentCyan transition hover:border-accentCyan">
+            $ unshare --pid --fork --mount-proc ps aux
+          </button>
+          <button onclick="runCliCmd('cg_stat')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentEmerald transition hover:border-accentEmerald">
+            $ cat /sys/fs/cgroup/mybox/{memory.current,cpu.stat}
+          </button>
+          <button onclick="runCliCmd('whiteout')" class="rounded-lg border border-accentCoral/50 bg-accentCoral/10 px-3 py-1.5 font-mono text-xs text-accentCoral transition hover:bg-accentCoral/20">
+            $ ls -la upperdir/usr/bin/curl
+          </button>
+        </div>
+        <div class="rounded-xl border border-borderDark bg-termDark p-4 font-mono text-xs leading-relaxed">
+          <pre id="cli-output" class="overflow-x-auto whitespace-pre-wrap text-gray-200"></pre>
+          <div id="cli-explain" class="mt-3 border-t border-borderDark/80 pt-2.5 text-accentGold"></div>
+        </div>
+      </div>
+
+      <!-- Part B: 多标签完整可复制源码库 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part B · 可独立运行的容器底层源码库（3 份）</h3>
+          <button id="copy-code-btn" onclick="copyCurrentCode()" class="rounded-lg border border-accentCyan/40 bg-accentCyan/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/20">
+            📋 一键复制代码
+          </button>
+        </div>
+
+        <div class="flex flex-wrap rounded-t-lg border-b border-borderDark bg-termDark/70">
+          <button onclick="switchCodeTab('mini_c')" id="code-tab-mini_c" class="code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition">
+            mini_container.c
+          </button>
+          <button onclick="switchCodeTab('cg2_sh')" id="code-tab-cg2_sh" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            cgroup_v2_limit.sh
+          </button>
+          <button onclick="switchCodeTab('ovl_sh')" id="code-tab-ovl_sh" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            overlayfs_whiteout_lab.sh
+          </button>
+        </div>
+        <div class="overflow-x-auto rounded-b-lg border border-t-0 border-borderDark bg-termDark p-4">
+          <pre class="font-mono text-xs leading-relaxed text-gray-200"><code id="code-display"></code></pre>
+        </div>
+      </div>
+
+      <!-- Part C: 5 题即时判分测验 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4 sm:p-5">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part C · 5 题随堂互动测验</h3>
+            <p class="text-xs text-gray-400">检验你对容器本质、clone 隔离、/proc 内存骗局、OverlayFS Whiteout 与 Cgroup OOM 的掌握</p>
+          </div>
+          <div id="quiz-score-badge" class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-3.5 py-1 font-mono text-xs font-bold text-accentCyan">
+            得分: 0 / 5
+          </div>
+        </div>
+        <div id="quiz-container" class="space-y-4"></div>
+      </div>
+
+      <!-- Part D: 12 条核心要点总结矩阵 -->
+      <div>
+        <h3 class="mb-3 text-sm font-bold text-white">Part D · Bonus 4 核心要点速查矩阵（12 条）</h3>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">01 · 容器不是轻量级虚拟机</div>
+            <p class="text-xs text-gray-400">虚拟机运行独立的 Guest Kernel，而容器直接复用宿主机唯一内核，本质是戴了滤镜的普通进程。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">02 · 宿主机可直接透视容器</div>
+            <p class="text-xs text-gray-400">在宿主机执行 ps aux 可直接看到容器内所谓 PID 1 的真实宿主机 PID（如 24810），可按宿主机 PID 管理它。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">03 · 共享内核的安全边界代价</div>
+            <p class="text-xs text-gray-400">宿主机内核发生 panic 时，共用该内核的容器会一起中断。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">04 · 六种常见 Namespace 视野滤镜</div>
+            <p class="text-xs text-gray-400">clone() 传入 NEWPID / NEWNS / NEWNET / NEWUTS / NEWIPC / NEWUSER，分别隔离进程、挂载、网络、主机名、IPC 与用户。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">05 · /proc/meminfo 视野骗局</div>
+            <p class="text-xs text-gray-400">/proc/meminfo 尚未完全 Namespace 化，容器内 free -m 仍显示宿主机内存；可从当前 cgroup 的 memory.max 查看额度。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">06 · Cgroups v2 统一层级</div>
+            <p class="text-xs text-gray-400">相比 v1 多树割裂，v2 在 /sys/fs/cgroup 下采用统一单树管理，用 cpu.max 与 memory.max 简洁限制资源。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">07 · CPU 限流与 nr_throttled</div>
+            <p class="text-xs text-gray-400">cpu.max="40000 100000" 表示每 100 ms 周期内，组内任务合计最多使用 40 ms 的 CPU 时间。nr_throttled 记录发生限流的周期数。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">08 · 容器级 OOM (Exit 137)</div>
+            <p class="text-xs text-gray-400">分配内存超过 memory.max 且回收失败时，可能触发组内 OOM。若被终止的是容器主进程，容器通常以状态 137 退出。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">09 · OverlayFS 三层联合架构</div>
+            <p class="text-xs text-gray-400">只读镜像 lowerdir + 可写增量 upperdir → 合并视图 merged，让百个同源容器共享磁盘与 Page Cache。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">10 · 修改触发 Copy-up</div>
+            <p class="text-xs text-gray-400">改写只读层文件时内核先将其完整拷贝到 upperdir 再修改，底层原文件纹丝不动（大文件首次写开销极高）。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">11 · 0,0 字符设备 Whiteout</div>
+            <p class="text-xs text-gray-400">删除 lowerdir 文件不会触碰镜像，而是在 upperdir 创建主次设备号 0, 0 的白障字符设备遮挡底层文件。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">12 · 跨容器重建保留数据</div>
+            <p class="text-xs text-gray-400">重建容器会清空 upperdir，且 OverlayFS 写放大不利于数据库；持久化本地数据可挂载 Volume / Bind Mount。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- 页脚 (Footer)                                                         -->
+  <!-- ===================================================================== -->
+  <footer class="border-t border-borderDark bg-panelDark/50 py-8 text-center">
+    <div class="mx-auto max-w-6xl px-4">
+      <div class="font-mono text-xs font-semibold text-accentCyan">
+        《How Linux Works》可视化互动课程 Bonus 4 · 3Blue1Brown 工程美学标准
+      </div>
+      <p class="mt-1.5 text-xs text-gray-500">
+        加餐 4：容器的底层真相 —— Namespace、Cgroups 与 OverlayFS · 离线单文件零依赖构建
+      </p>
+    </div>
+  </footer>
+
+  <!-- ===================================================================== -->
+  <!-- 核心交互与高分屏 Retina Canvas 引擎脚本                                 -->
+  <!-- ===================================================================== -->
+  <script>
+    // =========================================================================
+    // 0. 通用工具函数：High-DPI Canvas 初始化 & 自定义圆角矩形 & 箭头
+    // =========================================================================
+    function setupCanvas(canvas) {
+      if (!canvas) return null;
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      const width = Math.max(rect.width || 600, 280);
+      const height = rect.height || 300;
+      const pixelWidth = Math.round(width * dpr);
+      const pixelHeight = Math.round(height * dpr);
+      if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+      if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.scale(dpr, dpr);
+      return { ctx, width, height };
+    }
+
+    function drawRoundedRect(ctx, x, y, w, h, r) {
+      const radius = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.lineTo(x + w - radius, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+      ctx.lineTo(x + w, y + h - radius);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+      ctx.lineTo(x + radius, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+      ctx.lineTo(x, y + radius);
+      ctx.quadraticCurveTo(x, y, x + radius, y);
+      ctx.closePath();
+    }
+
+    function drawArrow(ctx, x1, y1, x2, y2, color, lw) {
+      const headLen = 8;
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = lw || 1.8;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
+      ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // =========================================================================
+    // 全局 3 项随堂任务状态管理
+    // =========================================================================
+    const missions = {
+      m1ArchSeen: false,
+      m1ViewSwitched: false,
+      m1FaultHit: false,
+      m1Done: false,
+      m2NoCgHit: false,
+      m2WithCgProtected: false,
+      m2Done: false,
+      m3CopyUp: false,
+      m3Whiteout: false,
+      m3Done: false
+    };
+
+    function updateMissionUI() {
+      // Mission 1
+      if (missions.m1ArchSeen) {
+        const el = document.getElementById('m1-step-a');
+        el.textContent = '✅ ① 已对比 VM vs 容器架构';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m1ViewSwitched) {
+        const el = document.getElementById('m1-step-b');
+        el.textContent = '✅ ② 已体验宿主机 vs 容器视角切换';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m1FaultHit) {
+        const el = document.getElementById('m1-step-c');
+        el.textContent = '✅ ③ 已触发共享内核或 /proc/meminfo 故障诊所';
+        el.className = 'text-accentEmerald';
+      }
+      const m1Cnt = (missions.m1ArchSeen ? 1 : 0) + (missions.m1ViewSwitched ? 1 : 0) + (missions.m1FaultHit ? 1 : 0);
+      const b1 = document.getElementById('mission-1-badge');
+      const c1 = document.getElementById('mission-1-card');
+      if (m1Cnt === 3) {
+        missions.m1Done = true;
+        b1.textContent = '✅ 任务 1 通关';
+        b1.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c1.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b1.textContent = '进行中 (' + m1Cnt + '/3)';
+      }
+
+      // Mission 2
+      if (missions.m2NoCgHit) {
+        const el = document.getElementById('m2-step-a');
+        el.textContent = '✅ ① 已在关闭 A 的配额时观察到资源竞争';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m2WithCgProtected) {
+        const el = document.getElementById('m2-step-b');
+        el.textContent = '✅ ② 已在开启 Cgroups 下触发 CPU 削峰或容器级 OOM 保护';
+        el.className = 'text-accentEmerald';
+      }
+      const m2Cnt = (missions.m2NoCgHit ? 1 : 0) + (missions.m2WithCgProtected ? 1 : 0);
+      const b2 = document.getElementById('mission-2-badge');
+      const c2 = document.getElementById('mission-2-card');
+      if (m2Cnt === 2) {
+        missions.m2Done = true;
+        b2.textContent = '✅ 任务 2 通关';
+        b2.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c2.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b2.textContent = '进行中 (' + m2Cnt + '/2)';
+      }
+
+      // Mission 3
+      if (missions.m3CopyUp) {
+        const el = document.getElementById('m3-step-a');
+        el.textContent = '✅ ① 已触发 Copy-up 修改底层配置文件';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m3Whiteout) {
+        const el = document.getElementById('m3-step-b');
+        el.textContent = '✅ ② 已触发 Whiteout (c 0, 0) 白障删除';
+        el.className = 'text-accentEmerald';
+      }
+      const m3Cnt = (missions.m3CopyUp ? 1 : 0) + (missions.m3Whiteout ? 1 : 0);
+      const b3 = document.getElementById('mission-3-badge');
+      const c3 = document.getElementById('mission-3-card');
+      if (m3Cnt === 2) {
+        missions.m3Done = true;
+        b3.textContent = '✅ 任务 3 通关';
+        b3.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c3.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b3.textContent = '进行中 (' + m3Cnt + '/2)';
+      }
+
+      // Header Pill
+      const total = (missions.m1Done ? 1 : 0) + (missions.m2Done ? 1 : 0) + (missions.m3Done ? 1 : 0);
+      const pill = document.getElementById('header-mission-pill');
+      const dot = document.getElementById('header-mission-dot');
+      const txt = document.getElementById('header-mission-text');
+      txt.textContent = '实验任务: ' + total + ' / 3';
+      if (total === 3) {
+        pill.className = 'flex items-center gap-1.5 rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald glow-emerald transition-all duration-300';
+        dot.className = 'h-2 w-2 rounded-full bg-accentEmerald';
+      }
+    }
+
+    // =========================================================================
+    // MODULE B4.1: VM vs 容器架构 & 宿主机 vs 容器视角 (Canvas #1)
+    // =========================================================================
+    let b41Mode = 'arch'; // 'arch' | 'view'
+    let b41ArchSub = 'ct'; // 'vm' | 'ct'
+    let b41ViewSub = 'host'; // 'host' | 'ct'
+
+    const nsData = {
+      pid:  { flag: 'CLONE_NEWPID',  host: '宿主机视角：nginx 进程 PID = 24810，可见宿主机全部 300+ 进程', ct: '容器视角：nginx 进程 PID = 1，看不到宿主机其他任何进程！' },
+      mnt:  { flag: 'CLONE_NEWNS',   host: '宿主机视角：完整根目录 /，包含 /home、/var/lib/docker 等宿主机全部文件', ct: '容器视角：独立挂载视图最初继承父进程的挂载。本例另外切换根目录到 OverlayFS 的 merged' },
+      net:  { flag: 'CLONE_NEWNET',  host: '宿主机视角：物理网卡 eth0 + 网桥 docker0 + 虚拟网卡对 veth3a9f', ct: '容器视角：仅见独立 lo 与 eth0 (172.17.0.2)，独享 0~65535 端口表' },
+      uts:  { flag: 'CLONE_NEWUTS',  host: '宿主机视角：hostname = prod-node-01', ct: '容器视角：hostname = web-box（容器内修改主机名不影响宿主机）' },
+      ipc:  { flag: 'CLONE_NEWIPC',  host: '宿主机视角：宿主机全局 System V 共享内存与 POSIX 消息队列', ct: '容器视角：本命名空间中的 System V IPC 对象与 POSIX 消息队列独立可见' },
+      user: { flag: 'CLONE_NEWUSER', host: '宿主机视角：本例启用用户映射，容器 UID 0 对应宿主机 UID 100000', ct: '容器视角：通过 uid_map 映射，进程自以为自己是 UID 0 (root)！' }
+    };
+
+    function setB41Mode(mode) {
+      b41Mode = mode;
+      const bArch = document.getElementById('b41-mode-arch');
+      const bView = document.getElementById('b41-mode-view');
+      const sArch = document.getElementById('b41-sub-arch');
+      const sView = document.getElementById('b41-sub-view');
+
+      if (mode === 'arch') {
+        bArch.className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-2 text-xs font-bold transition';
+        bView.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentViolet';
+        sArch.classList.remove('hidden');
+        sView.classList.add('hidden');
+      } else {
+        bArch.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentCyan';
+        bView.className = 'rounded-lg border border-accentViolet bg-accentViolet/20 px-3 py-2 text-xs font-bold text-accentViolet transition';
+        sArch.classList.add('hidden');
+        sView.classList.remove('hidden');
+      }
+      updateMissionUI();
+      drawCanvasB41();
+    }
+
+    function setB41ArchSub(sub) {
+      b41ArchSub = sub;
+      missions.m1ArchSeen = true;
+      updateMissionUI();
+      drawCanvasB41();
+    }
+
+    function setB41ViewSub(sub) {
+      b41ViewSub = sub;
+      if (sub === 'ct') missions.m1ViewSwitched = true;
+      updateMissionUI();
+      drawCanvasB41();
+    }
+
+    function selectNsCard(key) {
+      ['pid', 'mnt', 'net', 'uts', 'ipc', 'user'].forEach(function (k) {
+        const el = document.getElementById('ns-card-' + k);
+        if (k === key) {
+          el.className = 'ns-card rounded-lg border border-accentCyan bg-accentCyan/15 p-2.5 text-left font-mono text-xs transition';
+          el.firstElementChild.className = 'font-bold text-accentCyan';
+        } else {
+          el.className = 'ns-card rounded-lg border border-borderDark bg-cardDark p-2.5 text-left font-mono text-xs transition hover:border-accentCyan/60';
+          el.firstElementChild.className = 'font-bold text-white';
+        }
+      });
+      const d = nsData[key];
+      document.getElementById('b41-ns-flag-pill').textContent = d.flag;
+      document.getElementById('b41-ns-detail').innerHTML =
+        '<div class="rounded bg-cardDark p-2.5 text-emerald-200"><strong class="text-accentEmerald">🖥️ 宿主机所见：</strong><br/><span class="font-sans text-gray-300">' + d.host + '</span></div>' +
+        '<div class="rounded bg-cardDark p-2.5 text-cyan-200"><strong class="text-accentCyan">📦 容器内所见：</strong><br/><span class="font-sans text-gray-300">' + d.ct + '</span></div>';
+    }
+
+    function showB41Fault(type) {
+      const box = document.getElementById('b41-fault-box');
+      missions.m1FaultHit = true;
+      updateMissionUI();
+      if (type === 'panic') {
+        box.className = 'rounded-lg border border-accentCoral/60 bg-accentCoral/15 p-3.5 font-mono text-xs leading-relaxed text-red-100';
+        box.innerHTML =
+          '<div class="font-bold text-accentCoral">共享内核故障场景</div>' +
+          '<div class="mt-1.5 font-sans text-gray-200">普通应用崩溃通常只影响自身。如果宿主机的 Linux 内核发生 panic，这台主机上的容器会一起中断。传统虚拟机各自运行 Guest Kernel，单个 Guest Kernel 的 panic 通常只影响该虚拟机。</div>';
+      } else {
+        box.className = 'rounded-lg border border-accentGold/60 bg-accentGold/15 p-3.5 font-mono text-xs leading-relaxed text-amber-100';
+        box.innerHTML =
+          '<div class="font-bold text-accentGold">⚠️ [/proc/meminfo 视野骗局!] 容器被 Cgroup 限制为 512 MB，但在容器内执行 free -m 竟显示 64 GB！</div>' +
+          '<div class="mt-1.5 font-sans text-gray-200">常见 Linux 环境中的 /proc/meminfo 报告宿主机内存。分配内存时，内核仍会执行 cgroup 的限制。查看当前组的 memory.max 与 memory.current，并为应用设置合适的内存预算；部分运行时能自动识别 cgroup 限制。</div>';
+      }
+    }
+
+    function drawCanvasB41() {
+      const canvas = document.getElementById('canvas-b41');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      if (b41Mode === 'arch') {
+        // 左右留白对比：左 4%~47% VM | 留白 47%~53% | 右 53%~96% 容器
+        const lX = w * 0.04, lW = w * 0.43;
+        const rX = w * 0.53, rW = w * 0.43;
+        const isVmHi = (b41ArchSub === 'vm');
+
+        // ---- 左：传统虚拟机 (VM) ----
+        ctx.fillStyle = isVmHi ? '#f0b429' : '#9ca3af';
+        ctx.font = '700 11.5px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('传统虚拟机 (VM) · 每台各自引导内核', lX + lW / 2, 22);
+
+        // 2 个 Guest VM 并排
+        const gW = (lW - 14) / 2;
+        ['VM 1 (App A)', 'VM 2 (App B)'].forEach(function (nm, i) {
+          const gx = lX + i * (gW + 14);
+          drawRoundedRect(ctx, gx, 38, gW, 44, 6);
+          ctx.fillStyle = 'rgba(88,196,221,0.16)'; ctx.fill(); ctx.strokeStyle = '#58c4dd'; ctx.stroke();
+          ctx.fillStyle = '#ffffff'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+          ctx.fillText(nm, gx + gW / 2, 64);
+
+          drawRoundedRect(ctx, gx, 88, gW, 50, 6);
+          ctx.fillStyle = isVmHi ? 'rgba(240,180,41,0.26)' : 'rgba(240,180,41,0.14)'; ctx.fill();
+          ctx.strokeStyle = '#f0b429'; ctx.lineWidth = isVmHi ? 2 : 1.3; ctx.stroke();
+          ctx.fillStyle = '#fde68a'; ctx.font = '700 10px "JetBrains Mono", monospace';
+          ctx.fillText('独立 Guest Kernel', gx + gW / 2, 117);
+        });
+
+        const vmBase = [
+          { y: 146, h: 42, lbl: 'Hypervisor (示例：QEMU / KVM)', c: '#c084fc', bg: 'rgba(192,132,252,0.16)' },
+          { y: 196, h: 42, lbl: '宿主机 Linux Kernel', c: '#4ade80', bg: 'rgba(74,222,128,0.14)' },
+          { y: 246, h: 44, lbl: '物理硬件 (CPU / RAM / 磁盘 / 网卡)', c: '#64748b', bg: '#141b26' }
+        ];
+        vmBase.forEach(function (b) {
+          drawRoundedRect(ctx, lX, b.y, lW, b.h, 6);
+          ctx.fillStyle = b.bg; ctx.fill(); ctx.strokeStyle = b.c; ctx.lineWidth = 1.4; ctx.stroke();
+          ctx.fillStyle = '#ffffff'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+          ctx.fillText(b.lbl, lX + lW / 2, b.y + b.h / 2 + 4);
+        });
+        ctx.fillStyle = '#f0b429'; ctx.font = '600 10px Inter, sans-serif';
+        ctx.fillText('强硬件隔离，但每个 VM 背负完整内核开销', lX + lW / 2, 314);
+
+        // 中间分隔竖线
+        ctx.save(); ctx.strokeStyle = '#233044'; ctx.setLineDash([4, 4]);
+        ctx.beginPath(); ctx.moveTo(w * 0.50, 18); ctx.lineTo(w * 0.50, h - 18); ctx.stroke(); ctx.restore();
+
+        // ---- 右：Linux 容器 (Container) ----
+        ctx.fillStyle = !isVmHi ? '#58c4dd' : '#9ca3af';
+        ctx.font = '700 11.5px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('Linux 容器 (Container) · 使用宿主机内核', rX + rW / 2, 22);
+
+        const cW = (rW - 14) / 2;
+        ['容器 A (普通进程)', '容器 B (普通进程)'].forEach(function (nm, i) {
+          const cx = rX + i * (cW + 14);
+          drawRoundedRect(ctx, cx, 78, cW, 56, 7);
+          ctx.fillStyle = !isVmHi ? 'rgba(88,196,221,0.24)' : 'rgba(88,196,221,0.14)'; ctx.fill();
+          ctx.strokeStyle = '#58c4dd'; ctx.lineWidth = !isVmHi ? 2.2 : 1.3; ctx.stroke();
+          ctx.fillStyle = '#ffffff'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+          ctx.fillText(nm, cx + cW / 2, 102);
+          ctx.fillStyle = '#c084fc'; ctx.font = '600 9.5px "JetBrains Mono", monospace';
+          ctx.fillText('NS + Cgroup + OverlayFS', cx + cW / 2, 122);
+        });
+
+        // 无 Guest Kernel 省出空间标注
+        ctx.fillStyle = '#4ade80'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+        ctx.fillText('✨ 零 Hypervisor · 零 Guest Kernel · 直接跑在宿主机上！', rX + rW / 2, 58);
+
+        drawRoundedRect(ctx, rX, 146, rW, 92, 8);
+        ctx.fillStyle = 'rgba(74,222,128,0.18)'; ctx.fill();
+        ctx.strokeStyle = '#4ade80'; ctx.lineWidth = !isVmHi ? 2.2 : 1.4; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 12px "JetBrains Mono", monospace';
+        ctx.fillText('宿主机唯一共享 Linux Kernel', rX + rW / 2, 186);
+        ctx.fillStyle = '#4ade80'; ctx.font = '10.5px Inter, sans-serif';
+        ctx.fillText('所有容器系统调用直接落入此唯一内核', rX + rW / 2, 212);
+
+        drawRoundedRect(ctx, rX, 246, rW, 44, 6);
+        ctx.fillStyle = '#141b26'; ctx.fill(); ctx.strokeStyle = '#64748b'; ctx.lineWidth = 1.4; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+        ctx.fillText('物理硬件 (CPU / RAM / 磁盘 / 网卡)', rX + rW / 2, 272);
+
+        ctx.fillStyle = '#58c4dd'; ctx.font = '600 10px Inter, sans-serif';
+        ctx.fillText('省去引导独立内核的时间，代价是共享内核风险', rX + rW / 2, 314);
+      } else {
+        // 模式 2：宿主机全局视角 vs 容器隔离视角
+        const isCt = (b41ViewSub === 'ct');
+        const padL = 24, padR = 24, fullW = Math.max(w - padL - padR, 220);
+
+        ctx.fillStyle = isCt ? '#c084fc' : '#4ade80';
+        ctx.font = '700 12px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(
+          isCt ? '📦 容器隔离视角：披上 本例的 Namespace 滤镜后的“独立宇宙幻觉”' : '🖥️ 宿主机全局视角：褪去滤镜，容器本质只是宿主机上的普通进程！',
+          w / 2,
+          24
+        );
+
+        // 主视角框
+        drawRoundedRect(ctx, padL, 42, fullW, 248, 12);
+        ctx.fillStyle = isCt ? 'rgba(192,132,252,0.09)' : 'rgba(74,222,128,0.06)';
+        ctx.fill();
+        ctx.strokeStyle = isCt ? '#c084fc' : '#4ade80';
+        ctx.lineWidth = 2.2; ctx.stroke();
+
+        // 4 个维度观察卡
+        const cards = isCt
+          ? [
+              { t: 'PID Namespace', v: 'PID 1: nginx', s: '宿主机 300+ 进程全不可见', c: '#58c4dd' },
+              { t: 'NET Namespace', v: 'eth0: 172.17.0.2', s: '独立端口 80 · 看不见宿主机网卡', c: '#c084fc' },
+              { t: 'UTS Namespace', v: 'hostname: web-box', s: '独立主机名，与宿主机解耦', c: '#f0b429' },
+              { t: 'MNT Namespace', v: '根目录 /: OverlayFS', s: '仅见精简镜像文件，看不到宿主机 /home', c: '#4ade80' }
+            ]
+          : [
+              { t: '宿主机进程表 (ps aux)', v: 'PID 24810: nginx', s: '与 systemd(1)、sshd(812) 并列共存', c: '#4ade80' },
+              { t: '宿主机网络栈', v: 'eth0 + docker0 + veth3a', s: '通过 veth pair 与网桥连接容器', c: '#58c4dd' },
+              { t: '宿主机主机名', v: 'hostname: prod-node-01', s: '真实的物理服务器标识', c: '#f0b429' },
+              { t: '宿主机真实目录', v: '/var/lib/docker/overlay2/...', s: '容器根目录就躺在这个普通子目录里', c: '#c084fc' }
+            ];
+
+        const cw = (fullW - 48) / 2, ch = 94;
+        cards.forEach(function (cd, i) {
+          const r = Math.floor(i / 2), c = i % 2;
+          const x = padL + 16 + c * (cw + 16);
+          const y = 64 + r * (ch + 16);
+          drawRoundedRect(ctx, x, y, cw, ch, 8);
+          ctx.fillStyle = '#141b26'; ctx.fill();
+          ctx.strokeStyle = cd.c; ctx.lineWidth = 1.6; ctx.stroke();
+
+          ctx.fillStyle = cd.c; ctx.font = '700 10.5px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+          ctx.fillText(cd.t, x + 14, y + 24);
+          ctx.fillStyle = '#ffffff'; ctx.font = '700 13px "JetBrains Mono", monospace';
+          ctx.fillText(cd.v, x + 14, y + 52);
+          ctx.fillStyle = '#9ca3af'; ctx.font = '10.5px Inter, sans-serif';
+          ctx.fillText(cd.s, x + 14, y + 76);
+        });
+
+        ctx.fillStyle = '#9ca3af'; ctx.font = '11px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('同一个 nginx 进程 (task_struct)，点击右上角在「宿主机」与「容器」两副眼镜间自由切换！', w / 2, h - 18);
+      }
+    }
+
+    // =========================================================================
+    // MODULE B4.2: Cgroups v2 实时双区监控画布 (Canvas #2)
+    // =========================================================================
+    let b42CgEnabled = true;
+    let b42CpuMax = 40;   // 20..100 %
+    let b42MemMax = 512;  // 256..1024 MB
+    let b42CpuBurn = false;
+    let b42MemA = 128;    // MB
+    let b42OomKilled = false;
+    let b42Throttled = 0;
+    const b42Hist = [];
+    for (let i = 0; i < 42; i++) b42Hist.push({ a: 18, b: 40 });
+
+    function setCgroupEnabled(on) {
+      b42CgEnabled = on;
+      ['on', 'off'].forEach(function (key) {
+        const active = (key === 'on') === on;
+        const btn = document.getElementById('b42-cg-' + key);
+        btn.setAttribute('aria-pressed', String(active));
+        btn.className = 'rounded-lg border px-3 py-2 text-xs font-semibold ' +
+          (active ? 'border-accentCyan bg-accentCyan/15 text-accentCyan' : 'border-borderDark bg-cardDark text-gray-300');
+      });
+      document.getElementById('b42-cpu-slider').disabled = !on;
+      document.getElementById('b42-mem-slider').disabled = !on;
+      stepB42Sim(false);
+    }
+
+    function onB42Sliders() {
+      b42CpuMax = Number(document.getElementById('b42-cpu-slider').value);
+      b42MemMax = Number(document.getElementById('b42-mem-slider').value);
+      document.getElementById('b42-cpu-max-val').textContent = b42CpuMax + '% (' + (b42CpuMax * 1000) + ' 100000)';
+      document.getElementById('b42-mem-max-val').textContent = b42MemMax + ' MiB';
+      stepB42Sim(false);
+    }
+
+    function toggleContainerACpuBurn() {
+      if (b42OomKilled) return;
+      b42CpuBurn = !b42CpuBurn;
+      stepB42Sim(false);
+    }
+
+    function leakContainerAMem() {
+      if (b42OomKilled) return;
+      b42MemA = Math.min(b42MemA + 128, b42CgEnabled ? 1152 : 1024);
+      stepB42Sim(false);
+    }
+
+    function resetB42() {
+      b42CpuBurn = false;
+      b42MemA = 128;
+      b42OomKilled = false;
+      b42Throttled = 0;
+      b42Hist.fill({ a: 18, b: 40 });
+      stepB42Sim(false);
+    }
+
+    function stepB42Sim(advance = true) {
+      // 一颗共享 CPU。过载时，A 的多个忙线程在本例能分到约 90%。
+      if (b42CgEnabled && b42MemA > b42MemMax) {
+        b42OomKilled = true;
+        b42CpuBurn = false;
+        b42MemA = 0;
+        missions.m2WithCgProtected = true;
+      }
+      const cpuA = b42OomKilled ? 0 : b42CpuBurn ? Math.min(90, b42CgEnabled ? b42CpuMax : 100) : 18;
+      const cpuB = Math.min(40, 100 - cpuA);
+      const throttled = b42CpuBurn && b42CgEnabled && b42CpuMax < 90;
+      const pressure = !b42OomKilled && b42MemA >= 1024;
+      if (throttled && advance) {
+        b42Throttled++;
+        missions.m2WithCgProtected = true;
+      }
+      if (!b42CgEnabled && (cpuB < 40 || pressure)) missions.m2NoCgHit = true;
+      updateMissionUI();
+
+      const cpuBtn = document.getElementById('b42-cpu-burn-btn');
+      cpuBtn.disabled = b42OomKilled;
+      document.getElementById('b42-leak-btn').disabled = b42OomKilled;
+      cpuBtn.textContent = b42CpuBurn ? '⏹ 停止 CPU 压测' : '🔥 容器 A 注入 CPU 压测';
+      document.getElementById('b42-throttled-val').textContent = b42Throttled + ' 个限流周期（示意）';
+      document.getElementById('b42-ctA-val').textContent = b42OomKilled ? 'Cgroup OOM (Exit 137)' : cpuA + '% CPU · ' + b42MemA + ' MiB';
+      document.getElementById('b42-neighbor-val').textContent = (pressure ? '内存承压' : cpuB < 40 ? 'CPU 竞争' : '正常') + '（' + cpuB + '% CPU）';
+      let msg = 'B 需要单核的 40%。启动 A 的 CPU 压测，观察两者的实际用量。';
+      if (b42CpuBurn) msg = throttled ? 'A 的 CPU 时间受 cpu.max 限制，每个周期用完配额后要等下一周期。' : 'A 的多个忙线程与 B 竞争 CPU，本例 A 获得约 90%，B 获得约 10%。';
+      if (pressure) msg = '本例中的 1024 MiB 内存预算已用满。后续分配会造成回收压力；若无法回收，可能触发 OOM。';
+      if (b42OomKilled) msg = '本例的匿名内存无法回收，也没有可用交换空间。超过 memory.max 后发生组内 OOM，A 的唯一进程被终止（137）。点击「重置压测」重新开始。';
+      document.getElementById('b42-log-bar').textContent = msg;
+
+      if (advance) {
+        b42Hist.push({ a: cpuA, b: cpuB });
+        b42Hist.shift();
+      } else {
+        b42Hist[b42Hist.length - 1] = { a: cpuA, b: cpuB };
+      }
+      drawCanvasB42();
+    }
+
+    function drawCanvasB42() {
+      const canvas = document.getElementById('canvas-b42');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      // 左区 4%~55% CPU 实时滚动折线 | 留白 55%~64% | 右区 64%~96% 内存水位柱
+      const lX = w * 0.06, lW = w * 0.49;
+      const rX = w * 0.65, rW = w * 0.31;
+      const topY = 40, botY = h - 34, plotH = botY - topY;
+
+      // ---- 1. 左区：CPU 实时折线 ----
+      ctx.fillStyle = '#58c4dd'; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+      ctx.fillText('① CPU 占用率：容器 A (青) vs 邻居 B (绿)', lX, 22);
+
+      for (let i = 0; i <= 4; i++) {
+        const y = botY - (i / 4) * plotH;
+        ctx.strokeStyle = '#1f2b3d'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(lX, y); ctx.lineTo(lX + lW, y); ctx.stroke();
+        ctx.fillStyle = '#64748b'; ctx.font = '9.5px "JetBrains Mono", monospace'; ctx.textAlign = 'right';
+        ctx.fillText((i * 25) + '%', lX - 6, y + 3);
+      }
+
+      // cpu.max 金色虚线
+      if (b42CgEnabled) {
+        const yLim = botY - (b42CpuMax / 100) * plotH;
+        ctx.save(); ctx.strokeStyle = '#f0b429'; ctx.setLineDash([5, 4]); ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(lX, yLim); ctx.lineTo(lX + lW, yLim); ctx.stroke(); ctx.restore();
+        ctx.fillStyle = '#f0b429'; ctx.font = '700 9.5px "JetBrains Mono", monospace'; ctx.textAlign = 'right';
+        ctx.fillText('cpu.max = ' + b42CpuMax + '%', lX + lW - 4, yLim - 6);
+      }
+
+      // 折线：容器 B (绿) & 容器 A (青)
+      ['b', 'a'].forEach(function (k) {
+        ctx.beginPath();
+        ctx.strokeStyle = k === 'a' ? '#58c4dd' : '#4ade80';
+        ctx.lineWidth = 2.4;
+        b42Hist.forEach(function (pt, idx) {
+          const x = lX + (idx / (b42Hist.length - 1)) * lW;
+          const y = botY - (pt[k] / 100) * plotH;
+          if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+      });
+
+      // 中间分隔竖线
+      ctx.save(); ctx.strokeStyle = '#233044'; ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(w * 0.595, 18); ctx.lineTo(w * 0.595, h - 18); ctx.stroke(); ctx.restore();
+
+      // ---- 2. 右区：容器 A 物理内存水位柱 (满格 1024 MB) ----
+      ctx.fillStyle = '#c084fc'; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+      ctx.fillText('② 容器 A 内存（实验预算 1024 MiB）', rX, 22);
+
+      const tankX = rX + rW * 0.16, tankW = rW * 0.50;
+      drawRoundedRect(ctx, tankX, topY, tankW, plotH, 7);
+      ctx.fillStyle = '#0f1622'; ctx.fill(); ctx.strokeStyle = '#334663'; ctx.lineWidth = 1.4; ctx.stroke();
+
+      const fillH = Math.max(b42MemA > 0 ? 8 : 0, (Math.min(b42MemA, 1024) / 1024) * plotH);
+      if (fillH > 0) {
+        drawRoundedRect(ctx, tankX + 2, botY - fillH, tankW - 4, fillH - 1, 5);
+        ctx.fillStyle = (!b42CgEnabled && b42MemA >= 896) ? 'rgba(255,107,107,0.48)' : 'rgba(88,196,221,0.38)';
+        ctx.fill();
+      }
+
+      if (b42CgEnabled) {
+        const yMem = botY - (b42MemMax / 1024) * plotH;
+        ctx.strokeStyle = '#ff6b6b'; ctx.lineWidth = 2.2;
+        ctx.beginPath(); ctx.moveTo(tankX - 8, yMem); ctx.lineTo(tankX + tankW + 8, yMem); ctx.stroke();
+        ctx.fillStyle = '#ff6b6b'; ctx.font = '700 9.5px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+        ctx.fillText(b42MemMax + 'M', tankX + tankW + 10, yMem + 3);
+      }
+
+      ctx.fillStyle = b42OomKilled ? '#ff6b6b' : '#ffffff';
+      ctx.font = '700 11.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText(b42OomKilled ? '💀 OOM 137' : (b42MemA + ' MiB'), tankX + tankW / 2, b42OomKilled ? (topY + plotH / 2) : Math.min(botY - 12, botY - fillH / 2 + 4));
+    }
+
+    // =========================================================================
+    // MODULE B4.3: OverlayFS 三层联合文件系统 (Canvas #3)
+    // =========================================================================
+    let ovlState = {
+      appConfCopied: false,
+      curlDeleted: false,
+      dataLogCreated: false,
+      lastOp: 'init' // 'init' | 'read' | 'modify' | 'delete' | 'create' | 'recreate'
+    };
+
+    function runOverlayOp(op) {
+      ovlState.lastOp = op;
+      const bar = document.getElementById('b43-desc-bar');
+      bar.className = 'mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300';
+
+      if (op === 'read') {
+        bar.textContent = ovlState.appConfCopied
+          ? '📖 [读 /etc/app.conf]：因 upperdir 已有副本 v2，直接从 upperdir 命中读取 v2（屏蔽底层 v1）！'
+          : '📖 [穿透直读 /etc/app.conf]：upperdir 中不存在该文件，OverlayFS 从只读层 lowerdir 读取 v1，upperdir 无需复制文件！';
+      } else if (op === 'modify') {
+        if (ovlState.appConfCopied) {
+          bar.textContent = '再次修改 /etc/app.conf：配置已在 upperdir，直接写入 v2，无需再次 Copy-up。';
+          drawCanvasB43();
+          return;
+        }
+        ovlState.appConfCopied = true;
+        bar.className = 'mt-3 rounded-lg border border-accentGold/50 bg-accentGold/10 p-3 font-mono text-xs font-bold leading-relaxed text-amber-100';
+        bar.textContent = '✏️ [触发 Copy-up!] lowerdir 是只读镜像不可改写！内核先将 /etc/app.conf (v1) 完整复制到 upperdir，再改写为 v2；底层镜像 v1 始终纹丝不动！';
+        missions.m3CopyUp = true;
+        updateMissionUI();
+      } else if (op === 'delete') {
+        if (ovlState.curlDeleted) {
+          bar.textContent = '再次删除 /usr/bin/curl：合并视图中已经没有该文件（ENOENT），原有白障保留。';
+          drawCanvasB43();
+          return;
+        }
+        ovlState.curlDeleted = true;
+        bar.className = 'mt-3 rounded-lg border border-accentCoral/60 bg-accentCoral/15 p-3 font-mono text-xs font-bold leading-relaxed text-red-100';
+        bar.textContent = '🗑️ [生成 0,0 Whiteout 白障!] lowerdir 里的 /usr/bin/curl 根本没有被删除！内核在 upperdir 创建了一个主次设备号为 0, 0 的特殊字符设备（c--------- 0, 0）将其遮挡，merged 视图中 curl 瞬间消失！';
+        missions.m3Whiteout = true;
+        updateMissionUI();
+      } else if (op === 'create') {
+        if (ovlState.dataLogCreated) {
+          bar.textContent = '/tmp/data.log 已存在于 upperdir，合并视图继续显示同一文件。';
+          drawCanvasB43();
+          return;
+        }
+        ovlState.dataLogCreated = true;
+        bar.className = 'mt-3 rounded-lg border border-accentEmerald/50 bg-accentEmerald/10 p-3 font-mono text-xs leading-relaxed text-emerald-100';
+        bar.textContent = '➕ [新建 /tmp/data.log]：新文件直接写入可写容器层 upperdir，并同步呈现在顶层 merged 视图中。';
+      } else if (op === 'recreate') {
+        ovlState.appConfCopied = false;
+        ovlState.curlDeleted = false;
+        ovlState.dataLogCreated = false;
+        bar.className = 'mt-3 rounded-lg border border-accentViolet/50 bg-accentViolet/15 p-3 font-mono text-xs font-bold leading-relaxed text-purple-100';
+        bar.textContent = '💥 [删除并重建容器!] upperdir 可写层瞬间被彻底销毁清空（data.log、配置改动与白障全部消失），新容器重新挂载干净的 lowerdir 镜像！';
+      }
+      drawCanvasB43();
+    }
+
+    function drawCanvasB43() {
+      const canvas = document.getElementById('canvas-b43');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 20, padR = 20, layerW = Math.max(w - padL - padR, 240);
+      const layerH = 82;
+      const ys = { merged: 20, upper: 132, lower: 244 };
+
+      // 辅助绘制每个分层条
+      function drawLayerBox(y, title, sub, stroke, bg) {
+        drawRoundedRect(ctx, padL, y, layerW, layerH, 9);
+        ctx.fillStyle = bg; ctx.fill();
+        ctx.strokeStyle = stroke; ctx.lineWidth = 1.6; ctx.stroke();
+
+        ctx.fillStyle = stroke; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+        ctx.fillText(title, padL + 12, y + 19);
+        ctx.fillStyle = '#9ca3af'; ctx.font = '10px Inter, sans-serif'; ctx.textAlign = 'right';
+        ctx.fillText(sub, padL + layerW - 12, y + 19);
+      }
+
+      drawLayerBox(ys.merged, '顶层 · merged（容器内 ls 看到的合并视图）', '容器读写统一入口', '#58c4dd', 'rgba(88,196,221,0.08)');
+      drawLayerBox(ys.upper,  '中层 · upperdir（容器专属可写层 Read-Write）', '删容器即清空此层!', '#f0b429', 'rgba(240,180,41,0.08)');
+      drawLayerBox(ys.lower,  '底层 · lowerdir（只读镜像层 Read-Only）', '100 容器共享 · 永不改动', '#c084fc', 'rgba(192,132,252,0.08)');
+
+      // 4 个文件列槽位中心 X
+      const cols = [0.14, 0.38, 0.62, 0.86].map(function (f) { return padL + layerW * f; });
+      const chipW = Math.min(layerW * 0.21, 150), chipH = 38;
+
+      function drawChip(cx, y, lbl, c, bg, dashed) {
+        ctx.save();
+        drawRoundedRect(ctx, cx - chipW / 2, y + 32, chipW, chipH, 6);
+        ctx.fillStyle = bg; ctx.fill();
+        if (dashed) ctx.setLineDash([4, 3]);
+        ctx.strokeStyle = c; ctx.lineWidth = 1.5; ctx.stroke();
+        ctx.restore();
+        ctx.fillStyle = dashed ? c : '#ffffff';
+        ctx.font = '700 10px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText(lbl, cx, y + 55);
+      }
+
+      // ---- 1. lowerdir 固定 3 个只读文件 ----
+      drawChip(cols[0], ys.lower, '/etc/app.conf (v1)', '#c084fc', 'rgba(192,132,252,0.20)', false);
+      drawChip(cols[1], ys.lower, '/usr/bin/curl', '#c084fc', 'rgba(192,132,252,0.20)', false);
+      drawChip(cols[2], ys.lower, '/lib/libc.so.6', '#c084fc', 'rgba(192,132,252,0.20)', false);
+
+      // ---- 2. upperdir 动态内容 ----
+      if (ovlState.appConfCopied) {
+        drawChip(cols[0], ys.upper, '/etc/app.conf (v2)', '#f0b429', 'rgba(240,180,41,0.26)', false);
+        drawArrow(ctx, cols[0], ys.lower + 30, cols[0], ys.upper + 72, '#f0b429', 2.2);
+      }
+      if (ovlState.curlDeleted) {
+        drawChip(cols[1], ys.upper, 'Whiteout (c 0, 0)', '#ff6b6b', 'rgba(255,107,107,0.26)', true);
+      }
+      if (ovlState.dataLogCreated) {
+        drawChip(cols[3], ys.upper, '/tmp/data.log', '#4ade80', 'rgba(74,222,128,0.24)', false);
+      }
+      if (!ovlState.appConfCopied && !ovlState.curlDeleted && !ovlState.dataLogCreated) {
+        ctx.fillStyle = '#64748b'; ctx.font = '11px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('(当前 upperdir 为空：0 字节磁盘增量)', padL + layerW / 2, ys.upper + 54);
+      }
+
+      // ---- 3. merged 合并视图结果 ----
+      drawChip(cols[0], ys.merged, ovlState.appConfCopied ? '/etc/app.conf (v2)' : '/etc/app.conf (v1)', ovlState.appConfCopied ? '#f0b429' : '#58c4dd', ovlState.appConfCopied ? 'rgba(240,180,41,0.22)' : 'rgba(88,196,221,0.20)', false);
+      if (!ovlState.curlDeleted) {
+        drawChip(cols[1], ys.merged, '/usr/bin/curl', '#58c4dd', 'rgba(88,196,221,0.20)', false);
+      } else {
+        ctx.fillStyle = '#ff6b6b'; ctx.font = '700 10.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('(已被白障遮挡隐藏)', cols[1], ys.merged + 54);
+      }
+      drawChip(cols[2], ys.merged, '/lib/libc.so.6', '#58c4dd', 'rgba(88,196,221,0.20)', false);
+      if (ovlState.dataLogCreated) {
+        drawChip(cols[3], ys.merged, '/tmp/data.log', '#4ade80', 'rgba(74,222,128,0.22)', false);
+      }
+
+      // 动作高亮连线
+      if (ovlState.lastOp === 'read') {
+        drawArrow(ctx, cols[0], ovlState.appConfCopied ? (ys.upper + 30) : (ys.lower + 30), cols[0], ys.merged + 72, '#58c4dd', 2.4);
+      } else if (ovlState.lastOp === 'modify') {
+        drawArrow(ctx, cols[0], ys.upper + 30, cols[0], ys.merged + 72, '#f0b429', 2.4);
+      } else if (ovlState.lastOp === 'create') {
+        drawArrow(ctx, cols[3], ys.upper + 30, cols[3], ys.merged + 72, '#4ade80', 2.4);
+      }
+    }
+
+    // =========================================================================
+    // MODULE B4.4: 迷你容器 4 步剧场
+    // =========================================================================
+    let b44Step = 0;
+    let b44Timer = null;
+
+    const b44Snippets = [
+      "// 父进程创建子进程；子进程先等待父进程完成配额设置。\nclone(child_main, stack_top, CLONE_NEWPID | CLONE_NEWNS | CLONE_NEWUTS | CLONE_NEWNET | SIGCHLD, args);",
+      "父进程：在已启用 cpu、memory 控制器的委派目录内新建子组。\n设置 cpu.max = 50000 100000（半个 CPU 时间配额），memory.max = 268435456（256 MiB）。\n将子进程的宿主机 PID 写入 cgroup.procs，再通知子进程继续。",
+      "子进程：将挂载传播递归设为 private。\n在自己的挂载命名空间中，将 lowerdir、upperdir 和 workdir 组成的 OverlayFS 挂载到 merged。\nupperdir 和空的 workdir 位于同一文件系统。",
+      "子进程：在新根中准备旧根挂载点，然后 pivot_root 切到 merged。\n进入 /，卸载旧根，重新挂载 proc，使 ps 显示这个 PID 命名空间中的进程。\n最后用 execve 启动镜像里的程序。"
+];
+
+    function setB44Step(idx, automatic = false) {
+      if (!automatic && b44Timer) toggleB44Auto();
+      b44Step = idx;
+      const styles = [
+        'border-accentCyan bg-accentCyan/15',
+        'border-accentEmerald bg-accentEmerald/15',
+        'border-accentGold bg-accentGold/15',
+        'border-accentViolet bg-accentViolet/15'
+      ];
+      for (let i = 0; i < 4; i++) {
+        const el = document.getElementById('b44-c-' + i);
+        if (i === idx) el.className = 'rounded-xl border p-3.5 text-left transition ' + styles[i];
+        else el.className = 'rounded-xl border border-borderDark bg-cardDark p-3.5 text-left transition opacity-80 hover:opacity-100';
+      }
+      document.getElementById('b44-code-focus').textContent = b44Snippets[idx];
+    }
+
+    function stepB44() {
+      setB44Step(Math.min(b44Step + 1, 3));
+    }
+
+    function toggleB44Auto() {
+      const btn = document.getElementById('b44-auto-btn');
+      if (b44Timer) {
+        clearInterval(b44Timer);
+        b44Timer = null;
+        btn.textContent = '▶ 自动播放';
+      } else {
+        btn.textContent = '⏸ 停止播放';
+        if (b44Step === 3) setB44Step(0);
+        b44Timer = setInterval(function () {
+          setB44Step(b44Step + 1, true);
+          if (b44Step === 3) toggleB44Auto();
+        }, 1600);
+      }
+    }
+
+    // =========================================================================
+    // MODULE B4.5 Part A: 离线排障 CLI 终端模拟器
+    // =========================================================================
+    const cliPresets = {
+      proc_ns: {
+        out: [
+          '$ ls -l /proc/$$/ns',
+          'lrwxrwxrwx 1 root root 0 Nov 30 09:00 cgroup -> cgroup:[4026531835]',
+          'lrwxrwxrwx 1 root root 0 Nov 30 09:00 ipc    -> ipc:[4026531839]',
+          'lrwxrwxrwx 1 root root 0 Nov 30 09:00 mnt    -> mnt:[4026531840]',
+          'lrwxrwxrwx 1 root root 0 Nov 30 09:00 net    -> net:[4026531992]',
+          'lrwxrwxrwx 1 root root 0 Nov 30 09:00 pid    -> pid:[4026531836]',
+          'lrwxrwxrwx 1 root root 0 Nov 30 09:00 user   -> user:[4026531837]',
+          'lrwxrwxrwx 1 root root 0 Nov 30 09:00 uts    -> uts:[4026531838]'
+        ].join('\n'),
+        exp: '💡 解读：方括号内的数字即 Namespace 的内核 inode 号；两个进程若某个 ns 的 inode 号不同，说明它们处于不同的隔离空间！'
+      },
+      unshare: {
+        out: [
+          '$ sudo unshare --pid --fork --mount-proc ps aux',
+          'USER       PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND',
+          'root         1  0.0  0.0   9840  3120 pts/0    R+   09:02   0:00 ps aux'
+        ].join('\n'),
+        exp: '💡 解读：无需安装 Docker，一行 Linux 原生 unshare 命令就手搓出了 PID Namespace，ps aux 看到自己成了孤零零的 PID 1！'
+      },
+      cg_stat: {
+        out: [
+          '$ cat /sys/fs/cgroup/mybox/memory.current /sys/fs/cgroup/mybox/cpu.stat',
+          '134217728                     # 当前占用 128 MiB',
+          'usage_usec 14820912',
+          'nr_periods 420',
+          'nr_throttled 186              # 经历限流的周期数',
+          'throttled_usec 9240100'
+        ].join('\n'),
+        exp: '💡 解读：排查线上容器“CPU 利用率不高却响应变慢”的必查指标——nr_throttled 飙高说明业务正频繁撞上 cpu.max 限流天花板！'
+      },
+      whiteout: {
+        out: [
+          '$ ls -la upperdir/usr/bin/curl',
+          'c--------- 1 root root 0, 0 Nov 30 09:05 upperdir/usr/bin/curl'
+        ].join('\n'),
+        exp: '💡 解读：本例显示主、次设备号均为 0 的字符设备，这是 OverlayFS 的一种白障表示。内核也支持用带 whiteout 扩展属性的空文件隐藏底层同名文件。'
+      }
+    };
+
+    function runCliCmd(key) {
+      const d = cliPresets[key];
+      document.getElementById('cli-output').textContent = d.out;
+      document.getElementById('cli-explain').textContent = d.exp;
+    }
+
+    // =========================================================================
+    // MODULE B4.5 Part B: 安全代码库（字符串数组 + .textContent）
+    // =========================================================================
+    const codeRepo = {
+      mini_c: [
+        '/* mini_container.c - 独立的 PID、UTS 和挂载视图，根目录仍沿用宿主机 */',
+        '/* 编译运行：cc -o mini_ct mini_container.c && sudo ./mini_ct */',
+        '#define _GNU_SOURCE',
+        '#include <sched.h>',
+        '#include <sys/mount.h>',
+        '#include <sys/wait.h>',
+        '#include <unistd.h>',
+        '#include <stdio.h>',
+        '#include <stdlib.h>',
+        '#include <errno.h>',
+        '#include <signal.h>',
+        'extern char **environ;',
+        '',
+        '#define STACK_SIZE (1024 * 1024)',
+        '_Alignas(16) static char child_stack[STACK_SIZE];',
+        '',
+        'static int container_main(void *arg) {',
+        '    (void)arg;',
+        '    /* 1. UTS 隔离：仅修改容器内部主机名，不影响宿主机 */',
+        '    if (sethostname("mini-box", 8) == -1) { perror("sethostname"); return 1; }',
+        '',
+        '    /* 2. 防止挂载传播回宿主机，并重新挂载隔离版 /proc */',
+        '    if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) == -1) { perror("private mount"); return 1; }',
+        '    if (mount("proc", "/proc", "proc", 0, NULL) == -1) { perror("mount proc"); return 1; }',
+        '',
+        '    printf("[容器内部] getpid() = %d | hostname = mini-box\\n", getpid());',
+        '    printf("[容器内部] 试试输入 ps aux 与 hostname，输入 exit 退出容器！\\n");',
+        '',
+        '    char *const sh_argv[] = { "/bin/sh", NULL };',
+        '    fflush(stdout);',
+        '    execve("/bin/sh", sh_argv, environ);',
+        '    perror("execve");',
+        '    return EXIT_FAILURE;',
+        '}',
+        '',
+        'int main(void) {',
+        '    int flags = CLONE_NEWPID | CLONE_NEWUTS | CLONE_NEWNS | SIGCHLD;',
+        '    pid_t pid = clone(container_main, child_stack + STACK_SIZE, flags, NULL);',
+        '    if (pid == -1) { perror("clone (需要 root/CAP_SYS_ADMIN)"); return EXIT_FAILURE; }',
+        '',
+        '    printf("[宿主机视角] 刚刚启动了容器进程，其在宿主机上的真实 PID = %d\\n", pid);',
+        '    fflush(stdout);',
+        '    int status;',
+        '    while (waitpid(pid, &status, 0) == -1) {',
+        '        if (errno == EINTR) continue;',
+        '        perror("waitpid"); return 1;',
+        '    }',
+        '    puts("[宿主机视角] 容器进程已退出。");',
+        '    return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);',
+        '}'
+      ].join('\n'),
+      cg2_sh: [
+        "#!/usr/bin/env bash",
+        "# 在允许创建子组且已向子组启用 cpu、memory 控制器的 v2 层级内运行。",
+        "# 用法：sudo bash cgroup_v2_limit.sh /sys/fs/cgroup",
+        "set -eu",
+        "parent=${1:-/sys/fs/cgroup}",
+        "if [[ $(stat -f -c %T -- \"$parent\") != cgroup2fs ]]; then",
+        "    echo \"请指定可写的 cgroup v2 父目录\" >&2",
+        "    exit 1",
+        "fi",
+        "cg=$(mktemp -d -- \"$parent/lesson.XXXXXXXX\")",
+        "trap 'rmdir -- \"$cg\"' EXIT",
+        "if [[ ! -w $cg/cpu.max || ! -w $cg/memory.max ]]; then",
+        "    echo \"请使用已向子组启用 cpu、memory 控制器的可写父目录\" >&2",
+        "    exit 1",
+        "fi",
+        "echo '50000 100000' > \"$cg/cpu.max\"  # 每 100 ms 可用 50 ms 的 CPU 时间",
+        "echo 268435456 > \"$cg/memory.max\"    # 256 MiB",
+        "(",
+        "    # 仅把本次实验的子 shell 加入新组，父 shell 留在原组。",
+        "    echo \"$BASHPID\" > \"$cg/cgroup.procs\"",
+        "    echo \"子组成员 PID：\"",
+        "    cat \"$cg/cgroup.procs\"",
+        "    echo \"CPU 配额与内存上限：\"",
+        "    cat \"$cg/cpu.max\" \"$cg/memory.max\"",
+        "    echo \"内存用量（字节）与 CPU 统计：\"",
+        "    cat \"$cg/memory.current\" \"$cg/cpu.stat\"",
+        ")"
+      ].join('\n'),
+      ovl_sh: [
+        "#!/bin/bash",
+        "# 在支持 OverlayFS 的 Linux 测试机上以 root 运行；upper 与 work 位于同一文件系统。",
+        "set -euo pipefail",
+        "command -v mountpoint >/dev/null || { echo '需要 mountpoint 命令' >&2; exit 1; }",
+        "base=$(mktemp -d /tmp/overlay-lesson.XXXXXXXX)",
+        "cleanup() {",
+        "    if mountpoint -q \"$base/merged\"; then",
+        "        umount \"$base/merged\" || { echo \"卸载失败，保留实验目录 $base\" >&2; return 1; }",
+        "    fi",
+        "    if [[ -d $base/merged ]]; then rmdir \"$base/merged\" || return 1; fi",
+        "    rm -rf -- \"$base\"",
+        "}",
+        "trap cleanup EXIT",
+        "trap 'exit 130' INT",
+        "trap 'exit 143' TERM",
+        "",
+        "mkdir -p \"$base\"/{lower/etc,lower/usr/bin,upper,work,merged}",
+        "echo version=1 > \"$base/lower/etc/app.conf\"",
+        "echo 'sample curl' > \"$base/lower/usr/bin/curl\"",
+        "mount -t overlay overlay -o \"lowerdir=$base/lower,upperdir=$base/upper,workdir=$base/work\" \"$base/merged\"",
+        "",
+        "echo '通过合并视图修改配置，再对照底层和可写层：'",
+        "echo version=2 > \"$base/merged/etc/app.conf\"",
+        "cat \"$base/lower/etc/app.conf\" \"$base/upper/etc/app.conf\"",
+        "rm \"$base/merged/usr/bin/curl\"",
+        "test -f \"$base/lower/usr/bin/curl\"",
+        "test ! -e \"$base/merged/usr/bin/curl\"",
+        "echo 'curl 仍在底层，在合并视图中已消失。以下为可写层的白障：'",
+        "ls -l \"$base/upper/usr/bin/curl\""
+      ].join('\n')
+    };
+
+    let currentCodeKey = 'mini_c';
+
+    function switchCodeTab(key) {
+      currentCodeKey = key;
+      ['mini_c', 'cg2_sh', 'ovl_sh'].forEach(function (k) {
+        const el = document.getElementById('code-tab-' + k);
+        if (k === key) el.className = 'code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition';
+        else el.className = 'px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200';
+      });
+      document.getElementById('code-display').textContent = codeRepo[key];
+    }
+
+    let copyResetTimer;
+    function copyCurrentCode() {
+      clearTimeout(copyResetTimer);
+      const text = codeRepo[currentCodeKey];
+      const btn = document.getElementById('copy-code-btn');
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        if (!document.execCommand('copy')) throw new Error('copy failed');
+        btn.textContent = '✅ 已复制到剪贴板';
+        btn.className = 'rounded-lg border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-semibold text-accentEmerald transition';
+      } catch (e) {
+        btn.textContent = '⚠️ 请手动选择复制';
+        btn.className = 'rounded-lg border border-accentGold/50 bg-accentGold/15 px-3 py-1 font-mono text-xs text-accentGold';
+      }
+      document.body.removeChild(ta);
+      copyResetTimer = setTimeout(function () {
+        btn.textContent = '📋 一键复制代码';
+        btn.className = 'rounded-lg border border-accentCyan/40 bg-accentCyan/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/20';
+      }, 2000);
+    }
+
+    // =========================================================================
+    // MODULE B4.5 Part C: 5 题即时判分测验
+    // =========================================================================
+    const quizData = [
+      {
+        q: '1. 关于 Docker 容器与传统虚拟机（VM）的本质区别以及共享内核的后果，以下哪项描述最准确？',
+        options: [
+          'A. 每个容器内部都运行着一套精简版 Guest Linux Kernel，因此容器崩溃绝不会影响宿主机',
+          'B. 容器直接复用宿主机唯一的 Linux Kernel，启动极快且极省内存；宿主机内核发生 panic 时，同机容器也会中断',
+          'C. 容器必须依赖 Hypervisor 硬件虚拟化才能运行',
+          'D. 容器的启动速度之所以快，是因为 Docker 把程序全部编译成了汇编代码'
+        ],
+        ans: 1,
+        exp: '容器没有独立的 Guest Kernel，本质上是宿主机上戴着 Namespace/Cgroups 滤镜的普通进程，因此极致轻量但共享内核故障域。'
+      },
+      {
+        q: '2. 当我们通过 clone(CLONE_NEWPID) 启动一个容器，容器内看到自己的 nginx 进程是 PID 1，此时在宿主机上执行 ps aux 能否看到这个 nginx 进程？',
+        options: [
+          'A. 完全看不到，因为 PID Namespace 已经把进程从宿主机进程表中彻底抹除了',
+          'B. 可以直接看到！它表现为宿主机上的一个普通进程（例如 PID 24810），宿主机管理员可以按这个 PID 查看它',
+          'C. 只有在关闭 Docker 守护进程后才能看到',
+          'D. 宿主机上看到的 PID 也一定是 1'
+        ],
+        ans: 1,
+        exp: 'PID Namespace 具有父子层级视图：容器内只看到自己被映射为 PID 1，但宿主机全局视角拥有上帝视野，能直接看到并管理所有容器进程。'
+      },
+      {
+        q: '3. 某容器通过 Cgroups v2 限制了 memory.max = 512 MB，但进入容器执行 free -m 却看到总内存为 64 GB（宿主机内存），导致老版本 JVM 申请大堆崩溃。原因是什么？',
+        options: [
+          'A. Cgroups v2 的 memory.max 配置完全没有生效',
+          'B. free -m 读取的 /proc/meminfo 尚未完全 Namespace 化，仍暴露宿主机总内存；需使用支持 Cgroup 感知的新版运行时或部署 LXCFS 覆盖容器 /proc 视图',
+          'C. Docker 自动为容器免费扩容了 64 GB Swap',
+          'D. free 命令在容器里固定写死了 64 GB 假数据'
+        ],
+        ans: 1,
+        exp: '这是云原生经典踩坑：/proc/meminfo 默认反映宿主机全局视图，Cgroup 虽在后台严格限死 512 MB，但未适配 Cgroup 的程序会被 /proc 误导而触发 OOM。'
+      },
+      {
+        q: '4. 在 OverlayFS 联合文件系统中，当容器内部执行 rm /usr/bin/curl 删除一个原本位于只读镜像层（lowerdir）的文件时，底层内核实际做了什么？',
+        options: [
+          'A. 直接从只读镜像层 lowerdir 中把 /usr/bin/curl 永久擦除',
+          'B. 报错 Read-only file system，容器内绝对无法删除镜像里原有的文件',
+          'C. 保持 lowerdir 纹丝不动，而在可写层 upperdir 中创建一个主次设备号为 0, 0 的特殊字符设备（Whiteout 白障）将其遮挡隐藏',
+          'D. 把 /usr/bin/curl 移动到 /dev/null 目录'
+        ],
+        ans: 2,
+        exp: 'OverlayFS 通过在 upperdir 创建 c--------- 0, 0 的 Whiteout 字符设备来标记“底层该文件已删除”，从而在不破坏共享只读镜像的前提下呈现删除效果。'
+      },
+      {
+        q: '5. 容器 A 持续申请内存，超过 memory.max 且无法回收。如果触发了组内 OOM，会发生什么？',
+        options: [
+          'A. 触发宿主机全局 OOM，随机杀掉同宿主机上的邻居容器 B 或 sshd',
+          'B. 内核在 A 的受限组内选择牺牲进程。如果是容器主进程，容器通常以状态 137 退出',
+          'C. 自动把宿主机所有物理内存借给容器 A 使用',
+          'D. 强制重启整台物理服务器'
+        ],
+        ans: 1,
+        exp: '组内 OOM 的选择范围是发生 OOM 的 cgroup 及其后代。可查看 memory.events 中的 oom_kill 计数，结合退出记录排查。'
+      }
+    ];
+
+    const quizAnswered = {};
+
+    function renderQuiz() {
+      const container = document.getElementById('quiz-container');
+      container.innerHTML = '';
+      quizData.forEach(function (item, qIdx) {
+        const card = document.createElement('div');
+        card.className = 'rounded-xl border border-borderDark bg-cardDark p-4';
+
+        const qTitle = document.createElement('div');
+        qTitle.className = 'mb-3 text-sm font-semibold text-white';
+        qTitle.textContent = item.q;
+        card.appendChild(qTitle);
+
+        const optsWrap = document.createElement('div');
+        optsWrap.className = 'space-y-2';
+
+        const fb = document.createElement('div');
+        fb.className = 'mt-3 hidden rounded-lg border p-3 text-xs leading-relaxed';
+
+        item.options.forEach(function (optText, oIdx) {
+          const btn = document.createElement('button');
+          btn.className = 'w-full rounded-lg border border-borderDark bg-panelDark px-3.5 py-2.5 text-left text-xs text-gray-300 transition hover:border-accentCyan/60 hover:text-white';
+          btn.textContent = optText;
+          btn.onclick = function () {
+            if (quizAnswered[qIdx] !== undefined) return;
+            quizAnswered[qIdx] = (oIdx === item.ans);
+
+            const siblings = optsWrap.querySelectorAll('button');
+            siblings.forEach(function (b, bi) {
+              b.disabled = true;
+              if (bi === item.ans) {
+                b.className = 'w-full rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentEmerald';
+              } else if (bi === oIdx && oIdx !== item.ans) {
+                b.className = 'w-full rounded-lg border border-accentCoral bg-accentCoral/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentCoral';
+              } else {
+                b.className = 'w-full rounded-lg border border-borderDark/60 bg-panelDark/50 px-3.5 py-2.5 text-left text-xs text-gray-500';
+              }
+            });
+
+            fb.classList.remove('hidden');
+            if (oIdx === item.ans) {
+              fb.className = 'mt-3 rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-3 text-xs leading-relaxed text-emerald-200';
+              fb.textContent = '✅ 回答正确！' + item.exp;
+            } else {
+              fb.className = 'mt-3 rounded-lg border border-accentCoral/40 bg-accentCoral/10 p-3 text-xs leading-relaxed text-red-200';
+              fb.textContent = '❌ 回答有误。解析：' + item.exp;
+            }
+
+            const score = Object.values(quizAnswered).filter(Boolean).length;
+            const scoreBadge = document.getElementById('quiz-score-badge');
+            scoreBadge.textContent = '得分: ' + score + ' / ' + quizData.length;
+            if (score === quizData.length) {
+              scoreBadge.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3.5 py-1 font-mono text-xs font-bold text-accentEmerald';
+            }
+          };
+          optsWrap.appendChild(btn);
+        });
+
+        card.appendChild(optsWrap);
+        card.appendChild(fb);
+        container.appendChild(card);
+      });
+    }
+
+    // =========================================================================
+    // DOMContentLoaded 全量初始化、实时定时监控与窗口缩放重绘
+    // =========================================================================
+    function redrawAllCanvases() {
+      drawCanvasB41();
+      drawCanvasB42();
+      drawCanvasB43();
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+      setB41Mode('arch');
+      selectNsCard('pid');
+      setCgroupEnabled(true);
+      onB42Sliders();
+      drawCanvasB43();
+      setB44Step(0);
+      runCliCmd('proc_ns');
+      switchCodeTab('mini_c');
+      renderQuiz();
+      updateMissionUI();
+      redrawAllCanvases();
+
+      // 每 350ms 刷新一次 Cgroups v2 实时 CPU 监控曲线
+      setInterval(function () {
+        stepB42Sim();
+      }, 350);
+
+      window.addEventListener('resize', function () {
+        redrawAllCanvases();
+      });
+    });
+  </script>
+</body>
+</html>

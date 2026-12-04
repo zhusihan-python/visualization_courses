@@ -1,0 +1,1944 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>L12：TLB 快表与超线程（Hyper-Threading） | How Linux Works 可视化互动课程</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            bgDark: '#0d1117',
+            cardDark: '#141b26',
+            panelDark: '#0f1622',
+            termDark: '#070a0f',
+            borderDark: '#233044',
+            accentCyan: '#58c4dd',
+            accentGold: '#f0b429',
+            accentEmerald: '#4ade80',
+            accentCoral: '#ff6b6b',
+            accentViolet: '#c084fc'
+          },
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+            mono: ['JetBrains Mono', 'Fira Code', 'Consolas', 'ui-monospace', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      background-color: #0d1117;
+      overflow-wrap: anywhere;
+      color: #c9d1d9;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    }
+    /* 自定义 8px 暗色滚动条 */
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0d1117;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #233044;
+      border-radius: 4px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #334663;
+    }
+    /* 语义柔光 */
+    .glow-cyan { box-shadow: 0 0 18px rgba(88, 196, 221, 0.16); }
+    .glow-gold { box-shadow: 0 0 18px rgba(240, 180, 41, 0.16); }
+    .glow-emerald { box-shadow: 0 0 18px rgba(74, 222, 128, 0.18); }
+    .glow-violet { box-shadow: 0 0 18px rgba(192, 132, 252, 0.16); }
+    .glow-coral { box-shadow: 0 0 18px rgba(255, 107, 107, 0.18); }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.25); }
+    }
+    .pulse-dot {
+      animation: pulseDot 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    }
+    canvas {
+      min-width: 800px;
+      display: block;
+      width: 100%;
+    }
+    .tab-btn-active {
+      background-color: rgba(88, 196, 221, 0.16);
+      border-color: #58c4dd;
+      color: #58c4dd;
+    }
+    .code-tab-active {
+      background-color: #141b26;
+      color: #58c4dd;
+      border-bottom: 2px solid #58c4dd;
+    }
+    input[type="range"] {
+      accent-color: #58c4dd;
+    }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-accentCyan/30 selection:text-white">
+
+  <!-- ===================================================================== -->
+  <!-- 1. 吸顶导航栏 (Sticky Header)                                          -->
+  <!-- ===================================================================== -->
+  <header class="sticky top-0 z-50 border-b border-borderDark bg-bgDark/90 backdrop-blur-md">
+    <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+      <div class="flex items-center gap-3">
+        <span class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-2.5 py-0.5 font-mono text-xs font-bold tracking-wider text-accentCyan">
+          LESSON 12
+        </span>
+        <span class="text-sm font-bold text-white sm:text-base">
+          TLB 快表与超线程
+        </span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 sm:gap-4">
+        <nav class="hidden items-center gap-3 text-xs font-medium text-gray-400 md:flex">
+          <a href="#sec-12-1" class="transition hover:text-accentCyan">12.1 TLB 快表</a>
+          <a href="#sec-12-2" class="transition hover:text-accentCyan">12.2 超线程气泡</a>
+          <a href="#sec-12-3" class="transition hover:text-accentCyan">12.3 拓扑与编译实证</a>
+          <a href="#sec-12-4" class="transition hover:text-accentCyan">12.4 实战与测验</a>
+        </nav>
+        <div id="header-mission-pill" class="flex items-center gap-1.5 rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold transition-all duration-300">
+          <span id="header-mission-dot" class="h-2 w-2 rounded-full bg-accentGold"></span>
+          <span id="header-mission-text">实验任务: 0 / 3</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ===================================================================== -->
+  <!-- 2. 首屏概览区 (Hero Section)                                           -->
+  <!-- ===================================================================== -->
+  <section class="relative overflow-hidden border-b border-borderDark bg-gradient-to-b from-[#111927] via-bgDark to-bgDark">
+    <div class="pointer-events-none absolute -left-24 -top-24 h-80 w-80 rounded-full bg-accentCyan/10 blur-3xl"></div>
+    <div class="pointer-events-none absolute -right-24 top-10 h-80 w-80 rounded-full bg-accentViolet/10 blur-3xl"></div>
+
+    <div class="relative mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16">
+      <div class="mb-4 inline-flex items-center gap-2 rounded-full border border-borderDark bg-cardDark/80 px-3.5 py-1.5 font-mono text-xs text-accentCyan">
+        <span class="pulse-dot h-2 w-2 rounded-full bg-accentCyan"></span>
+        <span>第四篇 · 存储层次与缓存加速（原书 6.7 &amp; 6.15 节）</span>
+      </div>
+
+      <h1 class="mb-4 text-3xl font-extrabold tracking-tight text-white sm:text-4xl lg:text-5xl">
+        TLB 快表与超线程（Hyper-Threading）
+        <span class="mt-2 block bg-gradient-to-r from-accentCyan via-accentEmerald to-accentGold bg-clip-text text-xl font-bold text-transparent sm:text-2xl lg:text-3xl">
+          —— 为什么有了高速缓存还不够快，以及如何榨干 CPU 的“等待气泡”？
+        </span>
+      </h1>
+      <p class="mb-8 max-w-3xl text-sm leading-relaxed text-gray-300 sm:text-base">
+        上一讲我们见识了 L1/L2/L3 高速缓存抹平主存延迟的威力，但仍有两座隐蔽的性能大山横在眼前：其一，进程使用虚拟地址，CPU 怎样快速找到对应的物理页？其二，CPU 运算时其实把大量时间浪费在等待数据从缓存/内存传来的“气泡”上。本讲带你透视硬件如何用 <span class="font-mono text-accentEmerald">TLB 快表</span> 与 <span class="font-mono text-accentViolet">超线程</span> 联手破局。
+      </p>
+
+      <!-- 4 张 KPI 黄金胶囊卡片 -->
+      <div class="mb-8 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="glow-emerald rounded-xl border border-accentEmerald/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentEmerald">Address Translation</div>
+          <div class="text-lg font-bold text-white">TLB 缓存地址翻译</div>
+          <p class="mt-1 text-xs text-gray-400">命中时直接取得虚拟页到物理页的映射，省去查页表的工作</p>
+        </div>
+        <div class="glow-violet rounded-xl border border-accentViolet/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentViolet">Hardware SMT</div>
+          <div class="text-lg font-bold text-white">1 核 → 2 逻辑 CPU</div>
+          <p class="mt-1 text-xs text-gray-400">单物理核提供多份寄存器等硬件上下文，但共享同一套 ALU 执行单元</p>
+        </div>
+        <div class="glow-cyan rounded-xl border border-accentCyan/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentCyan">Kernel Build Proof</div>
+          <div class="text-lg font-bold text-white">93.8s → 73.4s</div>
+          <p class="mt-1 text-xs text-gray-400">样机上的 Linux 内核编译实测（make -j8 vs -j16），墙钟耗时缩短约 22%</p>
+        </div>
+        <div class="glow-gold rounded-xl border border-accentGold/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentGold">Realistic Gain</div>
+          <div class="text-lg font-bold text-white">收益取决于负载</div>
+          <p class="mt-1 text-xs text-gray-400">两个线程可以利用空闲的执行资源，也可能因争抢缓存或带宽而变慢</p>
+        </div>
+      </div>
+
+      <!-- 4 步快速导航条 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark/90 p-3">
+        <div class="mb-2 flex items-center justify-between px-1">
+          <span class="font-mono text-xs text-gray-400">本讲探索路线（点击直达对应实验模块）</span>
+          <span class="font-mono text-xs text-accentCyan">3 个高分屏画布 · 1 个拓扑检视器 · 3 项自动通关任务</span>
+        </div>
+        <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <a href="#sec-12-1" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentEmerald/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentEmerald/15 font-mono font-bold text-accentEmerald">1</span>
+            <span class="truncate text-gray-200 group-hover:text-white">12.1 TLB 快表加速</span>
+          </a>
+          <a href="#sec-12-2" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentGold/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentGold/15 font-mono font-bold text-accentGold">2</span>
+            <span class="truncate text-gray-200 group-hover:text-white">12.2 流水线气泡与 HT</span>
+          </a>
+          <a href="#sec-12-3" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentViolet/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentViolet/15 font-mono font-bold text-accentViolet">3</span>
+            <span class="truncate text-gray-200 group-hover:text-white">12.3 拓扑与内核编译</span>
+          </a>
+          <a href="#sec-12-4" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCyan/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCyan/15 font-mono font-bold text-accentCyan">4</span>
+            <span class="truncate text-gray-200 group-hover:text-white">12.4 实战源码与测验</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- 主体实验模块容器                                                        -->
+  <!-- ===================================================================== -->
+  <main class="mx-auto max-w-6xl space-y-10 px-4 py-10 sm:px-6">
+
+    <!-- =================================================================== -->
+    <!-- Module 12.1: 转译后备缓冲区（TLB）—— 地址翻译怎样加速           -->
+    <!-- =================================================================== -->
+    <section id="sec-12-1" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentEmerald/15 px-2 py-0.5 font-mono text-xs font-bold text-accentEmerald">MODULE 12.1</span>
+          <span class="font-mono text-xs text-gray-400">原书 6.7 节 · 转译后备缓冲区（Translation Lookaside Buffer）</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">转译后备缓冲区（TLB）—— 地址翻译怎样加速</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          TLB 缓存虚拟页到物理页的映射，L1 数据缓存保存要读的内容。为了比较三条路径，这里假设数据始终命中 L1，并把耗时串行相加：查 TLB 用 1 ns，查页表共用 50 ns，读 L1 用 1 ns。实际查表可以利用缓存，地址翻译与数据访问也可能重叠。
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Retina Canvas 动态实验室 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap gap-2">
+            <button id="m121-btn-notlb" onclick="setM121Mode('notlb')" class="rounded-lg border border-accentCoral bg-accentCoral/15 px-3 py-2 text-xs font-bold text-accentCoral transition">
+              无 TLB（查页表 · 51 ns）
+            </button>
+            <button id="m121-btn-hit" onclick="setM121Mode('hit')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentEmerald/60">
+              TLB 命中（2 ns）
+            </button>
+            <button id="m121-btn-miss" onclick="setM121Mode('miss')" class="rounded-lg border border-accentGold/50 bg-accentGold/10 px-3 py-2 text-xs font-bold text-accentGold transition hover:bg-accentGold/20">
+              TLB 未命中（查页表 · 52 ns）
+            </button>
+          </div>
+          <span id="m121-speed-badge" class="rounded-full border border-accentCoral/40 bg-accentCoral/10 px-3 py-1 font-mono text-xs font-bold text-accentCoral">
+            模型总耗时 51 ns
+          </span>
+        </div>
+
+        <!-- Canvas #1 -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-12-1" class="h-[340px]"></canvas>
+        </div>
+
+        <div id="m121-desc-bar" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300"></div>
+      </div>
+
+      <!-- Part B: TLB 命中率实时计算器 + 随堂实验任务 1 -->
+      <div class="mb-5 grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div class="rounded-xl border border-borderDark bg-panelDark p-4 lg:col-span-7">
+          <div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+            <span class="font-mono text-xs font-bold text-accentCyan">🧮 TLB 命中率实时延迟计算器</span>
+            <span class="font-mono text-[11px] text-gray-400">平均延迟 = 命中率 × 2 ns + (1 − 命中率) × 52 ns</span>
+          </div>
+          <div class="mb-3 flex items-center gap-3">
+            <label for="m121-hit-slider" class="shrink-0 font-mono text-xs text-gray-300">TLB 命中率:</label>
+            <input id="m121-hit-slider" type="range" min="0" max="100" step="0.1" value="98.0" oninput="updateM121Calc(this.value)" class="w-full cursor-pointer" />
+            <span id="m121-hit-val" class="w-16 text-right font-mono text-xs font-bold text-accentEmerald">98.0%</span>
+          </div>
+          <div class="grid grid-cols-3 gap-2.5 font-mono text-xs">
+            <div class="rounded-lg border border-borderDark bg-cardDark p-2.5">
+              <div class="text-[10.5px] text-gray-400">有效平均访存延迟</div>
+              <div id="m121-avg-ns" class="mt-1 text-base font-bold text-accentEmerald">3.00 ns</div>
+            </div>
+            <div class="rounded-lg border border-borderDark bg-cardDark p-2.5">
+              <div class="text-[10.5px] text-gray-400">相对无 TLB（51 ns）的速度比</div>
+              <div id="m121-speedup" class="mt-1 text-base font-bold text-accentCyan">17.00×</div>
+            </div>
+            <div class="rounded-lg border border-borderDark bg-cardDark p-2.5">
+              <div class="text-[10.5px] text-gray-400">大页 (HugePages) 助益</div>
+              <div class="mt-1 text-[11px] font-bold text-accentViolet">一条映射可覆盖更大范围</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 随堂任务 1 -->
+        <div id="mission-1-card" class="flex flex-col justify-between rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300 lg:col-span-5">
+          <div>
+            <div class="mb-1.5 flex items-center justify-between gap-2">
+              <span class="flex items-center gap-2 text-sm font-bold text-white">
+                <span class="flex h-5 w-5 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs text-accentGold">1</span>
+                随堂实验任务 #1
+              </span>
+              <span id="mission-1-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-accentGold">
+                进行中 (0/3)
+              </span>
+            </div>
+            <p class="text-xs leading-relaxed text-gray-300">
+              分别点击三个模式，观察哪些路径需要查页表，哪些路径可以直接使用缓存的映射。
+            </p>
+          </div>
+          <div class="mt-3 space-y-1 font-mono text-[11px]">
+            <div id="m1-step-a" class="text-gray-400">○ ① 体验「无 TLB」查页表</div>
+            <div id="m1-step-b" class="text-gray-400">○ ② 体验「TLB 命中」</div>
+            <div id="m1-step-c" class="text-gray-400">○ ③ 体验「TLB 未命中」查页表</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 12.2: CPU 流水线气泡与超线程（Hyper-Threading）原理            -->
+    <!-- =================================================================== -->
+    <section id="sec-12-2" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentGold/15 px-2 py-0.5 font-mono text-xs font-bold text-accentGold">MODULE 12.2</span>
+          <span class="font-mono text-xs text-gray-400">原书 6.15 节 · 复刻图 6-17 与硬件超线程原理</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">CPU 流水线气泡与超线程（Hyper-Threading）原理</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          内存甚至缓存都比 CPU 运算慢，因此 <span class="font-mono text-white">top</span> 的 <span class="font-mono text-accentGold">%CPU</span> 或 <span class="font-mono text-white">sar -P</span> 的 <span class="font-mono text-accentGold">%user / %system</span> 里，其实藏着大量“苦等数据传输”的空转气泡！超线程如何把这些浪费的时间重新榨干？
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Retina Canvas (上：图 6-17 气泡对比 | 下：禁用 vs 启用 HT) -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap gap-2">
+            <button id="m122-ht-off" onclick="setM122HT(false)" class="rounded-lg border border-accentGold bg-accentGold/15 px-3.5 py-2 text-xs font-bold text-accentGold transition">
+              ⏸ 禁用超线程（单线程留大量等待气泡）
+            </button>
+            <button id="m122-ht-on" onclick="setM122HT(true)" class="rounded-lg border border-borderDark bg-cardDark px-3.5 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentEmerald/60">
+              ⚡ 启用超线程（双逻辑 CPU 交错填补气泡）
+            </button>
+          </div>
+          <span id="m122-alu-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-bold text-accentGold">
+            图中执行单元忙碌时间：46%
+          </span>
+        </div>
+
+        <!-- Canvas #2 -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-12-2" class="h-[350px]"></canvas>
+        </div>
+
+        <!-- 醒目避坑卡 -->
+        <div class="mt-4 rounded-xl border border-accentCoral/50 bg-accentCoral/10 p-3.5 text-xs leading-relaxed text-red-100">
+          <span class="mr-1.5 rounded bg-accentCoral px-1.5 py-0.5 font-mono text-[11px] font-bold text-bgDark">概念防踩坑</span>
+          <strong>同步多线程（SMT）让一个物理核支持多个硬件线程。Hyper-Threading 是英特尔对这项技术的称呼。</strong>
+          本例每核有两份寄存器等硬件上下文，共享执行单元。Linux 可把同一进程或不同进程的两个软件线程调度到这对逻辑 CPU 上。
+        </div>
+      </div>
+
+      <!-- Part B: 负载正负收益诊所 (3 场景一键切换) + 随堂实验任务 2 -->
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part B · 超线程负载正负收益诊所（为什么收益取决于负载？）</h3>
+            <p class="text-xs text-gray-400">超线程究竟能赚多少吞吐，完全取决于运行在上面的进程行为。切换 3 种示意场景：</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button id="m122-sc-a" onclick="setM122Scenario('A')" class="rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-bold text-accentEmerald transition">
+              场景 A：访存/编译密集
+            </button>
+            <button id="m122-sc-b" onclick="setM122Scenario('B')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan">
+              场景 B：常规混合业务
+            </button>
+            <button id="m122-sc-c" onclick="setM122Scenario('C')" class="rounded-lg border border-accentCoral/50 bg-accentCoral/10 px-3 py-1.5 font-mono text-xs font-bold text-accentCoral transition hover:bg-accentCoral/20">
+              ⚡ 场景 C：双纯 ALU / 抢 L1 缓存
+            </button>
+          </div>
+        </div>
+
+        <div id="m122-clinic-panel" class="grid grid-cols-1 gap-3 md:grid-cols-12"></div>
+      </div>
+
+      <!-- 随堂任务 2 -->
+      <div id="mission-2-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">2</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #2：看穿超线程的“填气泡”与“争抢退化”</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请在上方切换至「<strong>⚡ 启用超线程</strong>」观察双逻辑 CPU 填补气泡，并在诊所中对比 <strong>场景 A（正收益）</strong> 与 <strong>场景 C（争抢负收益）</strong>！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m2-step-a" class="text-gray-400">○ ① 切换启用超线程观察气泡填充</span>
+              <span id="m2-step-b" class="text-gray-400">○ ② 检视场景 A 访存密集正收益</span>
+              <span id="m2-step-c" class="text-gray-400">○ ③ 触发场景 C 资源争抢负收益</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-2-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/3)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 12.3: 8 核 16 线程拓扑与 Linux 内核编译实证（原书 6.15 节）     -->
+    <!-- =================================================================== -->
+    <section id="sec-12-3" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentViolet/15 px-2 py-0.5 font-mono text-xs font-bold text-accentViolet">MODULE 12.3</span>
+          <span class="font-mono text-xs text-gray-400">原书 6.15 节实测 · thread_siblings_list &amp; make -j8 vs -j16</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">8 核 16 线程拓扑与 Linux 内核编译实证</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          本例展示 8 核 Ryzen 1800X 的两种配置。开启 SMT 后 Linux 可见 16 个逻辑 CPU。下图采用示例编号，实际配对请读取本机的 thread_siblings_list。点击 CPU 查看配对，再比较编译任务的墙钟耗时与 <span class="font-mono text-accentGold">user + sys</span> 柱状图！
+        </p>
+      </div>
+
+      <!-- Part A: 交互式 8 核 16 线程物理拓扑检视器 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap gap-2">
+            <button id="m123-topo-off" onclick="setM123Topo(false)" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-2 font-mono text-xs font-semibold transition">
+              禁用超线程（8 逻辑 CPU：0~7）
+            </button>
+            <button id="m123-topo-on" onclick="setM123Topo(true)" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentViolet/60">
+              启用超线程（16 逻辑 CPU：0~15）
+            </button>
+          </div>
+          <span class="font-mono text-xs text-gray-400">点击下方任意逻辑 CPU 按钮探查兄弟线程</span>
+        </div>
+
+        <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <!-- 8 个物理核网格 -->
+          <div id="m123-cores-grid" class="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:col-span-7"></div>
+
+          <!-- 右侧 sysfs + sar -P ALL 实时探查面板 -->
+          <div class="flex flex-col justify-between rounded-xl border border-borderDark bg-termDark p-4 font-mono text-xs lg:col-span-5">
+            <div>
+              <div class="mb-2 flex items-center justify-between border-b border-borderDark pb-2">
+                <span class="font-bold text-accentViolet">SYSFS 拓扑探查终端</span>
+                <span id="m123-sel-pill" class="rounded bg-accentCyan/15 px-2 py-0.5 text-[11px] font-bold text-accentCyan">已选中: CPU 0</span>
+              </div>
+              <pre id="m123-sysfs-out" class="overflow-x-auto leading-relaxed text-gray-200"></pre>
+            </div>
+            <div id="m123-topo-note" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-2.5 font-sans text-xs leading-relaxed text-gray-300"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Part B: High-DPI Retina Canvas 内核编译实证柱状图 -->
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part B · Linux 内核构建耗时对比（make -j8 vs make -j16）</h3>
+            <p class="text-xs text-gray-400">切换视角，发现一个极其反直觉的现象：墙钟耗时变短了 22%，累计 CPU 时间却暴涨了 55%！</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button id="m123-view-real" onclick="setM123ChartView('real')" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-1.5 font-mono text-xs font-semibold transition">
+              ⏱️ 墙钟耗时 real (↓22%)
+            </button>
+            <button id="m123-view-cpu" onclick="setM123ChartView('cpu')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentGold/60">
+              🔥 累计执行时间 user + sys (↑55%!)
+            </button>
+          </div>
+        </div>
+
+        <!-- Canvas #3 -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-12-3" class="h-[270px]"></canvas>
+        </div>
+
+        <div id="m123-chart-note" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 text-xs leading-relaxed text-gray-300"></div>
+      </div>
+
+      <!-- 随堂任务 3 -->
+      <div id="mission-3-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">3</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #3：探查兄弟超线程并破解 user 暴涨之谜</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请切换至「<strong>启用超线程（16 逻辑 CPU）</strong>」并点击探查任意一个逻辑 CPU 的兄弟配对，再将编译柱状图切至「<strong>🔥 累计执行时间 user + sys</strong>」！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m3-step-a" class="text-gray-400">○ ① 启用超线程并点击探查兄弟线程</span>
+              <span id="m3-step-b" class="text-gray-400">○ ② 切换查看 user + sys 累计时间视角</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-3-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 12.4: 章末实战、源码库、5 题互动测验与 12 条总结矩阵             -->
+    <!-- =================================================================== -->
+    <section id="sec-12-4" class="scroll-mt-20 space-y-6 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div>
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentCyan/15 px-2 py-0.5 font-mono text-xs font-bold text-accentCyan">MODULE 12.4</span>
+          <span class="font-mono text-xs text-gray-400">CLI 排障 · 完整源码库 · 5 题测验 · 总结矩阵</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">离线 Linux 排障终端、实战源码库与随堂测验</h2>
+      </div>
+
+      <!-- Part A: CLI 排障模拟终端 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part A · 离线 Linux 排障终端（点击预设命令查看示例输出）</h3>
+          <span class="font-mono text-xs text-gray-500">ubuntu@how-linux-works:~/ch06$</span>
+        </div>
+        <div class="mb-3 flex flex-wrap gap-2">
+          <button onclick="runCliCmd('siblings')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentViolet transition hover:border-accentViolet">
+            $ cat thread_siblings_list
+          </button>
+          <button onclick="runCliCmd('sar_ht')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentCyan transition hover:border-accentCyan">
+            $ sar -P ALL 1 1 (HT On)
+          </button>
+          <button onclick="runCliCmd('make_ht')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentEmerald transition hover:border-accentEmerald">
+            $ time make -j8 vs -j16
+          </button>
+          <button onclick="runCliCmd('perf_tlb')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentGold transition hover:border-accentGold">
+            $ perf stat -e dTLB-load-misses
+          </button>
+        </div>
+        <div class="rounded-xl border border-borderDark bg-termDark p-4 font-mono text-xs leading-relaxed">
+          <pre id="cli-output" class="overflow-x-auto whitespace-pre-wrap text-gray-200"></pre>
+          <div id="cli-explain" class="mt-3 border-t border-borderDark/80 pt-2.5 text-accentGold"></div>
+        </div>
+      </div>
+
+      <!-- Part B: 多标签完整代码/脚本库 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part B · 实证源码与运维压测脚本库</h3>
+          <button id="copy-code-btn" onclick="copyCurrentCode()" class="rounded-lg border border-accentCyan/40 bg-accentCyan/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/20">
+            📋 一键复制代码
+          </button>
+        </div>
+
+        <div class="flex flex-wrap rounded-t-lg border-b border-borderDark bg-termDark/70">
+          <button onclick="switchCodeTab('ht_topo_sh')" id="code-tab-ht_topo_sh" class="code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition">
+            inspect_ht_topology.sh
+          </button>
+          <button onclick="switchCodeTab('bench_ht_sh')" id="code-tab-bench_ht_sh" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            bench_ht_kernel.sh
+          </button>
+          <button onclick="switchCodeTab('tlb_c')" id="code-tab-tlb_c" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            tlb_stride_demo.c
+          </button>
+        </div>
+        <div class="overflow-x-auto rounded-b-lg border border-t-0 border-borderDark bg-termDark p-4">
+          <pre class="font-mono text-xs leading-relaxed text-gray-200"><code id="code-display"></code></pre>
+        </div>
+      </div>
+
+      <!-- Part C: 5 题互动测验 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4 sm:p-5">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part C · 5 题随堂互动测验</h3>
+            <p class="text-xs text-gray-400">检验你对 TLB 快表、超线程本质、兄弟拓扑与内核编译实测数据的理解</p>
+          </div>
+          <div id="quiz-score-badge" class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-3.5 py-1 font-mono text-xs font-bold text-accentCyan">
+            得分: 0 / 5
+          </div>
+        </div>
+        <div id="quiz-container" class="space-y-4"></div>
+      </div>
+
+      <!-- Part D: 12 条核心要点总结矩阵 -->
+      <div>
+        <h3 class="mb-3 text-sm font-bold text-white">Part D · L12 核心要点速查矩阵（12 条）</h3>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">01 · TLB 存在的根本原因</div>
+            <p class="text-xs text-gray-400">访问虚拟地址需要翻译地址并取得数据。缓存常用的页映射可以省去重复查页表的工作。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">02 · TLB 命中</div>
+            <p class="text-xs text-gray-400">TLB 命中时，CPU 可以直接使用已缓存的页映射。目标数据能否命中 L1 取决于数据缓存的内容。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">03 · TLB Miss 的性能代价</div>
+            <p class="text-xs text-gray-400">频繁访问许多不同的页可能增加 TLB 未命中。使用大页可以增大每条映射的覆盖范围，缓解 TLB 压力。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">04 · CPU 的“等待数据传输气泡”</div>
+            <p class="text-xs text-gray-400">内存与缓存延迟远高于 CPU 运算，导致 CPU 在真实执行中经常停顿等待数据从下层传上来。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">05 · %CPU / %user 包含等待时间</div>
+            <p class="text-xs text-gray-400">线程占用 CPU 期间的访存停顿仍计入运行时间。线程因 I/O 睡眠、让出 CPU 的时间不计入其 user 或 sys。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">06 · 超线程的硬件本质</div>
+            <p class="text-xs text-gray-400">为单个物理核配备多份（通常 2 份）寄存器等上下文资源并共享执行单元，被 OS 识别为多个逻辑 CPU。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">07 · 超线程 ≠ 软件多线程</div>
+            <p class="text-xs text-gray-400">Linux 可把同一进程或不同进程的软件线程调度到同一物理核的两个硬件线程上。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">08 · 吞吐收益随负载变化</div>
+            <p class="text-xs text-gray-400">兄弟线程能利用空闲执行资源时，吞吐可能提高。逻辑 CPU 数量不能直接换算成性能增幅。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">09 · 警惕超线程负收益场景</div>
+            <p class="text-xs text-gray-400">当双逻辑 CPU 运行纯计算或高度争抢 L1 缓存的负载时，不仅填不满气泡还会互相踩踏，吞吐反降。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">10 · 探查兄弟超线程配对</div>
+            <p class="text-xs text-gray-400">读取 /sys/devices/system/cpu/cpuN/topology/thread_siblings_list 即可确认共享同一物理核的逻辑 CPU 对。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">11 · 内核编译 93.8s → 73.4s</div>
+            <p class="text-xs text-gray-400">本次构建从 SMT 关闭、-j8 改为 SMT 开启、-j16，耗时缩短约 22%，累计 user 从 9m35s 增至 15m02s。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">12 · 生产上线前务必实测对比</div>
+            <p class="text-xs text-gray-400">不要盲目迷信开启超线程；搭建高负载服务器前，应分别施加真实业务负载对比开启与禁用时的性能。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- 页脚 (Footer)                                                         -->
+  <!-- ===================================================================== -->
+  <footer class="border-t border-borderDark bg-panelDark/50 py-8 text-center">
+    <div class="mx-auto max-w-6xl px-4">
+      <div class="font-mono text-xs font-semibold text-accentCyan">
+        《How Linux Works》L12：TLB 快表与超线程 · 3Blue1Brown 工程美学标准
+      </div>
+      <p class="mt-1.5 text-xs text-gray-500">
+        第四篇「存储层次与缓存加速」第 2 讲（原书 6.7 &amp; 6.15 节） · 下一讲：L13 内核 Page Cache、脏页回写与调优
+      </p>
+    </div>
+  </footer>
+
+  <!-- ===================================================================== -->
+  <!-- 核心交互与高分屏 Retina Canvas 引擎脚本                                 -->
+  <!-- ===================================================================== -->
+  <script>
+    // =========================================================================
+    // 0. 通用工具函数：High-DPI Canvas 初始化 & 兼容圆角矩形 & 箭头
+    // =========================================================================
+    function setupCanvas(canvas) {
+      if (!canvas) return null;
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      const width = Math.max(rect.width || 600, 280);
+      const height = rect.height || 300;
+      const pixelsWide = Math.round(width * dpr);
+      const pixelsHigh = Math.round(height * dpr);
+      if (canvas.width !== pixelsWide) canvas.width = pixelsWide;
+      if (canvas.height !== pixelsHigh) canvas.height = pixelsHigh;
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      return { ctx, width, height };
+    }
+
+    function drawRoundedRect(ctx, x, y, w, h, r) {
+      const radius = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.lineTo(x + w - radius, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+      ctx.lineTo(x + w, y + h - radius);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+      ctx.lineTo(x + radius, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+      ctx.lineTo(x, y + radius);
+      ctx.quadraticCurveTo(x, y, x + radius, y);
+      ctx.closePath();
+    }
+
+    function drawArrow(ctx, x1, y1, x2, y2, color, lw) {
+      const headLen = 8;
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = lw || 1.8;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
+      ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // =========================================================================
+    // 全局 3 项随堂实验任务状态管理
+    // =========================================================================
+    const missions = {
+      m1NoTlb: false,
+      m1Hit: false,
+      m1Miss: false,
+      m1Done: false,
+      m2HtOn: false,
+      m2ScA: false,
+      m2ScC: false,
+      m2Done: false,
+      m3Sibling: false,
+      m3CpuView: false,
+      m3Done: false
+    };
+
+    function updateMissionUI() {
+      // Mission 1
+      if (missions.m1NoTlb) {
+        const el = document.getElementById('m1-step-a');
+        el.textContent = '✅ ① 已体验「无 TLB」查页表 (~51 ns)';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m1Hit) {
+        const el = document.getElementById('m1-step-b');
+        el.textContent = '✅ ② 已体验「TLB 命中」 (~2 ns)';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m1Miss) {
+        const el = document.getElementById('m1-step-c');
+        el.textContent = '✅ ③ 已体验「TLB 未命中」查页表 (~52 ns)';
+        el.className = 'text-accentEmerald';
+      }
+      const m1Cnt = (missions.m1NoTlb ? 1 : 0) + (missions.m1Hit ? 1 : 0) + (missions.m1Miss ? 1 : 0);
+      const b1 = document.getElementById('mission-1-badge');
+      const c1 = document.getElementById('mission-1-card');
+      if (m1Cnt === 3) {
+        missions.m1Done = true;
+        b1.textContent = '✅ 已通关';
+        b1.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-2.5 py-0.5 font-mono text-[11px] font-bold text-accentEmerald';
+        c1.className = 'flex flex-col justify-between rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300 lg:col-span-5';
+      } else {
+        b1.textContent = '进行中 (' + m1Cnt + '/3)';
+      }
+
+      // Mission 2
+      if (missions.m2HtOn) {
+        const el = document.getElementById('m2-step-a');
+        el.textContent = '✅ ① 已切换启用超线程观察气泡填充';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m2ScA) {
+        const el = document.getElementById('m2-step-b');
+        el.textContent = '✅ ② 已检视场景 A 访存密集正收益';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m2ScC) {
+        const el = document.getElementById('m2-step-c');
+        el.textContent = '✅ ③ 已触发场景 C 资源争抢负收益';
+        el.className = 'text-accentEmerald';
+      }
+      const m2Cnt = (missions.m2HtOn ? 1 : 0) + (missions.m2ScA ? 1 : 0) + (missions.m2ScC ? 1 : 0);
+      const b2 = document.getElementById('mission-2-badge');
+      const c2 = document.getElementById('mission-2-card');
+      if (m2Cnt === 3) {
+        missions.m2Done = true;
+        b2.textContent = '✅ 任务 2 通关';
+        b2.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c2.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b2.textContent = '进行中 (' + m2Cnt + '/3)';
+      }
+
+      // Mission 3
+      if (missions.m3Sibling) {
+        const el = document.getElementById('m3-step-a');
+        el.textContent = '✅ ① 已启用超线程并探查兄弟线程配对';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m3CpuView) {
+        const el = document.getElementById('m3-step-b');
+        el.textContent = '✅ ② 已切换查看 user + sys 累计时间视角';
+        el.className = 'text-accentEmerald';
+      }
+      const m3Cnt = (missions.m3Sibling ? 1 : 0) + (missions.m3CpuView ? 1 : 0);
+      const b3 = document.getElementById('mission-3-badge');
+      const c3 = document.getElementById('mission-3-card');
+      if (m3Cnt === 2) {
+        missions.m3Done = true;
+        b3.textContent = '✅ 任务 3 通关';
+        b3.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c3.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b3.textContent = '进行中 (' + m3Cnt + '/2)';
+      }
+
+      // Header progress pill
+      const total = (missions.m1Done ? 1 : 0) + (missions.m2Done ? 1 : 0) + (missions.m3Done ? 1 : 0);
+      const pill = document.getElementById('header-mission-pill');
+      const dot = document.getElementById('header-mission-dot');
+      const txt = document.getElementById('header-mission-text');
+      txt.textContent = '实验任务: ' + total + ' / 3';
+      if (total === 3) {
+        pill.className = 'flex items-center gap-1.5 rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald glow-emerald transition-all duration-300';
+        dot.className = 'h-2 w-2 rounded-full bg-accentEmerald';
+      }
+    }
+
+    // =========================================================================
+    // MODULE 12.1: TLB 快表两步动态画布 (Canvas #1) + 命中率计算器
+    // =========================================================================
+    let m121Mode = 'notlb'; // 'notlb' | 'hit' | 'miss'
+    let m121Phase = 0;
+
+    function setM121Mode(mode, recordVisit = true) {
+      m121Mode = mode;
+      m121Phase = 0;
+
+      const bNo = document.getElementById('m121-btn-notlb');
+      const bHit = document.getElementById('m121-btn-hit');
+      const bMiss = document.getElementById('m121-btn-miss');
+      bNo.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentCoral/60';
+      bHit.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentEmerald/60';
+      bMiss.className = 'rounded-lg border border-accentGold/50 bg-accentGold/10 px-3 py-2 text-xs font-bold text-accentGold transition hover:bg-accentGold/20';
+
+      const badge = document.getElementById('m121-speed-badge');
+      const desc = document.getElementById('m121-desc-bar');
+
+      if (mode === 'notlb') {
+        bNo.className = 'rounded-lg border border-accentCoral bg-accentCoral/15 px-3 py-2 text-xs font-bold text-accentCoral transition';
+        badge.textContent = '模型总耗时 51 ns';
+        badge.className = 'rounded-full border border-accentCoral/40 bg-accentCoral/10 px-3 py-1 font-mono text-xs font-bold text-accentCoral';
+        desc.textContent = '没有 TLB 时，先查进程页表得到映射，再读 L1 中的数据。本例为 50 + 1 = 51 ns。';
+        if (recordVisit) missions.m1NoTlb = true;
+      } else if (mode === 'hit') {
+        bHit.className = 'rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3 py-2 text-xs font-bold text-accentEmerald transition';
+        badge.textContent = '模型总耗时 2 ns';
+        badge.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        desc.textContent = 'TLB 中已有该虚拟页的映射，直接得到物理页号，再读 L1 中的数据。本例为 1 + 1 = 2 ns。';
+        if (recordVisit) missions.m1Hit = true;
+      } else {
+        bMiss.className = 'rounded-lg border border-accentGold bg-accentGold/25 px-3 py-2 text-xs font-bold text-white transition';
+        badge.textContent = '模型总耗时 52 ns';
+        badge.className = 'rounded-full border border-accentGold/50 bg-accentGold/15 px-3 py-1 font-mono text-xs font-bold text-accentGold';
+        desc.textContent = 'TLB 中没有该映射。硬件查页表，找到有效且允许读取的映射，填入 TLB 后继续读数据。本次无需处理缺页异常，模型耗时为 1 + 50 + 1 = 52 ns。';
+        if (recordVisit) missions.m1Miss = true;
+      }
+      updateMissionUI();
+      drawCanvas121();
+    }
+
+    function updateM121Calc(val) {
+      const ratePct = parseFloat(val);
+      const r = ratePct / 100;
+      const avgNs = r * 2.0 + (1 - r) * 52.0;
+      const speedup = 51.0 / avgNs;
+
+      document.getElementById('m121-hit-val').textContent = ratePct.toFixed(1) + '%';
+      const avgEl = document.getElementById('m121-avg-ns');
+      avgEl.textContent = avgNs.toFixed(2) + ' ns';
+      avgEl.className = avgNs <= 5 ? 'mt-1 text-base font-bold text-accentEmerald' : (avgNs <= 15 ? 'mt-1 text-base font-bold text-accentGold' : 'mt-1 text-base font-bold text-accentCoral');
+      document.getElementById('m121-speedup').textContent = speedup.toFixed(2) + '×';
+    }
+
+    function drawCanvas121() {
+      const canvas = document.getElementById('canvas-12-1');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      // 清晰三区留白：左区 3%~52% (CPU 芯片内部：核心 + TLB + L1) | 缓冲带 52%~64% (内存总线) | 右区 64%~97% (物理主存 RAM)
+      const cpuX = w * 0.03, cpuW = w * 0.49;
+      const ramX = w * 0.64, ramW = w * 0.33;
+      const topY = 34, mainH = 224;
+
+      // 1. CPU 芯片外框
+      drawRoundedRect(ctx, cpuX, topY, cpuW, mainH, 12);
+      ctx.fillStyle = 'rgba(20, 27, 38, 0.92)';
+      ctx.fill();
+      ctx.strokeStyle = '#58c4dd';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      ctx.fillStyle = '#58c4dd';
+      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText('CPU 芯片内部', cpuX + 12, topY + 20);
+
+      // CPU 内部左块：执行核（发出虚拟地址）
+      const coreX = cpuX + 12, coreW = cpuW * 0.38;
+      drawRoundedRect(ctx, coreX, topY + 38, coreW, 168, 8);
+      ctx.fillStyle = '#0f1622';
+      ctx.fill();
+      ctx.strokeStyle = '#334663';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 12px Inter, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('CPU 核心', coreX + coreW / 2, topY + 78);
+      ctx.fillStyle = '#58c4dd';
+      ctx.font = '600 10.5px "JetBrains Mono", monospace';
+      ctx.fillText('请求虚拟地址', coreX + coreW / 2, topY + 106);
+      ctx.fillStyle = '#f0b429';
+      ctx.fillText('0x7ff0_1040', coreX + coreW / 2, topY + 126);
+      ctx.fillStyle = '#9ca3af';
+      ctx.font = '10px Inter, sans-serif';
+      ctx.fillText('① 译址 → ② 取数', coreX + coreW / 2, topY + 162);
+
+      // CPU 内部右块：上 TLB 快表，下 L1 高速缓存
+      const subX = coreX + coreW + 18;
+      const subW = cpuX + cpuW - subX - 12;
+
+      // TLB 快表块
+      const tlbY = topY + 38, tlbH = 74;
+      drawRoundedRect(ctx, subX, tlbY, subW, tlbH, 8);
+      if (m121Mode === 'notlb') {
+        ctx.fillStyle = 'rgba(15, 22, 34, 0.45)';
+        ctx.strokeStyle = '#334155';
+        ctx.setLineDash([4, 3]);
+      } else if (m121Mode === 'hit') {
+        ctx.fillStyle = 'rgba(74, 222, 128, 0.22)';
+        ctx.strokeStyle = '#4ade80';
+      } else {
+        ctx.fillStyle = 'rgba(240, 180, 41, 0.18)';
+        ctx.strokeStyle = '#f0b429';
+      }
+      ctx.fill();
+      ctx.lineWidth = m121Mode === 'notlb' ? 1.2 : 2;
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = m121Mode === 'notlb' ? '#64748b' : '#ffffff';
+      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(m121Mode === 'notlb' ? '无 TLB 快表' : 'TLB 快表 (~1ns)', subX + subW / 2, tlbY + 28);
+      ctx.fillStyle = m121Mode === 'hit' ? '#4ade80' : (m121Mode === 'miss' ? '#ff6b6b' : '#475569');
+      ctx.font = '700 10.5px "JetBrains Mono", monospace';
+      ctx.fillText(
+        m121Mode === 'hit' ? '命中：得到物理页号' : (m121Mode === 'miss' ? '未命中：查页表' : '直接查页表'),
+        subX + subW / 2,
+        tlbY + 52
+      );
+
+      // L1 Cache 块
+      const l1Y = topY + 130, l1H = 76;
+      drawRoundedRect(ctx, subX, l1Y, subW, l1H, 8);
+      ctx.fillStyle = 'rgba(88, 196, 221, 0.18)';
+      ctx.fill();
+      ctx.strokeStyle = '#58c4dd';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.fillText('L1 高速缓存 (~1ns)', subX + subW / 2, l1Y + 30);
+      ctx.fillStyle = '#4ade80';
+      ctx.font = '700 10.5px "JetBrains Mono", monospace';
+      ctx.fillText('步骤②：数据命中读取', subX + subW / 2, l1Y + 54);
+
+      // 2. 右区：物理主存 RAM 外框
+      drawRoundedRect(ctx, ramX, topY, ramW, mainH, 12);
+      ctx.fillStyle = 'rgba(20, 27, 38, 0.92)';
+      ctx.fill();
+      ctx.strokeStyle = m121Mode === 'hit' ? '#233044' : '#ff6b6b';
+      ctx.lineWidth = m121Mode === 'hit' ? 1.3 : 2;
+      ctx.stroke();
+
+      ctx.fillStyle = m121Mode === 'hit' ? '#64748b' : '#ff6b6b';
+      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText('物理主存 RAM', ramX + 12, topY + 20);
+
+      // 主存内页表块
+      const ptY = topY + 38, ptH = 84;
+      drawRoundedRect(ctx, ramX + 12, ptY, ramW - 24, ptH, 8);
+      ctx.fillStyle = m121Mode === 'hit' ? '#0f1622' : 'rgba(192, 132, 252, 0.22)';
+      ctx.fill();
+      ctx.strokeStyle = m121Mode === 'hit' ? '#233044' : '#c084fc';
+      ctx.lineWidth = m121Mode === 'hit' ? 1 : 2;
+      ctx.stroke();
+      ctx.fillStyle = m121Mode === 'hit' ? '#64748b' : '#ffffff';
+      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('进程页表 (Page Table)', ramX + ramW / 2, ptY + 32);
+      ctx.fillStyle = m121Mode === 'hit' ? '#475569' : '#ff6b6b';
+      ctx.font = '600 10.5px "JetBrains Mono", monospace';
+      ctx.fillText(m121Mode === 'hit' ? '本次无需访问!' : '🐢 慢速查表 (~50 ns)', ramX + ramW / 2, ptY + 58);
+
+      // 主存内物理数据区
+      drawRoundedRect(ctx, ramX + 12, topY + 136, ramW - 24, 70, 8);
+      ctx.fillStyle = '#0f1622';
+      ctx.fill();
+      ctx.strokeStyle = '#233044';
+      ctx.stroke();
+      ctx.fillStyle = '#64748b';
+      ctx.font = '600 11px Inter, sans-serif';
+      ctx.fillText('物理内存数据副本', ramX + ramW / 2, topY + 168);
+      ctx.font = '10px "JetBrains Mono", monospace';
+      ctx.fillText('(已被 L1 缓存命中)', ramX + ramW / 2, topY + 188);
+
+      // 3. 路径箭头与动态粒子
+      const p = (m121Phase % 100) / 100;
+      const coreRight = coreX + coreW;
+      const tlbMidY = tlbY + tlbH / 2;
+      const l1MidY = l1Y + l1H / 2;
+      const ptMidY = ptY + ptH / 2;
+
+      // 步骤② L1 命中连线 (三模式均有)
+      drawArrow(ctx, coreRight + 3, l1MidY, subX - 3, l1MidY, '#58c4dd', 1.8);
+
+      if (m121Mode === 'hit') {
+        // 仅在 CPU 内部闭环：核心 <-> TLB，核心 <-> L1
+        drawArrow(ctx, coreRight + 3, tlbMidY, subX - 3, tlbMidY, '#4ade80', 2.4);
+        // 粒子极速穿梭
+        const px = p < 0.5 ? (coreRight + (subX - coreRight) * (p * 2)) : (coreRight + (subX - coreRight) * ((p - 0.5) * 2));
+        const py = p < 0.5 ? tlbMidY : l1MidY;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(px, py, 5.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#4ade80';
+        ctx.shadowColor = '#4ade80';
+        ctx.shadowBlur = 12;
+        ctx.fill();
+        ctx.restore();
+      } else {
+        // 跨总线长途往返主存页表
+        const startX = m121Mode === 'miss' ? (subX + subW + 4) : (coreRight + 4);
+        if (m121Mode === 'miss') {
+          drawArrow(ctx, coreRight + 3, tlbMidY, subX - 3, tlbMidY, '#f0b429', 2);
+        }
+        drawArrow(ctx, startX, tlbMidY - 8, ramX - 4, ptMidY - 8, '#ff6b6b', 2.2);
+        drawArrow(ctx, ramX - 4, ptMidY + 8, startX, tlbMidY + 8, '#f0b429', 2.0);
+
+        ctx.fillStyle = '#ff6b6b';
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('查页表 50 ns', (cpuX + cpuW + ramX) / 2, tlbMidY - 18);
+        if (m121Mode === 'miss') {
+          ctx.fillStyle = '#f0b429';
+          ctx.fillText('← 填回 TLB', (cpuX + cpuW + ramX) / 2, tlbMidY + 24);
+        }
+
+        // 慢速往返粒子
+        let px, py;
+        if (p < 0.45) {
+          const t = p / 0.45;
+          px = startX + (ramX - startX) * t;
+          py = tlbMidY - 8;
+        } else if (p < 0.9) {
+          const t = (p - 0.45) / 0.45;
+          px = ramX - (ramX - startX) * t;
+          py = tlbMidY + 8;
+        } else {
+          const t = (p - 0.9) / 0.1;
+          px = coreRight + (subX - coreRight) * t;
+          py = l1MidY;
+        }
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(px, py, 5.5, 0, Math.PI * 2);
+        ctx.fillStyle = p < 0.9 ? '#ff6b6b' : '#58c4dd';
+        ctx.shadowColor = p < 0.9 ? '#ff6b6b' : '#58c4dd';
+        ctx.shadowBlur = 12;
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // 4. 底部总耗时可视化对比条
+      const barY = topY + mainH + 22;
+      const barX = cpuX;
+      const barMaxW = (ramX + ramW) - cpuX;
+      const totalNs = m121Mode === 'hit' ? 2 : (m121Mode === 'notlb' ? 51 : 52);
+      const fillW = Math.max(16, (totalNs / 55) * (barMaxW - 140));
+
+      ctx.fillStyle = '#9ca3af';
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText('模型总耗时', barX, barY + 16);
+
+      const trackX = barX + 128;
+      const trackW = barMaxW - 132;
+      drawRoundedRect(ctx, trackX, barY, trackW, 24, 6);
+      ctx.fillStyle = '#0f1622';
+      ctx.fill();
+      ctx.strokeStyle = '#233044';
+      ctx.stroke();
+
+      drawRoundedRect(ctx, trackX + 2, barY + 2, fillW, 20, 4);
+      ctx.fillStyle = m121Mode === 'hit' ? '#4ade80' : (m121Mode === 'miss' ? '#f0b429' : '#ff6b6b');
+      ctx.fill();
+
+      ctx.fillStyle = m121Mode === 'hit' ? '#4ade80' : '#ffffff';
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.textAlign = m121Mode === 'hit' ? 'left' : 'right';
+      ctx.fillText(totalNs + ' ns', trackX + fillW + (m121Mode === 'hit' ? 10 : -6), barY + 16);
+    }
+
+    // =========================================================================
+    // MODULE 12.2: CPU 流水线气泡与超线程 (Canvas #2) + 3 场景诊所
+    // =========================================================================
+    let m122HtOn = false;
+    let m122Tick = 0;
+
+    function setM122HT(on) {
+      m122HtOn = on;
+      const bOff = document.getElementById('m122-ht-off');
+      const bOn = document.getElementById('m122-ht-on');
+      const badge = document.getElementById('m122-alu-badge');
+
+      if (!on) {
+        bOff.className = 'rounded-lg border border-accentGold bg-accentGold/15 px-3.5 py-2 text-xs font-bold text-accentGold transition';
+        bOn.className = 'rounded-lg border border-borderDark bg-cardDark px-3.5 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentEmerald/60';
+        badge.textContent = '图中执行单元忙碌时间：46%';
+        badge.className = 'rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-bold text-accentGold';
+      } else {
+        bOff.className = 'rounded-lg border border-borderDark bg-cardDark px-3.5 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentGold/60';
+        bOn.className = 'rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3.5 py-2 text-xs font-bold text-accentEmerald transition';
+        badge.textContent = '图中执行单元忙碌时间：88%';
+        badge.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        missions.m2HtOn = true;
+        updateMissionUI();
+      }
+      drawCanvas122();
+    }
+
+    function drawCanvas122() {
+      const canvas = document.getElementById('canvas-12-2');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 112, padR = 20;
+      const trackW = Math.max(w - padL - padR, 180);
+
+      // ---- 上半区：复刻原书图 6-17（印象中的处理 vs 实际的处理）----
+      ctx.fillStyle = '#9ca3af';
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText('① 原书图 6-17：为什么 %CPU 100% 往往藏着大量等待气泡？', 16, 20);
+
+      // 行 1：印象中的处理
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '600 11px Inter, sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText('印象中的处理', padL - 12, 52);
+
+      drawRoundedRect(ctx, padL, 34, trackW, 28, 5);
+      ctx.fillStyle = 'rgba(88, 196, 221, 0.26)';
+      ctx.fill();
+      ctx.strokeStyle = '#58c4dd';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 11px Inter, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('全程连续高速运算（假象）', padL + trackW / 2, 52);
+
+      // 行 2：实际的处理（运算 + 等待数据传输气泡）
+      ctx.fillStyle = '#f0b429';
+      ctx.font = '700 11px Inter, sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText('实际的处理', padL - 12, 96);
+
+      const realSegs = [
+        { s: 0, e: 0.16, type: 'calc' },
+        { s: 0.16, e: 0.42, type: 'wait' },
+        { s: 0.42, e: 0.56, type: 'calc' },
+        { s: 0.56, e: 0.84, type: 'wait' },
+        { s: 0.84, e: 1.0, type: 'calc' }
+      ];
+      realSegs.forEach(function (seg) {
+        const x1 = padL + seg.s * trackW;
+        const sw = (seg.e - seg.s) * trackW;
+        drawRoundedRect(ctx, x1 + 1, 78, sw - 2, 28, 4);
+        if (seg.type === 'calc') {
+          ctx.fillStyle = 'rgba(88, 196, 221, 0.30)';
+          ctx.strokeStyle = '#58c4dd';
+        } else {
+          ctx.fillStyle = 'rgba(240, 180, 41, 0.14)';
+          ctx.strokeStyle = '#f0b429';
+          ctx.setLineDash([3, 3]);
+        }
+        ctx.fill();
+        ctx.lineWidth = 1.3;
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        if (sw > 44) {
+          ctx.fillStyle = seg.type === 'calc' ? '#ffffff' : '#f0b429';
+          ctx.font = '600 10px Inter, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(seg.type === 'calc' ? '运算' : '等待数据传输(气泡)', x1 + sw / 2, 96);
+        }
+      });
+
+      // 醒目监控指标提醒
+      ctx.fillStyle = '#f0b429';
+      ctx.font = '600 10.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText('线程仍在 CPU 上运行时，等待内存的周期也计入 CPU 时间。', 16, 128);
+
+      // 分隔虚线
+      ctx.save();
+      ctx.strokeStyle = '#233044';
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(16, 146);
+      ctx.lineTo(w - 16, 146);
+      ctx.stroke();
+      ctx.restore();
+
+      // ---- 下半区：单物理核内部结构（2 份硬件寄存器 -> 共享 1 套 ALU）----
+      ctx.fillStyle = m122HtOn ? '#4ade80' : '#c084fc';
+      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(
+        m122HtOn ? '② 启用 SMT：另一个线程可以利用部分空闲执行时段' : '② 禁用超线程：物理核仅跑 1 个逻辑 CPU，ALU 大量时间被迫空等！',
+        16,
+        168
+      );
+
+      // 左侧寄存器盒 (占宽 28%)，右侧共享 ALU 流水线时间轴 (占宽 66%)
+      const regX = 16, regW = Math.min(w * 0.27, 175);
+      const pipeX = regX + regW + 24;
+      const pipeW = Math.max(w - pipeX - 18, 180);
+
+      // 寄存器套 0 (逻辑 CPU 0)
+      drawRoundedRect(ctx, regX, 184, regW, 56, 7);
+      ctx.fillStyle = 'rgba(88, 196, 221, 0.16)';
+      ctx.fill();
+      ctx.strokeStyle = '#58c4dd';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('硬件寄存器套 0', regX + regW / 2, 206);
+      ctx.fillStyle = '#58c4dd';
+      ctx.font = '10px Inter, sans-serif';
+      ctx.fillText('逻辑 CPU 0 (线程 0)', regX + regW / 2, 226);
+
+      // 寄存器套 1 (逻辑 CPU 1)
+      drawRoundedRect(ctx, regX, 252, regW, 56, 7);
+      ctx.fillStyle = m122HtOn ? 'rgba(192, 132, 252, 0.18)' : 'rgba(15, 22, 34, 0.5)';
+      ctx.fill();
+      ctx.strokeStyle = m122HtOn ? '#c084fc' : '#233044';
+      ctx.lineWidth = m122HtOn ? 1.6 : 1;
+      ctx.stroke();
+      ctx.fillStyle = m122HtOn ? '#ffffff' : '#475569';
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.fillText(m122HtOn ? '硬件寄存器套 1' : '寄存器套 1 (禁用)', regX + regW / 2, 274);
+      ctx.fillStyle = m122HtOn ? '#c084fc' : '#475569';
+      ctx.font = '10px Inter, sans-serif';
+      ctx.fillText(m122HtOn ? '逻辑 CPU 1 (线程 1)' : '未向 OS 暴露', regX + regW / 2, 294);
+
+      drawArrow(ctx, regX + regW + 3, 212, pipeX - 4, 238, '#58c4dd', 1.8);
+      if (m122HtOn) {
+        drawArrow(ctx, regX + regW + 3, 280, pipeX - 4, 254, '#c084fc', 1.8);
+      }
+
+      // 右侧共享 ALU 执行流水线
+      drawRoundedRect(ctx, pipeX, 184, pipeW, 124, 9);
+      ctx.fillStyle = '#0f1622';
+      ctx.fill();
+      ctx.strokeStyle = m122HtOn ? '#4ade80' : '#334663';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText('核心内共享的一个执行单元（示意）', pipeX + 12, 204);
+
+      const slots = m122HtOn
+        ? [
+            { s: 0.00, e: 0.16, who: 'T0' },
+            { s: 0.16, e: 0.36, who: 'T1' },
+            { s: 0.36, e: 0.42, who: 'WAIT' },
+            { s: 0.42, e: 0.56, who: 'T0' },
+            { s: 0.56, e: 0.78, who: 'T1' },
+            { s: 0.78, e: 0.84, who: 'WAIT' },
+            { s: 0.84, e: 1.00, who: 'T0' }
+          ]
+        : [
+            { s: 0.00, e: 0.16, who: 'T0' },
+            { s: 0.16, e: 0.42, who: 'WAIT' },
+            { s: 0.42, e: 0.56, who: 'T0' },
+            { s: 0.56, e: 0.84, who: 'WAIT' },
+            { s: 0.84, e: 1.00, who: 'T0' }
+          ];
+
+      const innerX = pipeX + 12, innerW = pipeW - 24;
+      slots.forEach(function (sl) {
+        const sx = innerX + sl.s * innerW;
+        const sw = (sl.e - sl.s) * innerW;
+        drawRoundedRect(ctx, sx + 1, 220, Math.max(sw - 2, 4), 48, 5);
+        if (sl.who === 'T0') {
+          ctx.fillStyle = 'rgba(88, 196, 221, 0.32)';
+          ctx.strokeStyle = '#58c4dd';
+        } else if (sl.who === 'T1') {
+          ctx.fillStyle = 'rgba(192, 132, 252, 0.34)';
+          ctx.strokeStyle = '#c084fc';
+        } else {
+          ctx.fillStyle = 'rgba(240, 180, 41, 0.10)';
+          ctx.strokeStyle = '#f0b429';
+          ctx.setLineDash([3, 3]);
+        }
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        if (sw > 28) {
+          ctx.fillStyle = sl.who === 'WAIT' ? '#f0b429' : '#ffffff';
+          ctx.font = '700 10.5px "JetBrains Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(sl.who === 'WAIT' ? '气泡' : sl.who, sx + sw / 2, 248);
+        }
+      });
+
+      // 扫描时钟游标
+      const scanX = innerX + ((m122Tick * 1.4) % innerW);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(74, 222, 128, 0.85)';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(scanX, 214);
+      ctx.lineTo(scanX, 274);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.fillStyle = '#9ca3af';
+      ctx.font = '10px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText('■ 青=CPU0(T0)  ■ 紫=CPU1(T1 填补空隙)  ■ 虚框=ALU 闲置气泡', innerX, 294);
+    }
+
+    // Part B: 负载正负收益诊所
+    function setM122Scenario(sc) {
+      ['a', 'b', 'c'].forEach(function (k) {
+        const b = document.getElementById('m122-sc-' + k);
+        b.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan';
+      });
+      const panel = document.getElementById('m122-clinic-panel');
+
+      if (sc === 'A') {
+        document.getElementById('m122-sc-a').className = 'rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-bold text-accentEmerald transition';
+        panel.innerHTML =
+          '<div class="rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-3.5 md:col-span-4">' +
+          '<div class="font-mono text-xs text-gray-300">示意吞吐变化</div>' +
+          '<div class="mt-1 font-mono text-2xl font-extrabold text-accentEmerald">明显提升</div>' +
+          '<div class="mt-1 text-[11px] text-emerald-200">典型代表：gcc 编译内核、Web 后端服务</div>' +
+          '</div>' +
+          '<div class="rounded-lg border border-borderDark bg-cardDark p-3.5 text-xs leading-relaxed text-gray-300 md:col-span-8">' +
+          '<div class="mb-1 font-bold text-white">为何能榨出理想正收益？</div>' +
+          '在此示例中，线程有时要等待分支结果或内存数据，单线程可能留下空闲的执行时段。启用超线程后，兄弟逻辑 CPU 趁着对方等内存的空窗顺畅接管 ALU，吞吐大幅跃升！' +
+          '</div>';
+        missions.m2ScA = true;
+      } else if (sc === 'B') {
+        document.getElementById('m122-sc-b').className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-1.5 font-mono text-xs font-bold transition';
+        panel.innerHTML =
+          '<div class="rounded-lg border border-accentCyan/40 bg-accentCyan/10 p-3.5 md:col-span-4">' +
+          '<div class="font-mono text-xs text-gray-300">示意吞吐变化</div>' +
+          '<div class="mt-1 font-mono text-2xl font-extrabold text-accentCyan">小幅提升</div>' +
+          '<div class="mt-1 text-[11px] text-cyan-200">典型代表：常规通用微服务与混合任务</div>' +
+          '</div>' +
+          '<div class="rounded-lg border border-borderDark bg-cardDark p-3.5 text-xs leading-relaxed text-gray-300 md:col-span-8">' +
+          '<div class="mb-1 font-bold text-white">温和稳健的吞吐提升</div>' +
+          '混合负载中既有计算也有访存，超线程能够回收一部分流水线空窗，但因为两线程仍需竞争共享的物理执行端口，性能取决于双方留下多少空闲资源。' +
+          '</div>';
+      } else {
+        document.getElementById('m122-sc-c').className = 'rounded-lg border border-accentCoral bg-accentCoral/25 px-3 py-1.5 font-mono text-xs font-bold text-white transition';
+        panel.innerHTML =
+          '<div class="rounded-lg border border-accentCoral/50 bg-accentCoral/15 p-3.5 md:col-span-4">' +
+          '<div class="font-mono text-xs text-gray-200">示意吞吐变化</div>' +
+          '<div class="mt-1 font-mono text-2xl font-extrabold text-accentCoral">可能下降</div>' +
+          '<div class="mt-1 text-[11px] text-red-200">典型代表：HPC 密集浮点/SIMD、L1 缓存敏感型计算</div>' +
+          '</div>' +
+          '<div class="rounded-lg border border-accentCoral/30 bg-cardDark p-3.5 text-xs leading-relaxed text-gray-300 md:col-span-8">' +
+          '<div class="mb-1 font-bold text-accentCoral">🚨 为什么超线程反而拖慢了系统？</div>' +
+          '若一个线程已占满关键执行端口，另一个线程很难增加吞吐。如果两者的热点数据还在同一缓存中反复互相驱逐，总吞吐可能下降。' +
+          '</div>';
+        missions.m2ScC = true;
+      }
+      updateMissionUI();
+    }
+
+    // =========================================================================
+    // MODULE 12.3: 8 核 16 线程拓扑检视器 + 内核编译实证柱状图 (Canvas #3)
+    // =========================================================================
+    let m123HtOn = false;
+    let m123SelectedCpu = 0;
+    let m123ChartView = 'real'; // 'real' | 'cpu'
+
+    function setM123Topo(htOn) {
+      m123HtOn = htOn;
+      if (!htOn && m123SelectedCpu > 7) m123SelectedCpu = 0;
+      const bOff = document.getElementById('m123-topo-off');
+      const bOn = document.getElementById('m123-topo-on');
+      if (!htOn) {
+        bOff.className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-2 font-mono text-xs font-semibold transition';
+        bOn.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentViolet/60';
+      } else {
+        bOff.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan/60';
+        bOn.className = 'rounded-lg border border-accentViolet bg-accentViolet/20 px-3 py-2 font-mono text-xs font-bold text-accentViolet transition';
+      }
+      renderM123Cores();
+      renderM123Sysfs();
+    }
+
+    function selectM123Cpu(cpuId) {
+      m123SelectedCpu = cpuId;
+      if (m123HtOn) {
+        missions.m3Sibling = true;
+        updateMissionUI();
+      }
+      renderM123Cores();
+      renderM123Sysfs();
+    }
+
+    function renderM123Cores() {
+      const grid = document.getElementById('m123-cores-grid');
+      grid.innerHTML = '';
+
+      for (let core = 0; core < 8; core++) {
+        const card = document.createElement('div');
+        const c0 = m123HtOn ? core * 2 : core;
+        const c1 = m123HtOn ? core * 2 + 1 : -1;
+        const isCoreSelected = (m123SelectedCpu === c0 || m123SelectedCpu === c1);
+
+        card.className = 'rounded-xl border p-2.5 transition ' +
+          (isCoreSelected ? 'border-accentViolet bg-accentViolet/10 glow-violet' : 'border-borderDark bg-cardDark');
+
+        const hdr = document.createElement('div');
+        hdr.className = 'mb-2 flex items-center justify-between font-mono text-[10.5px]';
+        hdr.innerHTML = '<span class="font-bold ' + (isCoreSelected ? 'text-accentViolet' : 'text-gray-400') + '">物理核 #' + core + '</span>' +
+          '<span class="text-gray-500">' + (m123HtOn ? '2 线程' : '1 线程') + '</span>';
+        card.appendChild(hdr);
+
+        const btnWrap = document.createElement('div');
+        btnWrap.className = m123HtOn ? 'grid grid-cols-2 gap-1.5' : 'grid grid-cols-1';
+
+        const list = m123HtOn ? [c0, c1] : [c0];
+        list.forEach(function (cid) {
+          const btn = document.createElement('button');
+          const sel = (cid === m123SelectedCpu);
+          const isSib = (m123HtOn && isCoreSelected && !sel);
+          btn.className = 'rounded-lg border py-2 font-mono text-xs font-bold transition ' +
+            (sel ? 'border-accentCyan bg-accentCyan/20 text-white' : (isSib ? 'border-accentGold bg-accentGold/15 text-accentGold' : 'border-borderDark bg-panelDark text-gray-300 hover:border-accentCyan/50'));
+          btn.textContent = 'CPU ' + cid;
+          btn.onclick = function () { selectM123Cpu(cid); };
+          btnWrap.appendChild(btn);
+        });
+
+        card.appendChild(btnWrap);
+        grid.appendChild(card);
+      }
+    }
+
+    function renderM123Sysfs() {
+      const cid = m123SelectedCpu;
+      const coreId = m123HtOn ? Math.floor(cid / 2) : cid;
+      const sibPair = m123HtOn ? (coreId * 2 + '-' + (coreId * 2 + 1)) : String(cid);
+      const otherSib = m123HtOn ? (cid % 2 === 0 ? cid + 1 : cid - 1) : null;
+
+      document.getElementById('m123-sel-pill').textContent = '已选中: CPU ' + cid + ' (物理核 #' + coreId + ')';
+
+      const out = [
+        '$ cat /sys/devices/system/cpu/cpu' + cid + '/topology/thread_siblings_list',
+        sibPair,
+        '',
+        '$ sar -P ' + (m123HtOn ? cid + ',' + otherSib : cid) + ' 1 1  # 示例输出节选',
+        '14:46:23  CPU   %user   %nice %system  %idle',
+        '14:46:23  ' + String(cid).padStart(3) + '    2.00    0.00    0.00  98.00  <-- 选中',
+        m123HtOn
+          ? '14:46:23  ' + String(otherSib).padStart(3) + '    1.00    0.00    0.00  99.00  <-- 兄弟超线程'
+          : '          (超线程已禁用，全机共 8 个逻辑 CPU: 0~7)'
+      ].join('\n');
+      document.getElementById('m123-sysfs-out').textContent = out;
+
+      const note = document.getElementById('m123-topo-note');
+      if (m123HtOn) {
+        note.innerHTML = '当前 <strong>CPU ' + cid + '</strong> 与 <strong class="text-accentGold">CPU ' + otherSib + '</strong> 是一对兄弟超线程（共居 <strong>物理核 #' + coreId + '</strong>），共享同一套执行单元与 L1/L2 缓存。';
+      } else {
+        note.innerHTML = '当前已禁用超线程，<strong>CPU ' + cid + '</strong> 独占 <strong>物理核 #' + coreId + '</strong> 的执行资源，末级缓存仍可能由多个物理核共享。';
+      }
+    }
+
+    // Part B: Linux 内核编译柱状图 (Canvas #3)
+    function setM123ChartView(view) {
+      m123ChartView = view;
+      const bR = document.getElementById('m123-view-real');
+      const bC = document.getElementById('m123-view-cpu');
+      const note = document.getElementById('m123-chart-note');
+
+      if (view === 'real') {
+        bR.className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-1.5 font-mono text-xs font-semibold transition';
+        bC.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentGold/60';
+        note.innerHTML = '<strong class="text-accentEmerald">✅ 墙钟耗时实测（原书 6.15 节）：</strong>在样机上编译 Linux 内核时，禁用超线程 (<span class="font-mono text-white">make -j8</span>) 需 <strong>93.8 秒</strong>，启用超线程 (<span class="font-mono text-white">make -j16</span>) 缩短至 <strong>73.4 秒</strong>，墙钟耗时缩短约 <strong>22%</strong>，完成同一任务的速度约为原来的 <strong>1.28 倍</strong>。这两次运行的 SMT 状态与编译并行度都不同。';
+      } else {
+        bR.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan/60';
+        bC.className = 'rounded-lg border border-accentGold bg-accentGold/15 px-3 py-1.5 font-mono text-xs font-bold text-accentGold transition';
+        note.innerHTML = '<strong class="text-accentGold">🔍 为何累计执行时间 user+sys 反而暴涨了 55%？（632.6s → 981.4s）</strong>user + sys 累加本次编译各任务实际占用逻辑 CPU 的时间。更多任务可以同时运行，即使墙钟耗时缩短，累计值也可能上升。仅凭这两次计时无法判定其中有多少时间花在资源争用上。';
+        missions.m3CpuView = true;
+        updateMissionUI();
+      }
+      drawCanvas123();
+    }
+
+    function drawCanvas123() {
+      const canvas = document.getElementById('canvas-12-3');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 62, padR = 30, padT = 40, padB = 46;
+      const plotW = Math.max(w - padL - padR, 180);
+      const plotH = h - padT - padB;
+
+      const isReal = (m123ChartView === 'real');
+      const maxVal = isReal ? 110 : 1100;
+      const bars = isReal
+        ? [
+            { label: '禁用 HT (make -j8)', sub: '1m33.773s', val: 93.8, c: '#58c4dd', bg: 'rgba(88,196,221,0.28)' },
+            { label: '启用 HT (make -j16)', sub: '1m13.356s (耗时 ↓22%)', val: 73.4, c: '#4ade80', bg: 'rgba(74,222,128,0.30)' }
+          ]
+        : [
+            { label: '禁用 HT (make -j8)', sub: 'user 575.432s + sys 57.140s', val: 632.6, c: '#58c4dd', bg: 'rgba(88,196,221,0.28)' },
+            { label: '启用 HT (make -j16)', sub: 'user 902.800s + sys 78.588s', val: 981.4, c: '#f0b429', bg: 'rgba(240,180,41,0.30)' }
+          ];
+
+      // 水平网格
+      for (let i = 0; i <= 4; i++) {
+        const v = (maxVal / 4) * i;
+        const y = padT + plotH - (v / maxVal) * plotH;
+        ctx.strokeStyle = '#1f2b3d';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(padL, y);
+        ctx.lineTo(padL + plotW, y);
+        ctx.stroke();
+
+        ctx.fillStyle = '#9ca3af';
+        ctx.font = '10px "JetBrains Mono", monospace';
+        ctx.textAlign = 'right';
+        ctx.fillText(Math.round(v) + 's', padL - 8, y + 3);
+      }
+
+      // 两根大柱子
+      const bw = Math.min(plotW * 0.28, 140);
+      const centers = [padL + plotW * 0.28, padL + plotW * 0.72];
+
+      bars.forEach(function (b, idx) {
+        const cx = centers[idx];
+        const bh = (b.val / maxVal) * plotH;
+        const y = padT + plotH - bh;
+
+        drawRoundedRect(ctx, cx - bw / 2, y, bw, bh, 7);
+        ctx.fillStyle = b.bg;
+        ctx.fill();
+        ctx.strokeStyle = b.c;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.fillStyle = b.c;
+        ctx.font = '700 14px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(b.val.toFixed(1) + ' s', cx, y - 10);
+
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '700 11.5px "JetBrains Mono", monospace';
+        ctx.fillText(b.label, cx, padT + plotH + 18);
+        ctx.fillStyle = b.c;
+        ctx.font = '600 10px Inter, sans-serif';
+        ctx.fillText(b.sub, cx, padT + plotH + 34);
+      });
+
+      // 标题
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(
+        isReal ? 'Linux 内核编译墙钟耗时 real（越短越好）' : 'Linux 内核编译累计执行时间 user + sys（各任务 CPU 时间之和）',
+        padL,
+        20
+      );
+    }
+
+    // =========================================================================
+    // MODULE 12.4 Part A: 离线 CLI 排障终端模拟器
+    // =========================================================================
+    const cliPresets = {
+      siblings: {
+        out: [
+          '$ for i in 0 2 4 6 8 10 12 14; do',
+          '    printf "cpu%-2d siblings -> %s\\n" $i "$(cat /sys/devices/system/cpu/cpu$i/topology/thread_siblings_list)"',
+          '  done',
+          'cpu0  siblings -> 0-1',
+          'cpu2  siblings -> 2-3',
+          'cpu4  siblings -> 4-5',
+          'cpu6  siblings -> 6-7',
+          'cpu8  siblings -> 8-9',
+          'cpu10 siblings -> 10-11',
+          'cpu12 siblings -> 12-13',
+          'cpu14 siblings -> 14-15'
+        ].join('\n'),
+        exp: '💡 解读（原书 6.15 节）：8 核开启超线程后暴露 16 个逻辑 CPU，两两成对共享同一个物理核心。'
+      },
+      sar_ht: {
+        out: [
+          '$ sar -P ALL 1 1',
+          '14:46:23  CPU   %user   %nice %system %iowait  %steal   %idle',
+          '14:46:23    0    2.00    0.00    0.00    0.00    0.00   98.00',
+          '14:46:23    1    1.00    0.00    0.00    0.00    0.00   99.00',
+          '...',
+          '14:46:23   14    2.00    0.00    0.00    0.00    0.00   98.00',
+          '14:46:23   15    1.01    0.00    0.00    0.00    0.00   98.99'
+        ].join('\n'),
+        exp: '💡 解读：启用超线程后，sar -P ALL 识别出 0~15 共 16 个逻辑 CPU，每个代表物理核中的一个硬件超线程。'
+      },
+      make_ht: {
+        out: [
+          '# 1. 禁用超线程 (8 核 8 逻辑 CPU)：',
+          '$ time make -j8 >/dev/null 2>&1',
+          'real    1m33.773s   (93.8 s)',
+          'user    9m35.432s   (575.4 s)',
+          'sys     0m57.140s   (57.1 s)',
+          '',
+          '# 2. 启用超线程 (8 核 16 逻辑 CPU)：',
+          '$ time make -j16 >/dev/null 2>&1',
+          'real    1m13.356s   (73.4 s  --> 耗时缩短约 22%)',
+          'user    15m2.800s   (902.8 s)',
+          'sys     1m18.588s   (78.6 s)'
+        ].join('\n'),
+        exp: '💡 解读：在样机上编译 Linux 内核时，同时开启 SMT 并把构建并行度从 8 调到 16，这次构建耗时缩短约 22%。'
+      },
+      perf_tlb: {
+        out: [
+          '$ perf stat -e dTLB-loads,dTLB-load-misses ./tlb_stride_demo 64',
+          '$ perf stat -e dTLB-loads,dTLB-load-misses ./tlb_stride_demo 4096'
+        ].join('\n'),
+        exp: '比较两次运行的耗时与 dTLB 读取未命中计数。步长也会改变数据缓存命中情况。硬件支持的事件可用 perf list 查看。'
+      }
+    };
+
+    function runCliCmd(key) {
+      const d = cliPresets[key];
+      document.getElementById('cli-output').textContent = d.out;
+      document.getElementById('cli-explain').textContent = d.exp;
+    }
+
+    // =========================================================================
+    // MODULE 12.4 Part B: 安全代码库（字符串数组 + .textContent）
+    // =========================================================================
+    const codeRepo = {
+      ht_topo_sh: [
+        '#!/bin/bash',
+        '# inspect_ht_topology.sh - 查看当前进程可用的 CPU 数量，以及 sysfs 公布的同核逻辑 CPU 列表',
+        '',
+        'echo "=== 1. 当前进程可用的 CPU 数量（nproc） ==="',
+        'nproc',
+        '',
+        'echo ""',
+        'echo "=== 2. 各逻辑 CPU 的 thread_siblings_list (成对即共享同一物理核) ==="',
+        'for cpu_dir in /sys/devices/system/cpu/cpu[0-9]*; do',
+        '    cpu=$(basename "$cpu_dir")',
+        '    sib_file="$cpu_dir/topology/thread_siblings_list"',
+        '    if [ -r "$sib_file" ]; then',
+        '        printf "%-6s -> siblings: %s\\n" "$cpu" "$(cat "$sib_file")"',
+        '    fi',
+        'done | sort -V'
+      ].join('\n'),
+      bench_ht_sh: [
+        "#!/bin/bash",
+        "# 在已配置好的内核构建目录中，记录一次构建的 real、user、sys。",
+        "# 对照时两次使用相同源码、配置和工具链，各从没有编译产物的构建目录开始。",
+        "# 每次记录 SMT 状态与 -j 值；只改变 -j 不能模拟开关 SMT。",
+        "set -eu",
+        "if [[ $# != 1 || ! $1 =~ ^[1-9][0-9]*$ ]]; then",
+        "    echo \"用法：在构建目录中运行 bash bench_ht_kernel.sh <并行任务数>\" >&2",
+        "    exit 2",
+        "fi",
+        "if [[ ! -f Makefile || ! -f .config ]]; then",
+        "    echo \"请进入有 Makefile 和 .config 的内核构建目录。\" >&2",
+        "    exit 1",
+        "fi",
+        "smt=/sys/devices/system/cpu/smt/active",
+        "if [[ -r $smt ]]; then echo \"SMT active: $(cat \"$smt\")\"; fi",
+        "echo \"构建目录：$PWD，并行任务数：$1\"",
+        "time -p make -j\"$1\""
+      ].join('\n'),
+      tlb_c: [
+        '/* 比较固定步长访问；缓存、预取、实际页大小和透明大页均可能影响耗时。 */',
+        '/* 编译：cc -O2 -o tlb_stride_demo tlb_stride_demo.c */',
+        '/* 对照：./tlb_stride_demo 64 与 ./tlb_stride_demo $(getconf PAGESIZE) */',
+        '#include <errno.h>',
+        '#include <stdio.h>',
+        '#include <stdlib.h>',
+        '#include <string.h>',
+        '#include <time.h>',
+        '',
+        '#define ARRAY_MB   256',
+        '#define ARRAY_SIZE ((size_t)ARRAY_MB * 1024 * 1024)',
+        '#define ACCESSES   50000000UL',
+        '',
+        'static double now_ms(void) {',
+        '    struct timespec ts;',
+        '    clock_gettime(CLOCK_MONOTONIC, &ts);',
+        '    return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;',
+        '}',
+        '',
+        'int main(int argc, char *argv[]) {',
+        "    if (argc > 2) {",
+        "        fprintf(stderr, \"usage: %s [stride_bytes]\\n\", argv[0]);",
+        "        return EXIT_FAILURE;",
+        "    }",
+        "    const char *arg = argc == 2 ? argv[1] : \"4096\";",
+        "    char *end;",
+        "    errno = 0;",
+        "    unsigned long stride_arg = strtoul(arg, &end, 10);",
+        "    if (*arg < '0' || *arg > '9' || errno || *end || stride_arg == 0 || stride_arg >= ARRAY_SIZE) {",
+        "        fprintf(stderr, \"stride must be between 1 and %zu bytes\\n\", ARRAY_SIZE - 1);",
+        "        return EXIT_FAILURE;",
+        "    }",
+        "    size_t stride = (size_t)stride_arg;",
+        '    char *buf = malloc(ARRAY_SIZE);',
+        '    if (!buf) { perror("malloc"); return EXIT_FAILURE; }',
+        '    memset(buf, 1, ARRAY_SIZE); /* 预热物理页，排除首次缺页干扰 */',
+        '',
+        '    double t0 = now_ms();',
+        '    const volatile unsigned char *data = (unsigned char *)buf;',
+        '    unsigned long sum = 0;',
+        '    size_t idx = 0;',
+        '    for (unsigned long i = 0; i < ACCESSES; i++) {',
+        '        sum += data[idx];',
+        '        idx += stride;',
+        '        if (idx >= ARRAY_SIZE) idx -= ARRAY_SIZE;',
+        '    }',
+        '    double t1 = now_ms();',
+        '',
+        '    printf("stride = %5zu B | 5000 万次访问耗时 = %.2f ms (sum=%lu)\\n",',
+        '           stride, t1 - t0, sum);',
+        '    free(buf);',
+        '    return EXIT_SUCCESS;',
+        '}'
+      ].join('\n')
+    };
+
+    let currentCodeKey = 'ht_topo_sh';
+
+    let copyTimer;
+    function resetCopyFeedback() {
+      clearTimeout(copyTimer);
+      document.getElementById('copy-code-btn').textContent = '📋 一键复制代码';
+    }
+
+    function switchCodeTab(key) {
+      resetCopyFeedback();
+      currentCodeKey = key;
+      ['ht_topo_sh', 'bench_ht_sh', 'tlb_c'].forEach(function (k) {
+        const el = document.getElementById('code-tab-' + k);
+        if (k === key) el.className = 'code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition';
+        else el.className = 'px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200';
+      });
+      document.getElementById('code-display').textContent = codeRepo[key];
+    }
+
+    function copyCurrentCode() {
+      const text = codeRepo[currentCodeKey];
+      const btn = document.getElementById('copy-code-btn');
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        if (!document.execCommand('copy')) throw new Error('Copy failed');
+        btn.textContent = '✅ 已复制到剪贴板';
+      } catch (e) {
+        btn.textContent = '⚠️ 请手动选择复制';
+      }
+      document.body.removeChild(ta);
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(resetCopyFeedback, 2000);
+    }
+
+    // =========================================================================
+    // MODULE 12.4 Part C: 5 题互动测验
+    // =========================================================================
+    const quizData = [
+      {
+        q: '1. 程序读取一页已有有效映射的数据，为什么 TLB 命中能让这次访问更快？',
+        options: [
+          'A. 因为没有 TLB 时高速缓存会被自动禁用',
+          'B. 因为 TLB 中已有这页的地址映射，CPU 可以省去查页表的工作',
+          'C. 因为 TLB 负责把磁盘文件缓存到内存中',
+          'D. 因为没有 TLB 就无法使用多核 CPU'
+        ],
+        ans: 1,
+        exp: 'TLB 命中表示已有地址映射可用。TLB 未命中时，若页表中存在有效且权限匹配的映射，硬件查表后即可继续访问。'
+      },
+      {
+        q: '2. 关于 CPU 硬件“超线程（Hyper-Threading）”与软件“多线程（Thread）”的关系，以下哪项说法完全正确？',
+        options: [
+          'A. 超线程就是操作系统创建的高优先级软件线程',
+          'B. 必须先在代码里写 pthread_create，CPU 的超线程才会生效',
+          'C. 超线程是 CPU 硬件机制（单核提供多份寄存器资源并暴露为多个逻辑 CPU），操作系统可在这些逻辑 CPU 上调度软件线程',
+          'D. 开启超线程后，单核就能像两颗独立物理核一样获得 2 倍纯计算算力'
+        ],
+        ans: 2,
+        exp: 'SMT 在一个物理核上提供多个硬件上下文，软件线程则由操作系统调度。多个任务共享执行资源，实际收益取决于负载。'
+      },
+      {
+        q: '3. 在开启超线程的 Linux 服务器上，查看 /sys/devices/system/cpu/cpu0/topology/thread_siblings_list 输出为 "0-1"，这意味着什么？',
+        options: [
+          'A. 系统总共只有 2 颗物理 CPU',
+          'B. 逻辑 CPU 0 与逻辑 CPU 1 是同一个物理 CPU 核心中的一对兄弟超线程',
+          'C. 逻辑 CPU 0 和 1 处于故障离线状态',
+          'D. CPU 0 的 L1 缓存容量为 1 MB'
+        ],
+        ans: 1,
+        exp: 'thread_siblings_list 用于确认哪些逻辑 CPU 共享同一个物理核心；输出 0-1 表示逻辑 CPU 0 与 1 为同一物理核内的一对超线程。'
+      },
+      {
+        q: '4. 【读表实战】原书在样机上编译 Linux 内核时，禁用超线程 (make -j8) 测得 real 93.8s / user 575.4s，启用超线程 (make -j16) 测得 real 73.4s / user 902.8s。为何 real 变短了 22%，user 却反而暴涨？',
+        options: [
+          'A. 因为启用超线程后内核编译了更多份代码',
+          'B. 因为 user 按各编译任务实际在用户态运行的时间累加，更多任务并行时，墙钟时间可以缩短而累计 CPU 时间增加',
+          'C. 因为 make -j16 把部分任务交给了磁盘执行',
+          'D. 因为 Linux 的 time 命令在开启超线程时存在统计翻倍 Bug'
+        ],
+        ans: 1,
+        exp: 'real 记录从开始到结束经过了多久，user 累加各编译任务在用户态占用 CPU 的时间。两个指标反映的是不同的量。'
+      },
+      {
+        q: '5. 在以下哪种工作负载场景下，启用超线程最有可能出现“吞吐量不升反降（负收益）”？',
+        options: [
+          'A. 大型 C/C++ 项目并行编译（存在较多分支与访存等待气泡）',
+          'B. 两个纯密集计算且频繁争抢同一块 32 KB L1d 缓存的进程同时跑在同一物理核的一对超线程上',
+          'C. 存在大量等待内存数据传输气泡的混合 Web 服务',
+          'D. 系统处于 99% 空闲休眠状态'
+        ],
+        ans: 1,
+        exp: '当单线程已把物理执行单元占满（无气泡可填）且两兄弟线程互相驱逐共享的 L1 缓存时，超线程反而会拉低吞吐量，因此上线前必须实测对比。'
+      }
+    ];
+
+    const quizAnswered = {};
+
+    function renderQuiz() {
+      const container = document.getElementById('quiz-container');
+      container.innerHTML = '';
+      quizData.forEach(function (item, qIdx) {
+        const card = document.createElement('div');
+        card.className = 'rounded-xl border border-borderDark bg-cardDark p-4';
+
+        const qTitle = document.createElement('div');
+        qTitle.className = 'mb-3 text-sm font-semibold text-white';
+        qTitle.textContent = item.q;
+        card.appendChild(qTitle);
+
+        const optsWrap = document.createElement('div');
+        optsWrap.className = 'space-y-2';
+
+        const fb = document.createElement('div');
+        fb.className = 'mt-3 hidden rounded-lg border p-3 text-xs leading-relaxed';
+
+        item.options.forEach(function (optText, oIdx) {
+          const btn = document.createElement('button');
+          btn.className = 'w-full rounded-lg border border-borderDark bg-panelDark px-3.5 py-2.5 text-left text-xs text-gray-300 transition hover:border-accentCyan/60 hover:text-white';
+          btn.textContent = optText;
+          btn.onclick = function () {
+            if (quizAnswered[qIdx] !== undefined) return;
+            quizAnswered[qIdx] = (oIdx === item.ans);
+
+            const siblings = optsWrap.querySelectorAll('button');
+            siblings.forEach(function (b, bi) {
+              b.disabled = true;
+              if (bi === item.ans) {
+                b.className = 'w-full rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentEmerald';
+              } else if (bi === oIdx && oIdx !== item.ans) {
+                b.className = 'w-full rounded-lg border border-accentCoral bg-accentCoral/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentCoral';
+              } else {
+                b.className = 'w-full rounded-lg border border-borderDark/60 bg-panelDark/50 px-3.5 py-2.5 text-left text-xs text-gray-500';
+              }
+            });
+
+            fb.classList.remove('hidden');
+            if (oIdx === item.ans) {
+              fb.className = 'mt-3 rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-3 text-xs leading-relaxed text-emerald-200';
+              fb.textContent = '✅ 回答正确！' + item.exp;
+            } else {
+              fb.className = 'mt-3 rounded-lg border border-accentCoral/40 bg-accentCoral/10 p-3 text-xs leading-relaxed text-red-200';
+              fb.textContent = '❌ 回答有误。解析：' + item.exp;
+            }
+
+            const score = Object.values(quizAnswered).filter(Boolean).length;
+            const scoreBadge = document.getElementById('quiz-score-badge');
+            scoreBadge.textContent = '得分: ' + score + ' / ' + quizData.length;
+            if (score === quizData.length) {
+              scoreBadge.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3.5 py-1 font-mono text-xs font-bold text-accentEmerald';
+            }
+          };
+          optsWrap.appendChild(btn);
+        });
+
+        card.appendChild(optsWrap);
+        card.appendChild(fb);
+        container.appendChild(card);
+      });
+    }
+
+    // =========================================================================
+    // 主动画循环与 DOMContentLoaded 全量初始化
+    // =========================================================================
+    function animateLoop() {
+      m121Phase = (m121Phase + (m121Mode === 'hit' ? 2.4 : 0.7)) % 100;
+      m122Tick = (m122Tick + 1) % 10000;
+      drawCanvas121();
+      if (m122Tick % 2 === 0) {
+        drawCanvas122();
+      }
+      requestAnimationFrame(animateLoop);
+    }
+
+    function redrawAllCanvases() {
+      drawCanvas121();
+      drawCanvas122();
+      drawCanvas123();
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+      setM121Mode('notlb', false);
+      updateM121Calc(98.0);
+      setM122HT(false);
+      setM122Scenario('B');
+      setM123Topo(false);
+      setM123ChartView('real');
+      runCliCmd('siblings');
+      switchCodeTab('ht_topo_sh');
+      renderQuiz();
+      redrawAllCanvases();
+      requestAnimationFrame(animateLoop);
+
+      window.addEventListener('resize', function () {
+        redrawAllCanvases();
+      });
+    });
+  </script>
+</body>
+</html>

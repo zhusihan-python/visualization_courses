@@ -1,0 +1,1924 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>加餐 3：Linux 信号（Signal）机制与优雅停机 | How Linux Works</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            bgDark: '#0d1117',
+            cardDark: '#141b26',
+            panelDark: '#0f1622',
+            termDark: '#070a0f',
+            borderDark: '#233044',
+            accentCyan: '#58c4dd',
+            accentGold: '#f0b429',
+            accentEmerald: '#4ade80',
+            accentCoral: '#ff6b6b',
+            accentViolet: '#c084fc'
+          },
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+            mono: ['JetBrains Mono', 'Fira Code', 'Consolas', 'ui-monospace', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      background-color: #0d1117;
+      color: #c9d1d9;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    }
+    /* 自定义 8px 暗黑细滚动条 */
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: #0d1117; }
+    ::-webkit-scrollbar-thumb { background: #233044; border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: #334663; }
+
+    /* 语义微发光 */
+    .glow-cyan { box-shadow: 0 0 18px rgba(88, 196, 221, 0.16); }
+    .glow-gold { box-shadow: 0 0 18px rgba(240, 180, 41, 0.16); }
+    .glow-emerald { box-shadow: 0 0 18px rgba(74, 222, 128, 0.18); }
+    .glow-violet { box-shadow: 0 0 18px rgba(192, 132, 252, 0.18); }
+    .glow-coral { box-shadow: 0 0 18px rgba(255, 107, 107, 0.18); }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.25); }
+    }
+    .pulse-dot { animation: pulseDot 2s cubic-bezier(0.4, 0, 0.6, 1) infinite; }
+    main { overflow-wrap: anywhere; }
+    #b31-clinic-panel > * { min-width: 0; }
+    #b31-clinic-panel pre { max-width: 100%; overflow-x: auto; }
+    .diagram-scroll { min-width: 0; overflow-x: auto; }
+    canvas { display: block; width: 100%; min-width: 850px; }
+    .tab-btn-active {
+      background-color: rgba(88, 196, 221, 0.16);
+      border-color: #58c4dd;
+      color: #58c4dd;
+    }
+    .code-tab-active {
+      background-color: #141b26;
+      color: #58c4dd;
+      border-bottom: 2px solid #58c4dd;
+    }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-accentCyan/30 selection:text-white">
+
+  <!-- ===================================================================== -->
+  <!-- 1. 吸顶导航栏 (Sticky Header)                                          -->
+  <!-- ===================================================================== -->
+  <header class="sticky top-0 z-50 border-b border-borderDark bg-bgDark/90 backdrop-blur-md">
+    <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+      <div class="flex items-center gap-3">
+        <span class="rounded-full border border-accentViolet/50 bg-gradient-to-r from-accentViolet/25 to-accentCoral/25 px-3 py-0.5 font-mono text-xs font-bold tracking-wider text-white">
+          BONUS 3
+        </span>
+        <span class="text-sm font-bold text-white sm:text-base">
+          Linux 信号（Signal）机制与优雅停机
+        </span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 sm:gap-4">
+        <nav class="hidden items-center gap-3 text-xs font-medium text-gray-400 md:flex">
+          <a href="#sec-b3-1" class="transition hover:text-accentCyan">B3.1 位图与劫持</a>
+          <a href="#sec-b3-2" class="transition hover:text-accentCyan">B3.2 信号对决与D态</a>
+          <a href="#sec-b3-3" class="transition hover:text-accentCyan">B3.3 Docker PID 1</a>
+          <a href="#sec-b3-4" class="transition hover:text-accentCyan">B3.4 实战测验</a>
+        </nav>
+        <div id="header-mission-pill" class="flex items-center gap-1.5 rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold transition-all duration-300">
+          <span id="header-mission-dot" class="h-2 w-2 rounded-full bg-accentGold"></span>
+          <span id="header-mission-text">实验任务: 0 / 3</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ===================================================================== -->
+  <!-- 2. 首屏概览区 (Hero Section)                                           -->
+  <!-- ===================================================================== -->
+  <section class="relative overflow-hidden border-b border-borderDark bg-gradient-to-b from-[#111927] via-bgDark to-bgDark">
+    <div class="pointer-events-none absolute -left-24 -top-24 h-80 w-80 rounded-full bg-accentViolet/15 blur-3xl"></div>
+    <div class="pointer-events-none absolute -right-24 top-10 h-80 w-80 rounded-full bg-accentCoral/12 blur-3xl"></div>
+
+    <div class="relative mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16">
+      <div class="mb-4 inline-flex items-center gap-2 rounded-full border border-borderDark bg-cardDark/80 px-3.5 py-1.5 font-mono text-xs text-accentCyan">
+        <span class="pulse-dot h-2 w-2 rounded-full bg-accentCyan"></span>
+        <span>HOW LINUX WORKS · 加餐篇 · 进程控制与容器发布核心内功</span>
+      </div>
+
+      <h1 class="mb-4 text-3xl font-extrabold tracking-tight text-white sm:text-4xl lg:text-5xl">
+        Linux 信号（Signal）机制与优雅停机
+        <span class="mt-2 block bg-gradient-to-r from-accentViolet via-accentCoral to-accentGold bg-clip-text text-xl font-bold text-transparent sm:text-2xl lg:text-3xl">
+          —— 从内核位图、异步劫持到 Docker PID 1 吞噬陷阱
+        </span>
+      </h1>
+      <p class="mb-8 max-w-3xl text-sm leading-relaxed text-gray-300 sm:text-base">
+        为什么连按 5 次 <span class="font-mono text-accentCyan">Ctrl+C</span> 被阻塞后最终只触发 1 次处理？为什么有些进程卡进 <span class="font-mono text-accentCoral">D 状态</span> 连神挡杀神的 <span class="font-mono text-accentCoral">kill -9</span> 都无可奈何？为什么有些容器执行 <span class="font-mono text-accentGold">docker stop</span> 会等到宽限期结束，再以 <span class="font-mono text-accentCoral">ExitCode 137</span> 退出？本讲用 3 座高分屏动态实验室带你直击 Linux 信号底层真相。
+      </p>
+
+      <!-- 4 张 KPI 黄金胶囊卡片 -->
+      <div class="mb-8 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="glow-violet rounded-xl border border-accentViolet/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentViolet">Signal Coalescing</div>
+          <div class="text-lg font-bold text-white">64-bit 位图合并</div>
+          <p class="mt-1 text-xs text-gray-400">同一种标准信号尚未递达时，再次发送仍只保留一份待处理通知</p>
+        </div>
+        <div class="glow-coral rounded-xl border border-accentCoral/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentCoral">Unstoppable Pair</div>
+          <div class="text-lg font-bold text-white">9 &amp; 19 铁律</div>
+          <p class="mt-1 text-xs text-gray-400">SIGKILL (9) 与 SIGSTOP (19) 严禁被用户捕获、忽略或阻塞，内核永远保留最终裁决权</p>
+        </div>
+        <div class="glow-coral rounded-xl border border-accentCoral/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentCoral">Uninterruptible Sleep</div>
+          <div class="text-lg font-bold text-white">不可中断等待会推迟 SIGKILL</div>
+          <p class="mt-1 text-xs text-gray-400">进程处于 TASK_UNINTERRUPTIBLE 等磁盘/NFS I/O 时不响应信号，等待结束后才能处理已挂起的终止信号</p>
+        </div>
+        <div class="glow-gold rounded-xl border border-accentGold/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentGold">Container Pitfall</div>
+          <div class="text-lg font-bold text-white">PID 1 信号吞噬</div>
+          <p class="mt-1 text-xs text-gray-400">容器 PID 1 受内核 SIGNAL_UNKILLABLE 保护，未注册 Handler 时吞噬 SIGTERM 致 10s 后 137 强杀</p>
+        </div>
+      </div>
+
+      <!-- 4 步快速导航条 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark/90 p-3">
+        <div class="mb-2 flex items-center justify-between px-1">
+          <span class="font-mono text-xs text-gray-400">本讲探索路线（点击直达对应互动实验室）</span>
+          <span class="font-mono text-xs text-accentCyan">3 个高分屏画布 · 3 项自动通关任务</span>
+        </div>
+        <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <a href="#sec-b3-1" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentViolet/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentViolet/15 font-mono font-bold text-accentViolet">1</span>
+            <span class="truncate text-gray-200 group-hover:text-white">内核位图与异步劫持</span>
+          </a>
+          <a href="#sec-b3-2" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCoral/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCoral/15 font-mono font-bold text-accentCoral">2</span>
+            <span class="truncate text-gray-200 group-hover:text-white">SIGTERM vs kill -9 / D态</span>
+          </a>
+          <a href="#sec-b3-3" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentGold/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentGold/15 font-mono font-bold text-accentGold">3</span>
+            <span class="truncate text-gray-200 group-hover:text-white">Docker PID 1 吞噬陷阱</span>
+          </a>
+          <a href="#sec-b3-4" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentEmerald/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentEmerald/15 font-mono font-bold text-accentEmerald">4</span>
+            <span class="truncate text-gray-200 group-hover:text-white">排障终端·源码·测验</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- 主体互动模块容器                                                        -->
+  <!-- ===================================================================== -->
+  <main class="mx-auto max-w-6xl space-y-10 px-4 py-10 sm:px-6">
+
+    <!-- =================================================================== -->
+    <!-- Module B3.1: 内核信号位图与异步劫持剧场                               -->
+    <!-- =================================================================== -->
+    <section id="sec-b3-1" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentViolet/15 px-2 py-0.5 font-mono text-xs font-bold text-accentViolet">MODULE B3.1</span>
+          <span class="font-mono text-xs text-gray-400">task_struct 位图 · RIP 异步劫持 · rt_sigreturn</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">内核信号位图与异步劫持剧场</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          本例用单线程进程演示标准信号。被屏蔽的信号保持待处理；解除屏蔽后，内核可在返回用户态时安排已注册的处理函数运行。SIGKILL 和 SIGSTOP 则由内核直接处理。
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Canvas 1 + 交互控制器 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <!-- 信号选择与发送按钮栏 -->
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="mr-1 font-mono text-xs text-gray-400">选择信号:</span>
+            <button id="b31-sig-2" onclick="selectB31Signal(2)" class="tab-btn-active rounded-lg border border-accentCyan px-2.5 py-1.5 font-mono text-xs font-bold transition">SIGINT (2)</button>
+            <button id="b31-sig-15" onclick="selectB31Signal(15)" class="rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan">SIGTERM (15)</button>
+            <button id="b31-sig-9" onclick="selectB31Signal(9)" class="rounded-lg border border-accentCoral/50 bg-accentCoral/10 px-2.5 py-1.5 font-mono text-xs font-bold text-accentCoral transition hover:bg-accentCoral/20">SIGKILL (9)</button>
+            <button id="b31-sig-19" onclick="selectB31Signal(19)" class="rounded-lg border border-accentGold/50 bg-accentGold/10 px-2.5 py-1.5 font-mono text-xs font-bold text-accentGold transition hover:bg-accentGold/20">SIGSTOP (19)</button>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button onclick="sendB31Signal(1)" class="rounded-lg bg-accentCyan px-3 py-1.5 font-mono text-xs font-bold text-bgDark shadow transition hover:bg-cyan-300 active:scale-95">
+              ▶ 发送信号 (1次)
+            </button>
+            <button onclick="sendB31Signal(3)" class="rounded-lg border border-accentViolet/60 bg-accentViolet/20 px-3 py-1.5 font-mono text-xs font-bold text-white transition hover:bg-accentViolet/35 active:scale-95">
+              ⚡ 连发 3 次（验证位图合并）
+            </button>
+            <button id="b31-block-btn" onclick="toggleB31Block()" class="rounded-lg border border-accentGold/60 bg-accentGold/15 px-3 py-1.5 font-mono text-xs font-bold text-accentGold transition hover:bg-accentGold/25 active:scale-95">
+              🛡️ 切换 blocked 阻塞掩码
+            </button>
+            <button onclick="unblockAndDeliverB31()" class="rounded-lg border border-accentEmerald/60 bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-bold text-accentEmerald transition hover:bg-accentEmerald/25 active:scale-95">
+              🔓 解除阻塞并投递
+            </button>
+            <button onclick="restartB31()" class="rounded-lg border border-borderDark px-3 py-1.5 text-xs text-gray-300">重新开始示例</button>
+          </div>
+        </div>
+
+        <!-- Canvas #1 (左区 4%~48% task_struct 位图 | 留白 48%~54% | 右区 54%~96% 异步劫持剧场) -->
+        <div class="diagram-scroll rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-b31" class="h-[360px]"></canvas>
+        </div>
+
+        <!-- 状态与内核反馈条 -->
+        <div id="b31-log-bar" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300">
+          // 选择信号并点击「发送信号」，或先点击「🛡️ 切换 blocked 阻塞掩码」再连发 3 次观察 1-bit 位图合并！
+        </div>
+      </div>
+
+      <!-- Part B: 故障注入诊所 —— 不可重入死锁 (malloc/printf) vs 异步信号安全 -->
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part B · 故障注入诊所：异步信号安全与不可重入死锁</h3>
+            <p class="text-xs text-gray-400">为什么 C/C++ 手册严厉警告“绝不要在 Signal Handler 里直接调用 <span class="font-mono text-accentCoral">malloc()</span> 或 <span class="font-mono text-accentCoral">printf()</span>”？</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button id="b31-dl-bad" onclick="setDeadlockClinic('deadlock')" class="rounded-lg border border-accentCoral/60 bg-accentCoral/15 px-3 py-1.5 font-mono text-xs font-bold text-accentCoral transition hover:bg-accentCoral/25 active:scale-95">
+              🐛 注入不可重入死锁（Handler 内调 malloc/printf）
+            </button>
+            <button id="b31-dl-good" onclick="setDeadlockClinic('safe')" class="rounded-lg border border-accentEmerald/60 bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-bold text-accentEmerald transition hover:bg-accentEmerald/25">
+              ✅ 查看异步信号安全正解
+            </button>
+          </div>
+        </div>
+
+        <div id="b31-clinic-panel" class="grid grid-cols-1 gap-3 md:grid-cols-2"></div>
+      </div>
+
+      <!-- 随堂任务 1 -->
+      <div id="mission-1-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">1</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #1：实证 SIGTERM 位图合并与不可重入死锁</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请选中 <strong>SIGTERM (15)</strong> → <strong>开启 blocked 阻塞</strong> → <strong>连发 3 次</strong>观察位图合并 → 点击「<strong>🔓 解除阻塞并投递</strong>」→ 在诊所触发一次「<strong>🐛 不可重入死锁</strong>」！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m1-step-a" class="text-gray-400">○ ① 阻塞 SIGTERM 并连发观察合并</span>
+              <span id="m1-step-b" class="text-gray-400">○ ② 解除阻塞完成 1 次投递</span>
+              <span id="m1-step-c" class="text-gray-400">○ ③ 触发不可重入死锁诊所</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-1-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/3)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module B3.2: 信号对决：SIGTERM vs SIGKILL 与D 状态为何可能延迟退出          -->
+    <!-- =================================================================== -->
+    <section id="sec-b3-2" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentCoral/15 px-2 py-0.5 font-mono text-xs font-bold text-accentCoral">MODULE B3.2</span>
+          <span class="font-mono text-xs text-gray-400">Bad vs. Good · 优雅停机 · 暴力强杀 137 · TASK_UNINTERRUPTIBLE</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">信号对决：SIGTERM vs SIGKILL 与D 状态为何可能延迟退出</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          发布新版本时直接 <span class="font-mono text-accentCoral">kill -9</span> 会给在线用户造成怎样的 502 灾难？而当进程卡在失联的 NFS 磁盘 I/O（<span class="font-mono text-accentCoral">STAT = D</span>）时，为什么狂敲一百遍 <span class="font-mono text-white">kill -9</span> 它依然纹丝不动？
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Canvas 2 三模式动态剧场 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap gap-2">
+            <button id="b32-m-term" onclick="setB32Mode('term')" class="rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3 py-2 text-xs font-bold text-accentEmerald transition">
+              ✅ kill -15 (SIGTERM · 优雅停机)
+            </button>
+            <button id="b32-m-kill" onclick="setB32Mode('kill')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentCoral">
+              ❌ kill -9 (SIGKILL · 暴力强杀 137)
+            </button>
+            <button id="b32-m-dstate" onclick="setB32Mode('dstate')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentGold">
+              💀 故障注入：不可中断等待会推迟 SIGKILL
+            </button>
+          </div>
+          <div class="flex gap-2">
+            <button id="b32-fire-btn" onclick="fireB32Action()" class="rounded-lg bg-accentEmerald px-4 py-2 font-mono text-xs font-bold text-bgDark shadow transition hover:opacity-90 active:scale-95">
+              ▶ 发送终止信号 (SIGTERM)
+            </button>
+            <button onclick="resetB32()" class="rounded-lg border border-borderDark bg-cardDark px-2.5 py-2 font-mono text-xs text-gray-400 hover:text-white">↺ 重置</button>
+          </div>
+        </div>
+
+        <!-- Canvas #2 -->
+        <div class="diagram-scroll rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-b32" class="h-[320px]"></canvas>
+        </div>
+
+        <div id="b32-desc-bar" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300"></div>
+      </div>
+
+      <!-- Part B: 高频 Linux 信号与退出码 (128 + N) 速查表 -->
+      <div class="mb-5 overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+        <table class="w-full text-left font-mono text-xs">
+          <thead>
+            <tr class="border-b border-borderDark bg-panelDark text-gray-400">
+              <th class="px-3.5 py-2.5">信号名</th>
+              <th class="px-3.5 py-2.5">编号 N</th>
+              <th class="px-3.5 py-2.5">默认动作</th>
+              <th class="px-3.5 py-2.5">可捕获/阻塞?</th>
+              <th class="px-3.5 py-2.5">Bash 状态（被信号终止时）</th>
+              <th class="px-3.5 py-2.5">常见触发场景</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-borderDark/60 text-gray-300">
+            <tr>
+              <td class="px-3.5 py-2 font-bold text-accentCyan">SIGHUP</td>
+              <td class="px-3.5 py-2">1</td>
+              <td class="px-3.5 py-2">Term</td>
+              <td class="px-3.5 py-2 text-accentEmerald">✅ 可以</td>
+              <td class="px-3.5 py-2">129</td>
+              <td class="px-3.5 py-2 font-sans text-gray-400">终端断开，或 Nginx/Daemon 热重载配置</td>
+            </tr>
+            <tr>
+              <td class="px-3.5 py-2 font-bold text-accentCyan">SIGINT</td>
+              <td class="px-3.5 py-2">2</td>
+              <td class="px-3.5 py-2">Term</td>
+              <td class="px-3.5 py-2 text-accentEmerald">✅ 可以</td>
+              <td class="px-3.5 py-2 font-bold text-accentCyan">130</td>
+              <td class="px-3.5 py-2 font-sans text-gray-400">用户在终端按下 Ctrl+C 中断前台进程</td>
+            </tr>
+            <tr class="bg-accentCoral/5">
+              <td class="px-3.5 py-2 font-bold text-accentCoral">SIGKILL</td>
+              <td class="px-3.5 py-2 font-bold text-accentCoral">9</td>
+              <td class="px-3.5 py-2 font-bold text-accentCoral">强杀 Term</td>
+              <td class="px-3.5 py-2 font-bold text-accentCoral">❌ 绝对禁止</td>
+              <td class="px-3.5 py-2 font-bold text-accentCoral">137</td>
+              <td class="px-3.5 py-2 font-sans text-red-200">kill -9 / OOM Killer / docker stop 10s 超时强杀</td>
+            </tr>
+            <tr>
+              <td class="px-3.5 py-2 font-bold text-accentCoral">SIGSEGV</td>
+              <td class="px-3.5 py-2">11</td>
+              <td class="px-3.5 py-2">Core</td>
+              <td class="px-3.5 py-2 text-accentEmerald">✅ 可以</td>
+              <td class="px-3.5 py-2">139</td>
+              <td class="px-3.5 py-2 font-sans text-gray-400">非法访问未映射内存或越权访问内核页（段错误）</td>
+            </tr>
+            <tr>
+              <td class="px-3.5 py-2 font-bold text-accentGold">SIGPIPE</td>
+              <td class="px-3.5 py-2">13</td>
+              <td class="px-3.5 py-2">Term</td>
+              <td class="px-3.5 py-2 text-accentEmerald">✅ 可以</td>
+              <td class="px-3.5 py-2 font-bold text-accentGold">141</td>
+              <td class="px-3.5 py-2 font-sans text-gray-400">向读端已关闭的管道或 Socket 写入（yes | head -n 5）</td>
+            </tr>
+            <tr class="bg-accentEmerald/5">
+              <td class="px-3.5 py-2 font-bold text-accentEmerald">SIGTERM</td>
+              <td class="px-3.5 py-2 font-bold text-accentEmerald">15</td>
+              <td class="px-3.5 py-2">Term</td>
+              <td class="px-3.5 py-2 text-accentEmerald">✅ 可以</td>
+              <td class="px-3.5 py-2 font-bold text-accentEmerald">143</td>
+              <td class="px-3.5 py-2 font-sans text-emerald-200">kill 默认信号 / docker stop / K8s Pod 优雅停机首选</td>
+            </tr>
+            <tr class="bg-accentGold/5">
+              <td class="px-3.5 py-2 font-bold text-accentGold">SIGSTOP</td>
+              <td class="px-3.5 py-2 font-bold text-accentGold">19</td>
+              <td class="px-3.5 py-2 font-bold text-accentGold">暂停 Stop</td>
+              <td class="px-3.5 py-2 font-bold text-accentCoral">❌ 绝对禁止</td>
+              <td class="px-3.5 py-2 text-gray-500">— (暂停)</td>
+              <td class="px-3.5 py-2 font-sans text-amber-200">强制冻结进程执行（需发 SIGCONT 18 恢复）</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- 随堂任务 2 -->
+      <div id="mission-2-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">2</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #2：走遍 SIGTERM、SIGKILL 与不可中断等待</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请在上方分别切换并点击触发 <strong>SIGTERM 优雅停机</strong>、<strong>SIGKILL 暴力强杀</strong>，以及在 <strong>D 状态</strong>下狂发 <span class="font-mono text-accentCoral">kill -9</span>！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m2-step-a" class="text-gray-400">○ ① 运行 SIGTERM (请求排空后退出 0)</span>
+              <span id="m2-step-b" class="text-gray-400">○ ② 运行 SIGKILL (请求中断，Bash 状态 137)</span>
+              <span id="m2-step-c" class="text-gray-400">○ ③ 在 D 状态下重复发送 kill -9 观察等待</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-2-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/3)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module B3.3: Docker PID 1 信号吞噬与僵尸收割陷阱                       -->
+    <!-- =================================================================== -->
+    <section id="sec-b3-3" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentGold/15 px-2 py-0.5 font-mono text-xs font-bold text-accentGold">MODULE B3.3</span>
+          <span class="font-mono text-xs text-gray-400">容器生产踩坑 · SIGNAL_UNKILLABLE · tini (--init)</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">Docker PID 1 信号吞噬与僵尸收割陷阱</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          在本例中，<span class="font-mono text-accentGold">docker stop</span> 先给容器 PID 1 发送 SIGTERM，10 秒后仍未退出才发送 SIGKILL。停止信号与宽限期都可配置。切换三种启动方式，看看谁能收到并处理信号。
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Canvas 3 容器 10 秒倒计时剧场 -->
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap gap-2">
+            <button id="b33-cfg-shell" onclick="setB33Config('shell')" class="rounded-lg border border-accentCoral bg-accentCoral/15 px-3 py-2 font-mono text-xs font-bold text-accentCoral transition">
+              ❌ 1. Shell 包装: CMD python app.py &amp; wait
+            </button>
+            <button id="b33-cfg-exec" onclick="setB33Config('exec')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentGold">
+              ❌ 2. Exec 无 Handler: CMD ["python","app.py"]
+            </button>
+            <button id="b33-cfg-tini" onclick="setB33Config('tini')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentEmerald">
+              ✅ 3. 演示方案: --init (tini) + Exec + Handler
+            </button>
+          </div>
+          <div class="flex gap-2">
+            <button onclick="runDockerStop()" class="rounded-lg bg-accentGold px-4 py-2 font-mono text-xs font-bold text-bgDark shadow transition hover:bg-amber-300 active:scale-95">
+              ▶ 执行 docker stop
+            </button>
+            <button onclick="resetB33()" class="rounded-lg border border-borderDark bg-cardDark px-2.5 py-2 font-mono text-xs text-gray-400 hover:text-white">↺ 重置</button>
+          </div>
+        </div>
+
+        <!-- Canvas #3 -->
+        <div class="diagram-scroll rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-b33" class="h-[330px]"></canvas>
+        </div>
+
+        <div id="b33-desc-bar" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300"></div>
+      </div>
+
+      <!-- 随堂任务 3 -->
+      <div id="mission-3-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">3</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #3：攻克 Docker 10 秒超时 137 强杀与 tini 方案</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请在 <strong>写法 1 (Shell 表单)</strong> 或 <strong>写法 2 (Exec 无 Handler)</strong> 中执行 <span class="font-mono text-accentGold">docker stop</span> 目睹 10s 超时 <strong>137</strong> 强杀，并在 <strong>写法 3 (tini 方案)</strong> 完成 1.8s 优雅退出 (ExitCode 0)！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m3-step-a" class="text-gray-400">○ ① 触发一次 10s 超时 ExitCode 137 强杀陷阱</span>
+              <span id="m3-step-b" class="text-gray-400">○ ② 切换 tini 方案完成模拟优雅停机 (ExitCode 0)</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-3-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module B3.4: 章末实战 CLI、完整源码库、5 题测验与 12 条总结矩阵         -->
+    <!-- =================================================================== -->
+    <section id="sec-b3-4" class="scroll-mt-20 space-y-6 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div>
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentEmerald/15 px-2 py-0.5 font-mono text-xs font-bold text-accentEmerald">MODULE B3.4</span>
+          <span class="font-mono text-xs text-gray-400">CLI 排障 · 3 份生产源码 · 5 题互动测验 · 12 条总结矩阵</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">离线排障终端、完整源码库与随堂测验</h2>
+      </div>
+
+      <!-- Part A: 离线 CLI 排障终端模拟器 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part A · 离线 Linux 信号排障终端（点击预设命令立即执行）</h3>
+          <span class="font-mono text-xs text-gray-500">root@how-linux-works:~/bonus3#</span>
+        </div>
+        <div class="mb-3 flex flex-wrap gap-2">
+          <button onclick="runCliCmd('kill_l')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentCyan transition hover:border-accentCyan">
+            $ kill -l
+          </button>
+          <button onclick="runCliCmd('proc_sig')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentViolet transition hover:border-accentViolet">
+            $ grep -E &#39;^(Sig|ShdPnd)&#39; /proc/$$/status
+          </button>
+          <button onclick="runCliCmd('ps_d')" class="rounded-lg border border-accentCoral/50 bg-accentCoral/10 px-3 py-1.5 font-mono text-xs text-accentCoral transition hover:bg-accentCoral/20">
+            $ ps -eo pid,stat,wchan:22,comm
+          </button>
+          <button onclick="runCliCmd('docker_137')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentGold transition hover:border-accentGold">
+            $ docker stop &amp;&amp; docker inspect
+          </button>
+        </div>
+        <div class="rounded-xl border border-borderDark bg-termDark p-4 font-mono text-xs leading-relaxed">
+          <pre id="cli-output" class="overflow-x-auto whitespace-pre-wrap text-gray-200"></pre>
+          <div id="cli-explain" class="mt-3 border-t border-borderDark/80 pt-2.5 text-accentGold"></div>
+        </div>
+      </div>
+
+      <!-- Part B: 多标签完整可复制代码库 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part B · 可直接运行的生产级源码库（3 份）</h3>
+          <button id="copy-code-btn" onclick="copyCurrentCode()" class="rounded-lg border border-accentCyan/40 bg-accentCyan/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/20">
+            📋 一键复制代码
+          </button>
+        </div>
+
+        <div class="flex flex-wrap rounded-t-lg border-b border-borderDark bg-termDark/70">
+          <button onclick="switchCodeTab('graceful_c')" id="code-tab-graceful_c" class="code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition">
+            graceful_shutdown.c
+          </button>
+          <button onclick="switchCodeTab('merge_c')" id="code-tab-merge_c" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            signal_block_merge.c
+          </button>
+          <button onclick="switchCodeTab('dockerfile')" id="code-tab-dockerfile" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            Dockerfile.graceful
+          </button>
+        </div>
+        <div class="overflow-x-auto rounded-b-lg border border-t-0 border-borderDark bg-termDark p-4">
+          <pre class="font-mono text-xs leading-relaxed text-gray-200"><code id="code-display"></code></pre>
+        </div>
+      </div>
+
+      <!-- Part C: 5 题互动测验 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4 sm:p-5">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part C · 5 题随堂互动测验</h3>
+            <p class="text-xs text-gray-400">巩固位图合并、9 &amp; 19 铁律、异步信号安全死锁、不可中断等待与 ExitCode 137 排障</p>
+          </div>
+          <div id="quiz-score-badge" class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-3.5 py-1 font-mono text-xs font-bold text-accentCyan">
+            得分: 0 / 5
+          </div>
+        </div>
+        <div id="quiz-container" class="space-y-4"></div>
+      </div>
+
+      <!-- Part D: 12 条核心要点总结矩阵 -->
+      <div>
+        <h3 class="mb-3 text-sm font-bold text-white">Part D · Bonus 3 核心要点速查矩阵（12 条）</h3>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">01 · 标准信号 1~31 位图合并</div>
+            <p class="text-xs text-gray-400">内核用 64-bit 位图记录标准信号，不排队计数；阻塞期间连发多次同一标准信号，解阻后仅投递 1 次。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">02 · 用户处理函数的递达时机</div>
+            <p class="text-xs text-gray-400">返回用户态前，内核可为待处理且未屏蔽的信号安排用户处理函数执行。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">03 · rt_sigreturn 恢复现场</div>
+            <p class="text-xs text-gray-400">内核在用户栈压入中断前寄存器帧，Handler 执行完毕后经 rt_sigreturn 系统调用无缝还原并续跑主循环。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">04 · SIGKILL (9) 与 SIGSTOP (19)</div>
+            <p class="text-xs text-gray-400">这两枚信号在内核中被硬编码禁止捕获、忽略或阻塞，这两种动作由内核执行。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">05 · 严禁 Handler 调 malloc/printf</div>
+            <p class="text-xs text-gray-400">malloc 与 printf 都没有异步信号安全保证。处理函数重入库代码可能破坏内部状态或死锁。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">06 · 异步信号安全三板斧</div>
+            <p class="text-xs text-gray-400">Handler 内仅修改 volatile sig_atomic_t 标志位，或写入 self-pipe / 使用 signalfd 纳入 epoll 同步处理。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">07 · SIGTERM 优雅停机四步</div>
+            <p class="text-xs text-gray-400">本例服务注册了 SIGTERM 处理函数，先摘除 /ready 流量 → 停接新连接 → 排空存量请求并 Flush 落盘 → 返回退出码 0。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">08 · 为何 kill -9 有时要等</div>
+            <p class="text-xs text-gray-400">任务处在不可中断等待中时，SIGKILL 可以保持待处理；等待结束后才有机会终止。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">09 · Bash 报告的信号终止状态</div>
+            <p class="text-xs text-gray-400">进程被信号 N 终止时，Bash 报告的状态为 128 + N：130=SIGINT(2)、137=SIGKILL(9)、141=SIGPIPE(13)、143=SIGTERM(15)。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">10 · Docker Shell 表单丢信号</div>
+            <p class="text-xs text-gray-400">Shell 包装脚本若留在 PID 1 等待，又没有转发停止信号，应用可能一直收不到 SIGTERM，直到容器超时被强制停止。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">11 · PID 1 的 SIGNAL_UNKILLABLE</div>
+            <p class="text-xs text-gray-400">即使改用 Exec 表单让应用直接当 PID 1，若未显式注册 SIGTERM Handler，内核会直接忽略默认终止动作。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">12 · tini (--init) 生产黄金组合</div>
+            <p class="text-xs text-gray-400">docker run --init (tini) + Exec 表单 + 应用注册 SIGTERM Handler，tini 转发信号，并回收它接管的已退出子进程。应用负责停止接单、处理存量请求。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- 页脚 (Footer)                                                         -->
+  <!-- ===================================================================== -->
+  <footer class="border-t border-borderDark bg-panelDark/50 py-8 text-center">
+    <div class="mx-auto max-w-6xl px-4">
+      <div class="font-mono text-xs font-semibold text-accentViolet">
+        《How Linux Works》可视化互动课程 Bonus 3 · 3Blue1Brown 工程美学标准
+      </div>
+      <p class="mt-1.5 text-xs text-gray-500">
+        加餐 3：Linux 信号（Signal）机制与优雅停机
+      </p>
+    </div>
+  </footer>
+
+  <!-- ===================================================================== -->
+  <!-- 核心交互与高分屏 Retina Canvas 引擎脚本                                 -->
+  <!-- ===================================================================== -->
+  <script>
+    // =========================================================================
+    // 0. 通用工具函数：High-DPI Canvas 初始化 & 兼容圆角矩形 & 箭头
+    // =========================================================================
+    function setupCanvas(canvas) {
+      if (!canvas) return null;
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      const width = Math.max(rect.width || 600, 280);
+      const height = rect.height || 300;
+      const pixelWidth = Math.round(width * dpr);
+      const pixelHeight = Math.round(height * dpr);
+      if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+      if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.scale(dpr, dpr);
+      return { ctx, width, height };
+    }
+
+    function drawRoundedRect(ctx, x, y, w, h, r) {
+      const radius = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.lineTo(x + w - radius, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+      ctx.lineTo(x + w, y + h - radius);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+      ctx.lineTo(x + radius, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+      ctx.lineTo(x, y + radius);
+      ctx.quadraticCurveTo(x, y, x + radius, y);
+      ctx.closePath();
+    }
+
+    function drawArrow(ctx, x1, y1, x2, y2, color, lw) {
+      const headLen = 8;
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = lw || 1.8;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
+      ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // =========================================================================
+    // 全局 3 项随堂任务进度管理
+    // =========================================================================
+    const missions = {
+      m1TermBlockedMerged: false,
+      m1TermDelivered: false,
+      m1DeadlockSeen: false,
+      m1Done: false,
+      m2TermRun: false,
+      m2KillRun: false,
+      m2DstateSpam: false,
+      m2Done: false,
+      m3Trap137: false,
+      m3TiniOk: false,
+      m3Done: false
+    };
+
+    function updateMissionUI() {
+      // Mission 1
+      if (missions.m1TermBlockedMerged) {
+        const el = document.getElementById('m1-step-a');
+        el.textContent = '✅ ① 已阻塞 SIGTERM 并连发验证位图合并';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m1TermDelivered) {
+        const el = document.getElementById('m1-step-b');
+        el.textContent = '✅ ② 已解除阻塞完成 1 次投递';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m1DeadlockSeen) {
+        const el = document.getElementById('m1-step-c');
+        el.textContent = '✅ ③ 已触发不可重入死锁诊所';
+        el.className = 'text-accentEmerald';
+      }
+      const m1Cnt = (missions.m1TermBlockedMerged ? 1 : 0) + (missions.m1TermDelivered ? 1 : 0) + (missions.m1DeadlockSeen ? 1 : 0);
+      const b1 = document.getElementById('mission-1-badge');
+      const c1 = document.getElementById('mission-1-card');
+      if (m1Cnt === 3) {
+        missions.m1Done = true;
+        b1.textContent = '✅ 任务 1 通关';
+        b1.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c1.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b1.textContent = '进行中 (' + m1Cnt + '/3)';
+      }
+
+      // Mission 2
+      if (missions.m2TermRun) {
+        const el = document.getElementById('m2-step-a');
+        el.textContent = '✅ ① 已运行 SIGTERM (请求排空后退出 0)';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m2KillRun) {
+        const el = document.getElementById('m2-step-b');
+        el.textContent = '✅ ② 已运行 SIGKILL (请求中断，Bash 状态 137)';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m2DstateSpam) {
+        const el = document.getElementById('m2-step-c');
+        el.textContent = '✅ ③ 已在 D 状态下重复发送 kill -9 观察等待';
+        el.className = 'text-accentEmerald';
+      }
+      const m2Cnt = (missions.m2TermRun ? 1 : 0) + (missions.m2KillRun ? 1 : 0) + (missions.m2DstateSpam ? 1 : 0);
+      const b2 = document.getElementById('mission-2-badge');
+      const c2 = document.getElementById('mission-2-card');
+      if (m2Cnt === 3) {
+        missions.m2Done = true;
+        b2.textContent = '✅ 任务 2 通关';
+        b2.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c2.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b2.textContent = '进行中 (' + m2Cnt + '/3)';
+      }
+
+      // Mission 3
+      if (missions.m3Trap137) {
+        const el = document.getElementById('m3-step-a');
+        el.textContent = '✅ ① 已触发 10s 超时 ExitCode 137 强杀陷阱';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m3TiniOk) {
+        const el = document.getElementById('m3-step-b');
+        el.textContent = '✅ ② 已切换 tini 方案完成优雅停机 (ExitCode 0)';
+        el.className = 'text-accentEmerald';
+      }
+      const m3Cnt = (missions.m3Trap137 ? 1 : 0) + (missions.m3TiniOk ? 1 : 0);
+      const b3 = document.getElementById('mission-3-badge');
+      const c3 = document.getElementById('mission-3-card');
+      if (m3Cnt === 2) {
+        missions.m3Done = true;
+        b3.textContent = '✅ 任务 3 通关';
+        b3.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c3.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b3.textContent = '进行中 (' + m3Cnt + '/2)';
+      }
+
+      // Header Pill
+      const total = (missions.m1Done ? 1 : 0) + (missions.m2Done ? 1 : 0) + (missions.m3Done ? 1 : 0);
+      const pill = document.getElementById('header-mission-pill');
+      const dot = document.getElementById('header-mission-dot');
+      const txt = document.getElementById('header-mission-text');
+      txt.textContent = '实验任务: ' + total + ' / 3';
+      if (total === 3) {
+        pill.className = 'flex items-center gap-1.5 rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald glow-emerald transition-all duration-300';
+        dot.className = 'h-2 w-2 rounded-full bg-accentEmerald';
+      }
+    }
+
+    // =========================================================================
+    // MODULE B3.1: task_struct 信号位图与异步劫持剧场 (Canvas #1)
+    // =========================================================================
+    const sigTable = [
+      { num: 1,  name: 'SIGHUP',  action: 'SIG_DFL', blockable: true,  pending: 0, blocked: 0 },
+      { num: 2,  name: 'SIGINT',  action: 'on_sig()', blockable: true,  pending: 0, blocked: 0 },
+      { num: 9,  name: 'SIGKILL', action: '内核强杀', blockable: false, pending: 0, blocked: 0 },
+      { num: 11, name: 'SIGSEGV', action: 'Core',    blockable: true,  pending: 0, blocked: 0 },
+      { num: 13, name: 'SIGPIPE', action: 'SIG_DFL', blockable: true,  pending: 0, blocked: 0 },
+      { num: 15, name: 'SIGTERM', action: 'on_sig()', blockable: true,  pending: 0, blocked: 0 },
+      { num: 19, name: 'SIGSTOP', action: '内核冻结', blockable: false, pending: 0, blocked: 0 }
+    ];
+
+    let b31SelectedNum = 2; // 默认 SIGINT
+    let b31Hijack = { active: false, phase: 0, sigNum: 2, sigName: 'SIGINT', kind: 'handler' }; // kind: 'handler' | 'kill' | 'stop'
+    function restartB31() {
+      for (const s of sigTable) { s.pending = 0; s.blocked = 0; s.sent = 0; }
+      b31Hijack = { active: false, phase: 0, kind: 'handler' };
+      document.getElementById('b31-log-bar').textContent = '已启动新的单线程示例进程，待处理信号与屏蔽掩码已清空。';
+      drawCanvasB31();
+    }
+
+    function b31Ended() {
+      if (b31Hijack.kind === 'handler') return false;
+      document.getElementById('b31-log-bar').textContent = '本次示例进程已' + (b31Hijack.kind === 'kill' ? '终止' : '停止') + '。点击「重新开始示例」可用新进程继续实验。';
+      return true;
+    }
+
+    function getSigEntry(num) {
+      return sigTable.find(function (s) { return s.num === num; });
+    }
+
+    function selectB31Signal(num) {
+      b31SelectedNum = num;
+      [2, 15, 9, 19].forEach(function (n) {
+        const b = document.getElementById('b31-sig-' + n);
+        if (n === num) {
+          b.className = (n === 9
+            ? 'rounded-lg border border-accentCoral bg-accentCoral/25 px-2.5 py-1.5 font-mono text-xs font-bold text-white transition'
+            : (n === 19
+              ? 'rounded-lg border border-accentGold bg-accentGold/25 px-2.5 py-1.5 font-mono text-xs font-bold text-white transition'
+              : 'tab-btn-active rounded-lg border border-accentCyan px-2.5 py-1.5 font-mono text-xs font-bold transition'));
+        } else {
+          b.className = (n === 9
+            ? 'rounded-lg border border-accentCoral/50 bg-accentCoral/10 px-2.5 py-1.5 font-mono text-xs font-bold text-accentCoral transition hover:bg-accentCoral/20'
+            : (n === 19
+              ? 'rounded-lg border border-accentGold/50 bg-accentGold/10 px-2.5 py-1.5 font-mono text-xs font-bold text-accentGold transition hover:bg-accentGold/20'
+              : 'rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan'));
+        }
+      });
+      drawCanvasB31();
+    }
+
+    function toggleB31Block() {
+      if (b31Ended()) return;
+      const s = getSigEntry(b31SelectedNum);
+      const log = document.getElementById('b31-log-bar');
+      if (!s.blockable) {
+        log.className = 'mt-3 rounded-lg border border-accentCoral/60 bg-accentCoral/15 p-3 font-mono text-xs font-bold leading-relaxed text-red-200';
+        log.textContent = '⛔ [内核铁律拦截!] sigprocmask(SIG_BLOCK, ' + s.name + ') 被内核静默忽略！POSIX 与 Linux 严格规定：SIGKILL (9) 与 SIGSTOP (19) 绝对不可被阻塞或捕获！';
+        drawCanvasB31();
+        return;
+      }
+      s.blocked = s.blocked ? 0 : 1;
+      log.className = 'mt-3 rounded-lg border border-accentGold/40 bg-accentGold/10 p-3 font-mono text-xs leading-relaxed text-amber-100';
+      log.textContent = s.blocked
+        ? '🛡️ 已将 ' + s.name + ' (' + s.num + ') 加入 blocked 阻塞掩码（置 1）！现在试着点击「⚡ 连发 3 次」，观察 pending 位图如何将其合并为单 bit！'
+        : '🔓 已清除 ' + s.name + ' (' + s.num + ') 的阻塞掩码（置 0）。';
+      if (!s.blocked && s.pending === 1) {
+        deliverPendingSignal(s);
+      }
+      drawCanvasB31();
+    }
+
+    function sendB31Signal(times) {
+      if (b31Ended()) return;
+      const s = getSigEntry(b31SelectedNum);
+      const log = document.getElementById('b31-log-bar');
+      s.pending = 1;
+
+      if (s.blocked === 1) {
+        s.sent = (s.sent || 0) + times;
+        log.className = 'mt-3 rounded-lg border border-accentViolet/50 bg-accentViolet/15 p-3 font-mono text-xs font-bold leading-relaxed text-purple-100';
+        log.textContent = '📌 [待处理] 已向被阻塞的 ' + s.name + ' (' + s.num + ') 累计发送 ' + s.sent + ' 次，但 pending 位图第 ' + (s.num - 1) + '  位仍为 1，不累计次数！点击「🔓 解除阻塞并投递」验证最终仅执行 1 次！';
+        if (s.num === 15 && s.sent >= 3) {
+          missions.m1TermBlockedMerged = true;
+          updateMissionUI();
+        }
+        drawCanvasB31();
+        return;
+      }
+
+      // 未阻塞：立即在返回用户态时投递
+      deliverPendingSignal(s, times);
+    }
+
+    function unblockAndDeliverB31() {
+      if (b31Ended()) return;
+      const s = getSigEntry(b31SelectedNum);
+      if (s.blocked === 1) s.blocked = 0;
+      if (s.pending === 1) {
+        deliverPendingSignal(s, 1);
+      } else {
+        document.getElementById('b31-log-bar').textContent = '// 当前选中信号 pending = 0，无待投递信号。';
+        drawCanvasB31();
+      }
+    }
+
+    function deliverPendingSignal(s, sentTimes) {
+      const log = document.getElementById('b31-log-bar');
+      const kind = s.num === 9 ? 'kill' : (s.num === 19 ? 'stop' : 'handler');
+      b31Hijack = { active: true, phase: 0, sigNum: s.num, sigName: s.name, kind: kind };
+      s.pending = 0;
+      if (s.num === 15 && s.sent >= 3) {
+        missions.m1TermDelivered = true;
+        updateMissionUI();
+      }
+
+      if (kind === 'kill') {
+        log.className = 'mt-3 rounded-lg border border-accentCoral/60 bg-accentCoral/15 p-3 font-mono text-xs font-bold leading-relaxed text-red-200';
+        log.textContent = '💀 [SIGKILL (9)] 内核终止示例进程，不执行用户处理函数。Shell 报告状态 137；可重新开始示例。';
+      } else if (kind === 'stop') {
+        log.className = 'mt-3 rounded-lg border border-accentGold/60 bg-accentGold/15 p-3 font-mono text-xs font-bold leading-relaxed text-amber-100';
+        log.textContent = '🧊 [SIGSTOP (19)] 内核强制将进程置为 T (Stopped) 暂停冻结状态，直到收到 SIGCONT (18) 才恢复。可重新开始示例。';
+      } else {
+        const mergedNote = s.sent > 1 ? ('（之前累计发送的 ' + s.sent + ' 次已合并为这 1 次投递!）') : (sentTimes > 1 ? '（本次模拟在同一检查点前连发 3 次，合并为 1 次；若中途已递达，可能执行多次。）' : '');
+        log.className = 'mt-3 rounded-lg border border-accentEmerald/50 bg-accentEmerald/10 p-3 font-mono text-xs leading-relaxed text-emerald-200';
+        log.textContent = '✅ [异步劫持投递] 内核在返回用户态前清除 ' + s.name + ' 的 pending 位，压栈保存现场并劫持 RIP 跳入 ' + s.action + '，执行完毕经 rt_sigreturn 无缝回到主循环！' + mergedNote;
+      }
+      s.sent = 0;
+      drawCanvasB31();
+    }
+
+    function drawCanvasB31() {
+      const canvas = document.getElementById('canvas-b31');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      // 左区 4%~48% task_struct 位图 | 留白 48%~54% | 右区 54%~96% 异步劫持剧场
+      const lX = w * 0.04, lW = w * 0.44;
+      const rX = w * 0.54, rW = w * 0.42;
+
+      // ---- 1. 左区：task_struct 信号位图表 ----
+      ctx.fillStyle = '#c084fc'; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+      ctx.fillText('① 单线程示例：待处理 / 屏蔽 / 处理方式', lX, 20);
+
+      // 表头
+      drawRoundedRect(ctx, lX, 32, lW, 28, 5);
+      ctx.fillStyle = '#141b26'; ctx.fill();
+      ctx.fillStyle = '#9ca3af'; ctx.font = '700 10px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText('信号 (编号)', lX + lW * 0.20, 50);
+      ctx.fillText('pending', lX + lW * 0.48, 50);
+      ctx.fillText('blocked', lX + lW * 0.68, 50);
+      ctx.fillText('sighand', lX + lW * 0.88, 50);
+
+      sigTable.forEach(function (s, i) {
+        const y = 66 + i * 39;
+        const isSel = (s.num === b31SelectedNum);
+        drawRoundedRect(ctx, lX, y, lW, 33, 5);
+        ctx.fillStyle = isSel ? 'rgba(88,196,221,0.16)' : '#0f1622';
+        ctx.fill();
+        ctx.strokeStyle = isSel ? '#58c4dd' : '#233044';
+        ctx.lineWidth = isSel ? 1.8 : 1;
+        ctx.stroke();
+
+        // 名称
+        ctx.fillStyle = !s.blockable ? (s.num === 9 ? '#ff6b6b' : '#f0b429') : (isSel ? '#ffffff' : '#cbd5e1');
+        ctx.font = '700 10px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+        ctx.fillText(s.name + '(' + s.num + ')', lX + 8, y + 20);
+
+        // pending bit 胶囊
+        drawRoundedRect(ctx, lX + lW * 0.42, y + 6, lW * 0.12, 21, 4);
+        ctx.fillStyle = s.pending ? 'rgba(255,107,107,0.35)' : '#141b26';
+        ctx.fill();
+        ctx.strokeStyle = s.pending ? '#ff6b6b' : '#233044'; ctx.lineWidth = 1; ctx.stroke();
+        ctx.fillStyle = s.pending ? '#ff6b6b' : '#64748b'; ctx.textAlign = 'center';
+        ctx.fillText(String(s.pending), lX + lW * 0.48, y + 20);
+
+        // blocked bit 胶囊
+        drawRoundedRect(ctx, lX + lW * 0.62, y + 6, lW * 0.12, 21, 4);
+        ctx.fillStyle = s.blocked ? 'rgba(240,180,41,0.35)' : '#141b26';
+        ctx.fill();
+        ctx.strokeStyle = s.blocked ? '#f0b429' : '#233044'; ctx.stroke();
+        ctx.fillStyle = !s.blockable ? '#475569' : (s.blocked ? '#f0b429' : '#64748b');
+        ctx.fillText(!s.blockable ? '🔒0' : String(s.blocked), lX + lW * 0.68, y + 20);
+
+        // sighand 动作
+        ctx.fillStyle = !s.blockable ? '#ff6b6b' : '#4ade80';
+        ctx.font = '600 9.5px "JetBrains Mono", monospace';
+        ctx.fillText(s.action, lX + lW * 0.88, y + 20);
+      });
+
+      // 中间分隔竖线 (51%)
+      ctx.save(); ctx.strokeStyle = '#233044'; ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(w * 0.51, 18); ctx.lineTo(w * 0.51, h - 18); ctx.stroke(); ctx.restore();
+
+      // ---- 2. 右区：用户态/内核态异步劫持剧场 ----
+      ctx.fillStyle = '#58c4dd'; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+      ctx.fillText('② 异步劫持 RIP 与 rt_sigreturn 返回流程', rX, 20);
+
+      // 上半：用户态 (Ring 3)
+      drawRoundedRect(ctx, rX, 34, rW, 168, 9);
+      ctx.fillStyle = 'rgba(88,196,221,0.06)'; ctx.fill();
+      ctx.strokeStyle = 'rgba(88,196,221,0.35)'; ctx.lineWidth = 1.2; ctx.stroke();
+      ctx.fillStyle = '#58c4dd'; ctx.font = '700 10px "JetBrains Mono", monospace';
+      ctx.fillText('USER MODE (Ring 3)', rX + 10, 50);
+
+      // 主循环框 (左) & Signal Handler 框 (右)
+      const boxW = rW * 0.41;
+      const mLoopX = rX + 12, hdlX = rX + rW - boxW - 12;
+
+      const p = b31Hijack.phase; // 0..1
+      const inHandler = b31Hijack.active && b31Hijack.kind === 'handler' && p >= 0.35 && p <= 0.72;
+      const inKernelCheck = b31Hijack.active && b31Hijack.kind === 'handler' && (p < 0.35 || p > 0.72);
+      const isKilled = b31Hijack.active && b31Hijack.kind === 'kill';
+      const isStopped = b31Hijack.active && b31Hijack.kind === 'stop';
+
+      drawRoundedRect(ctx, mLoopX, 66, boxW, 114, 7);
+      ctx.fillStyle = isKilled ? 'rgba(255,107,107,0.22)' : (isStopped ? 'rgba(240,180,41,0.20)' : (!inHandler ? 'rgba(88,196,221,0.20)' : '#141b26'));
+      ctx.fill();
+      ctx.strokeStyle = isKilled ? '#ff6b6b' : (isStopped ? '#f0b429' : '#58c4dd');
+      ctx.lineWidth = 1.8; ctx.stroke();
+      ctx.fillStyle = '#ffffff'; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText('主循环 main()', mLoopX + boxW / 2, 98);
+      ctx.fillStyle = isKilled ? '#ff6b6b' : (isStopped ? '#f0b429' : '#58c4dd');
+      ctx.font = '600 10px "JetBrains Mono", monospace';
+      ctx.fillText(isKilled ? '💥 已被强杀!' : (isStopped ? '🧊 已冻结 (T)' : (inHandler ? '现场已压栈暂停' : '▶ 正常执行 RIP')), mLoopX + boxW / 2, 132);
+
+      drawRoundedRect(ctx, hdlX, 66, boxW, 114, 7);
+      ctx.fillStyle = inHandler ? 'rgba(74,222,128,0.26)' : '#0f1622';
+      ctx.fill();
+      ctx.strokeStyle = inHandler ? '#4ade80' : '#233044';
+      ctx.lineWidth = inHandler ? 2.2 : 1.2; ctx.stroke();
+      ctx.fillStyle = inHandler ? '#ffffff' : '#64748b'; ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.fillText('Signal Handler', hdlX + boxW / 2, 98);
+      ctx.fillStyle = inHandler ? '#4ade80' : '#475569'; ctx.font = '600 10px "JetBrains Mono", monospace';
+      ctx.fillText(inHandler ? ('⚡ 执行 ' + b31Hijack.sigName) : 'on_sig(int sig)', hdlX + boxW / 2, 132);
+
+      // 下半：内核态 (Ring 0)
+      drawRoundedRect(ctx, rX, 224, rW, 112, 9);
+      ctx.fillStyle = inKernelCheck ? 'rgba(192,132,252,0.18)' : 'rgba(192,132,252,0.07)';
+      ctx.fill();
+      ctx.strokeStyle = inKernelCheck ? '#c084fc' : 'rgba(192,132,252,0.35)';
+      ctx.lineWidth = inKernelCheck ? 2.2 : 1.2; ctx.stroke();
+
+      ctx.fillStyle = '#c084fc'; ctx.font = '700 10px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+      ctx.fillText('KERNEL MODE (Ring 0 · 信号投递检查点)', rX + 10, 242);
+
+      ctx.fillStyle = '#ffffff'; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText(
+        isKilled ? '内核终止进程' : isStopped ? '内核暂停进程' : inKernelCheck && p < 0.35 ? '① 检查 pending & !blocked → 劫持 RIP!' : (inKernelCheck && p > 0.72 ? '③ rt_sigreturn() 还原栈帧返回主循环!' : '中断 / 系统调用返回前检查位图'),
+        rX + rW / 2,
+        282
+      );
+      ctx.fillStyle = '#9ca3af'; ctx.font = '10px Inter, sans-serif';
+      ctx.fillText('只有 pending=1 且 blocked=0 时才执行投递', rX + rW / 2, 312);
+
+      // 环形流转箭头
+      drawArrow(ctx, mLoopX + boxW / 2, 182, rX + rW * 0.32, 222, '#58c4dd', 1.8);
+      drawArrow(ctx, rX + rW * 0.68, 222, hdlX + boxW / 2, 182, inHandler ? '#4ade80' : '#c084fc', 2);
+      drawArrow(ctx, hdlX - 2, 122, mLoopX + boxW + 4, 122, b31Hijack.active && b31Hijack.kind === 'handler' && p > 0.72 ? '#4ade80' : '#475569', 1.8);
+      ctx.fillStyle = '#c084fc'; ctx.font = '600 9.5px "JetBrains Mono", monospace';
+      ctx.fillText('rt_sigreturn', rX + rW / 2, 112);
+    }
+
+    // Part B: 不可重入死锁诊所
+    function setDeadlockClinic(mode) {
+      const bBad = document.getElementById('b31-dl-bad');
+      const bGood = document.getElementById('b31-dl-good');
+      const panel = document.getElementById('b31-clinic-panel');
+
+      if (mode === 'deadlock') {
+        bBad.className = 'rounded-lg border border-accentCoral bg-accentCoral/25 px-3 py-1.5 font-mono text-xs font-bold text-white transition';
+        bGood.className = 'rounded-lg border border-accentEmerald/60 bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-bold text-accentEmerald transition hover:bg-accentEmerald/25';
+        panel.innerHTML =
+          '<div class="rounded-lg border border-accentCoral/50 bg-accentCoral/10 p-3.5 font-mono text-xs">' +
+          '<div class="mb-1.5 font-bold text-accentCoral">💀 不可重入自死锁现场（单线程也会死锁!）</div>' +
+          '<div class="space-y-1 text-gray-200">' +
+          '<div>1. main() 调用 malloc() → <strong>分配器正持有内部锁（示例）</strong></div>' +
+          '<div class="text-accentGold">2. ⚡ 恰好此时收到 SIGTERM，内核异步劫持 RIP 跳进 Handler!</div>' +
+          '<div class="text-accentCoral">3. Handler 内又调用 malloc() → <strong>这次需要同一把锁！</strong></div>' +
+          '<div class="font-bold text-accentCoral">4. 💥 永久死锁！Handler 等 main 放锁，main 等 Handler 返回！</div>' +
+          '</div></div>' +
+          '<div class="rounded-lg border border-borderDark bg-cardDark p-3.5 text-xs leading-relaxed text-gray-300">' +
+          '<div class="mb-1 font-bold text-white">为何会触发？（原书/POSIX 规范）</div>' +
+          'glibc 的 <span class="font-mono text-accentCoral">malloc()</span>、<span class="font-mono text-accentCoral">free()</span> 与 <span class="font-mono text-accentCoral">printf()</span> 都没有<strong>异步信号安全保证</strong>，重入时可能死锁或破坏内部状态。在信号处理函数中只能调用 <span class="font-mono text-white">man 7 signal-safety</span> 列出的异步信号安全函数（如原生 <span class="font-mono text-accentEmerald">write()</span>）。' +
+          '</div>';
+        missions.m1DeadlockSeen = true;
+        updateMissionUI();
+      } else {
+        bBad.className = 'rounded-lg border border-accentCoral/60 bg-accentCoral/15 px-3 py-1.5 font-mono text-xs font-bold text-accentCoral transition hover:bg-accentCoral/25';
+        bGood.className = 'rounded-lg border border-accentEmerald bg-accentEmerald/25 px-3 py-1.5 font-mono text-xs font-bold text-white transition';
+        panel.innerHTML =
+          '<div class="rounded-lg border border-accentEmerald/50 bg-accentEmerald/10 p-3.5 font-mono text-xs">' +
+          '<div class="mb-1.5 font-bold text-accentEmerald">✅ 方案 1：仅改 volatile sig_atomic_t 标志位</div>' +
+          '<pre class="text-emerald-100">static volatile sig_atomic_t stop_flag = 0;\nvoid on_sigterm(int sig) { stop_flag = 1; }\n// 主循环检测 if (stop_flag) 再安全 printf &amp; 清理!</pre>' +
+          '</div>' +
+          '<div class="rounded-lg border border-accentCyan/50 bg-accentCyan/10 p-3.5 font-mono text-xs">' +
+          '<div class="mb-1.5 font-bold text-accentCyan">✅ 方案 2：Self-Pipe 或 signalfd + epoll</div>' +
+          '<p class="font-sans text-gray-200 leading-relaxed">给自管道写端设置非阻塞模式，在 Handler 中用 <span class="font-mono text-white">write(pipe_wr, "1", 1)</span> 发出唤醒（管道满时已有通知可读），或直接屏蔽信号改用 <span class="font-mono text-accentCyan">signalfd()</span> 把异步信号转成同步事件交给 <span class="font-mono text-white">epoll_wait()</span> 安全处理！</p>' +
+          '</div>';
+      }
+    }
+
+    // =========================================================================
+    // MODULE B3.2: SIGTERM vs SIGKILL 与不可中断等待 (Canvas #2)
+    // =========================================================================
+    let b32Mode = 'term'; // 'term' | 'kill' | 'dstate'
+    let b32Anim = { running: false, t: 0, done: false };
+    let b32KillCount = 0;
+
+    function setB32Mode(mode) {
+      b32Mode = mode;
+      b32Anim = { running: false, t: 0, done: false };
+      b32KillCount = 0;
+
+      ['term', 'kill', 'dstate'].forEach(function (k) {
+        const b = document.getElementById('b32-m-' + k);
+        b.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition';
+      });
+      const fireBtn = document.getElementById('b32-fire-btn');
+      fireBtn.disabled = false;
+      const desc = document.getElementById('b32-desc-bar');
+      desc.className = 'mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300';
+
+      if (mode === 'term') {
+        document.getElementById('b32-m-term').className = 'rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3 py-2 text-xs font-bold text-accentEmerald transition';
+        fireBtn.textContent = '▶ 发送终止信号 (kill -15)';
+        fireBtn.className = 'rounded-lg bg-accentEmerald px-4 py-2 font-mono text-xs font-bold text-bgDark shadow transition hover:opacity-90 active:scale-95';
+        desc.textContent = '就绪：本例服务为 SIGTERM 注册了处理函数，当前有 3 个请求。点击「▶ 发送终止信号 (kill -15)」观看优雅停机！';
+      } else if (mode === 'kill') {
+        document.getElementById('b32-m-kill').className = 'rounded-lg border border-accentCoral bg-accentCoral/20 px-3 py-2 text-xs font-bold text-accentCoral transition';
+        fireBtn.textContent = '💥 发送暴力强杀 (kill -9)';
+        fireBtn.className = 'rounded-lg bg-accentCoral px-4 py-2 font-mono text-xs font-bold text-white shadow transition hover:opacity-90 active:scale-95';
+        desc.textContent = '就绪：服务当前正处理 3 个活跃请求并持有锁文件。点击「💥 发送暴力强杀 (kill -9)」直击 502 断流惨剧！';
+      } else {
+        document.getElementById('b32-m-dstate').className = 'rounded-lg border border-accentGold bg-accentGold/20 px-3 py-2 text-xs font-bold text-accentGold transition';
+        fireBtn.textContent = '⚡ 狂发 kill -9 (测试 D 状态)';
+        fireBtn.className = 'rounded-lg border border-accentCoral bg-accentCoral/25 px-4 py-2 font-mono text-xs font-bold text-white shadow transition hover:bg-accentCoral/40 active:scale-95';
+        desc.textContent = '💀 进程 PID 6410 正卡在失联的 NFS 磁盘 I/O 上（STAT = D, TASK_UNINTERRUPTIBLE）。本例等待不能被信号唤醒；点击按钮观察 SIGKILL 的待处理状态。';
+      }
+      drawCanvasB32();
+    }
+
+    function fireB32Action() {
+      const desc = document.getElementById('b32-desc-bar');
+      if (b32Mode === 'dstate') {
+        b32KillCount++;
+        b32Anim = { running: true, t: 0, done: false };
+        desc.className = 'mt-3 rounded-lg border border-accentCoral/60 bg-accentCoral/15 p-3 font-mono text-xs font-bold leading-relaxed text-red-200';
+        desc.textContent = '🔥 已向 D 状态进程发送第 ' + b32KillCount + ' 次 kill -9！SIGKILL 处于待处理状态；重复发送不会加速终止。待 I/O 等待结束，内核才能继续处理终止请求。';
+        missions.m2DstateSpam = true;
+        updateMissionUI();
+        return;
+      }
+
+      if (b32Anim.running || b32Anim.done) return;
+      document.getElementById('b32-fire-btn').disabled = true;
+      b32Anim = { running: true, t: 0, done: false };
+      if (b32Mode === 'term') {
+        desc.className = 'mt-3 rounded-lg border border-accentEmerald/50 bg-accentEmerald/10 p-3 font-mono text-xs leading-relaxed text-emerald-200';
+        desc.textContent = '✅ [SIGTERM 优雅停机中...] 1. /ready 置 503 摘除负载均衡 → 2. 停止新连接 → 3. 排空 3 个进行中请求 → 4. Flush 落盘删锁 → 本例成功退出，状态 0！';
+
+      } else {
+        desc.className = 'mt-3 rounded-lg border border-accentCoral/60 bg-accentCoral/15 p-3 font-mono text-xs font-bold leading-relaxed text-red-200';
+        desc.textContent = '💥 [SIGKILL 暴力强杀!] 内核瞬间撕毁进程！本例的 3 个请求中断，代理可能返回 502。应用没有机会做用户态清理，锁文件可能留下；Bash 报告状态 137 (128+9)。';
+        missions.m2KillRun = true;
+      }
+      updateMissionUI();
+    }
+
+    function resetB32() {
+      setB32Mode(b32Mode);
+    }
+
+    function drawCanvasB32() {
+      const canvas = document.getElementById('canvas-b32');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const t = b32Anim.t;
+      const padL = 24, padR = 24, fullW = Math.max(w - padL - padR, 220);
+
+      if (b32Mode === 'dstate') {
+        // D 状态免疫剧场
+        const lX = w * 0.05, lW = w * 0.36;
+        const rX = w * 0.56, rW = w * 0.39;
+
+        ctx.fillStyle = '#ff6b6b'; ctx.font = '700 12px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+        ctx.fillText('💀 故障现场：STAT = D (TASK_UNINTERRUPTIBLE) 等待期间推迟处理 SIGKILL', lX, 24);
+
+        // 左：进程 PID 6410
+        drawRoundedRect(ctx, lX, 52, lW, 206, 10);
+        ctx.fillStyle = 'rgba(255,107,107,0.12)'; ctx.fill();
+        ctx.strokeStyle = '#ff6b6b'; ctx.lineWidth = 2; ctx.stroke();
+
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 12.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('进程 PID 6410 (rsync)', lX + lW / 2, 84);
+        ctx.fillStyle = '#f0b429'; ctx.font = '700 11px "JetBrains Mono", monospace';
+        ctx.fillText('STAT = D (不可中断睡眠)', lX + lW / 2, 114);
+
+        drawRoundedRect(ctx, lX + 16, 134, lW - 32, 46, 6);
+        ctx.fillStyle = '#070a0f'; ctx.fill();
+        ctx.strokeStyle = b32KillCount > 0 ? '#ff6b6b' : '#334663'; ctx.stroke();
+        ctx.fillStyle = b32KillCount > 0 ? '#ff6b6b' : '#9ca3af';
+        ctx.font = '700 11px "JetBrains Mono", monospace';
+        ctx.fillText(b32KillCount > 0 ? ('SIGKILL 待处理 (已发 ' + b32KillCount + ' 记 kill -9)') : '尚无 SIGKILL 待处理', lX + lW / 2, 161);
+
+        ctx.fillStyle = '#fca5a5'; ctx.font = '10.5px Inter, sans-serif';
+        ctx.fillText('状态：正在内核中等待 I/O', lX + lW / 2, 214);
+
+        // 火花粒子反弹效果
+        if (b32Anim.running && b32KillCount > 0) {
+          const r = 10 + t * 38;
+          ctx.save();
+          ctx.strokeStyle = 'rgba(255,107,107,' + (1 - t) + ')';
+          ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.arc(lX + lW / 2, 156, r, 0, Math.PI * 2); ctx.stroke();
+          ctx.fillStyle = '#f0b429'; ctx.font = '700 11px "JetBrains Mono", monospace';
+          ctx.fillText('⚡ 等待中，信号仍然挂起', lX + lW / 2, 240);
+          ctx.restore();
+        }
+
+        // 右：失联 NFS 磁盘锁死
+        drawRoundedRect(ctx, rX, 52, rW, 206, 10);
+        ctx.fillStyle = '#141b26'; ctx.fill();
+        ctx.strokeStyle = '#f0b429'; ctx.lineWidth = 1.6; ctx.stroke();
+        ctx.fillStyle = '#f0b429'; ctx.font = '700 12px "JetBrains Mono", monospace';
+        ctx.fillText('内核态卡死点 (wchan)', rX + rW / 2, 84);
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 11.5px "JetBrains Mono", monospace';
+        ctx.fillText('nfs_wait_bit_uninterruptible', rX + rW / 2, 124);
+        ctx.fillStyle = '#9ca3af'; ctx.font = '11px Inter, sans-serif';
+        ctx.fillText('这个内核等待点要等 I/O 条件满足。', rX + rW / 2, 166);
+        ctx.fillText('待任务可以继续执行时，终止请求才会生效。', rX + rW / 2, 188);
+        ctx.fillStyle = '#4ade80'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+        ctx.fillText('排障：查看等待位置，检查存储连接', rX + rW / 2, 230);
+
+        drawArrow(ctx, lX + lW + 4, 154, rX - 4, 154, '#f0b429', 2.2);
+        return;
+      }
+
+      // SIGTERM vs SIGKILL 剧场
+      const isTerm = (b32Mode === 'term');
+      const started = b32Anim.running || b32Anim.done;
+
+      ctx.fillStyle = isTerm ? '#4ade80' : '#ff6b6b';
+      ctx.font = '700 12px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(
+        isTerm ? '✅ SIGTERM (kill -15) 优雅停机流水线' : '❌ SIGKILL (kill -9) 暴力撕毁进程现场',
+        padL,
+        24
+      );
+
+      // 1. 顶部：/ready 健康检查探针 & 锁文件状态
+      const readyOk = !started;
+      drawRoundedRect(ctx, padL, 42, fullW * 0.48, 48, 7);
+      ctx.fillStyle = readyOk ? 'rgba(74,222,128,0.14)' : (isTerm ? 'rgba(240,180,41,0.16)' : 'rgba(255,107,107,0.22)');
+      ctx.fill();
+      ctx.strokeStyle = readyOk ? '#4ade80' : (isTerm ? '#f0b429' : '#ff6b6b');
+      ctx.lineWidth = 1.6; ctx.stroke();
+      ctx.fillStyle = '#ffffff'; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText(
+        readyOk ? '负载均衡 /ready: 200 OK (接流量中)' : (isTerm ? (b32Anim.done ? '服务已退出，/ready 已下线' : '① /ready 已置 503 (优雅摘流 · 不接新请求)') : '💥 /ready 突变 Connection Refused!'),
+        padL + fullW * 0.24,
+        70
+      );
+
+      drawRoundedRect(ctx, padL + fullW * 0.52, 42, fullW * 0.48, 48, 7);
+      const lockClean = isTerm && (b32Anim.done || t > 0.8);
+      ctx.fillStyle = !started ? '#141b26' : (lockClean ? 'rgba(74,222,128,0.16)' : 'rgba(255,107,107,0.20)');
+      ctx.fill();
+      ctx.strokeStyle = !started ? '#334663' : (lockClean ? '#4ade80' : '#ff6b6b');
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(
+        !started ? 'DB 连接池 & /var/run/app.lock (活跃)' : (isTerm ? (lockClean ? '④ DB 已 Flush · app.lock 已清理' : '等待排空后 Flush 落盘...') : '未执行应用清理 · 锁文件可能残留'),
+        padL + fullW * 0.76,
+        70
+      );
+
+      // 2. 中间：3 个进行中的 HTTP / DB 请求进度条
+      const reqs = ['请求 #1: 支付扣款事务', '请求 #2: SSE 流式推送', '请求 #3: 订单落盘提交'];
+      reqs.forEach(function (nm, i) {
+        const y = 110 + i * 48;
+        drawRoundedRect(ctx, padL, y, fullW, 38, 6);
+        ctx.fillStyle = '#0f1622'; ctx.fill(); ctx.strokeStyle = '#233044'; ctx.stroke();
+
+        const baseProg = [0.45, 0.30, 0.55][i];
+        let prog = baseProg;
+        if (started && isTerm) {
+          prog = Math.min(1.0, baseProg + (1 - baseProg) * Math.min(1, t * 1.25));
+        }
+
+        const barX = padL + 178, barMaxW = Math.max(fullW - 310, 80);
+        drawRoundedRect(ctx, barX, y + 9, barMaxW, 20, 4);
+        ctx.fillStyle = '#141b26'; ctx.fill();
+        drawRoundedRect(ctx, barX, y + 9, barMaxW * prog, 20, 4);
+        ctx.fillStyle = (started && !isTerm) ? '#ff6b6b' : (prog >= 1 ? '#4ade80' : '#58c4dd');
+        ctx.fill();
+
+        ctx.fillStyle = '#e2e8f0'; ctx.font = '600 10.5px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+        ctx.fillText(nm, padL + 12, y + 23);
+
+        ctx.textAlign = 'right';
+        ctx.font = '700 10.5px "JetBrains Mono", monospace';
+        if (!started) {
+          ctx.fillStyle = '#58c4dd'; ctx.fillText(Math.round(prog * 100) + '% 处理中', padL + fullW - 12, y + 23);
+        } else if (isTerm) {
+          ctx.fillStyle = prog >= 1 ? '#4ade80' : '#f0b429';
+          ctx.fillText(prog >= 1 ? '✅ 200 OK 完成!' : '排空中 ' + Math.round(prog * 100) + '%', padL + fullW - 12, y + 23);
+        } else {
+          ctx.fillStyle = '#ff6b6b'; ctx.fillText('💥 请求中断', padL + fullW - 12, y + 23);
+        }
+      });
+
+      // 3. 底部：最终退出码横幅
+      const footY = 264;
+      drawRoundedRect(ctx, padL, footY, fullW, 40, 8);
+      if (!started) {
+        ctx.fillStyle = '#141b26'; ctx.fill(); ctx.strokeStyle = '#233044'; ctx.stroke();
+        ctx.fillStyle = '#9ca3af'; ctx.font = '600 11.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('等待发送终止信号...', w / 2, footY + 24);
+      } else if (isTerm) {
+        ctx.fillStyle = 'rgba(74,222,128,0.16)'; ctx.fill(); ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 1.8; ctx.stroke();
+        ctx.fillStyle = '#4ade80'; ctx.font = '700 12px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText(b32Anim.done ? '✅ 优雅停机完毕 · ExitCode = 0 · 3 个请求均处理完毕' : '⏳ 正在排空存量请求与刷盘...', w / 2, footY + 24);
+      } else {
+        ctx.fillStyle = 'rgba(255,107,107,0.22)'; ctx.fill(); ctx.strokeStyle = '#ff6b6b'; ctx.lineWidth = 2; ctx.stroke();
+        ctx.fillStyle = '#ff6b6b'; ctx.font = '700 12px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('💥 进程被强杀 · ExitCode = 137 (128 + 9) · 3 个进行中的请求中断', w / 2, footY + 24);
+      }
+    }
+
+    // =========================================================================
+    // MODULE B3.3: Docker PID 1 10 秒倒计时剧场 (Canvas #3)
+    // =========================================================================
+    let b33Cfg = 'shell'; // 'shell' | 'exec' | 'tini'
+    let b33Timer = null;
+    let b33Elapsed = 0.0; // 0.0 ~ 10.0s
+    let b33State = 'running'; // 'running' | 'stopping' | 'killed137' | 'graceful0'
+
+    function setB33Config(cfg) {
+      if (b33Timer) { clearInterval(b33Timer); b33Timer = null; }
+      b33Cfg = cfg;
+      b33Elapsed = 0.0;
+      b33State = 'running';
+
+      ['shell', 'exec', 'tini'].forEach(function (k) {
+        const b = document.getElementById('b33-cfg-' + k);
+        b.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition';
+      });
+      if (cfg === 'shell') {
+        document.getElementById('b33-cfg-shell').className = 'rounded-lg border border-accentCoral bg-accentCoral/15 px-3 py-2 font-mono text-xs font-bold text-accentCoral transition';
+        document.getElementById('b33-desc-bar').textContent = '配置 1 [Shell 表单]：本例用 CMD python app.py & wait 启动子进程。Shell 留在 PID 1 等待，没有设置转发逻辑，应用是它的子进程（示例 PID 7）。点击「▶ 执行 docker stop」看结果！';
+      } else if (cfg === 'exec') {
+        document.getElementById('b33-cfg-exec').className = 'rounded-lg border border-accentGold bg-accentGold/15 px-3 py-2 font-mono text-xs font-bold text-accentGold transition';
+        document.getElementById('b33-desc-bar').textContent = '配置 2 [Exec 表单但未注册 Handler]：python app.py 直接成为 PID 1，触发内核 SIGNAL_UNKILLABLE 保护！点击「▶ 执行 docker stop」看它如何吞噬 SIGTERM！';
+      } else {
+        document.getElementById('b33-cfg-tini').className = 'rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3 py-2 font-mono text-xs font-bold text-accentEmerald transition';
+        document.getElementById('b33-desc-bar').textContent = '配置 3 [演示方案]：docker run --init (tini) 担任 PID 1，既能转发 SIGTERM 给应用 PID 7，又能自动 wait() 收割孤儿僵尸进程！点击「▶ 执行 docker stop」体验 1.8s 优雅停机！';
+      }
+      drawCanvasB33();
+    }
+
+    function resetB33() {
+      setB33Config(b33Cfg);
+    }
+
+    function runDockerStop() {
+      if (b33Timer) return;
+      b33Elapsed = 0.0;
+      b33State = 'stopping';
+      document.getElementById('b33-desc-bar').textContent = 'Docker 已发送 SIGTERM，正在等待容器退出（加速演示）。';
+      drawCanvasB33();
+
+      b33Timer = setInterval(function () {
+        b33Elapsed = Math.min(10.0, Math.round((b33Elapsed + 0.2) * 10) / 10);
+        if (b33Cfg === 'tini' && b33Elapsed >= 1.8) {
+          b33Elapsed = 1.8;
+          b33State = 'graceful0';
+          clearInterval(b33Timer);
+          b33Timer = null;
+          document.getElementById('b33-desc-bar').textContent = '✅ [优雅完结!] tini (PID 1) 瞬间将 SIGTERM 转发给 app.py (PID 7)，应用在 1.8 秒内排空存量请求并退出码 0 结束，tini 回收子进程并传递其退出状态。';
+          missions.m3TiniOk = true;
+          updateMissionUI();
+        } else if (b33Cfg !== 'tini' && b33Elapsed >= 10.0) {
+          b33State = 'killed137';
+          clearInterval(b33Timer);
+          b33Timer = null;
+          document.getElementById('b33-desc-bar').textContent = b33Cfg === 'shell'
+            ? '💥 [10s 超时惨遭 137 强杀!] /bin/sh (PID 1) 根本没有把 SIGTERM 转发给 PID 7，Docker 干等 10 秒后失去耐心发送 SIGKILL (9) 强杀整容器！'
+            : '💥 [10s 超时惨遭 137 强杀!] app.py 作为 PID 1 触发了内核 SIGNAL_UNKILLABLE，默认吞噬忽略了未注册 Handler 的 SIGTERM，干等 10 秒后惨遭 SIGKILL (9) 强杀！';
+          missions.m3Trap137 = true;
+          updateMissionUI();
+        }
+        drawCanvasB33();
+      }, 65);
+    }
+
+    function drawCanvasB33() {
+      const canvas = document.getElementById('canvas-b33');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      // 左区 dockerd 宿主机 (4%~26%) | 中右区 容器内部 PID 空间 (35%~96%)
+      const lX = w * 0.04, lW = w * 0.22;
+      const rX = w * 0.35, rW = w * 0.61;
+
+      // 1. 左区：dockerd
+      drawRoundedRect(ctx, lX, 36, lW, 178, 10);
+      ctx.fillStyle = '#141b26'; ctx.fill();
+      ctx.strokeStyle = b33State === 'killed137' ? '#ff6b6b' : '#58c4dd';
+      ctx.lineWidth = 1.6; ctx.stroke();
+
+      ctx.fillStyle = '#58c4dd'; ctx.font = '700 12px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText('dockerd 宿主机', lX + lW / 2, 72);
+      ctx.fillStyle = b33State === 'killed137' ? '#ff6b6b' : (b33State === 'stopping' ? '#f0b429' : '#9ca3af');
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.fillText(
+        b33State === 'killed137' ? '⚡ 10s 到! 发 SIGKILL' : (b33State === 'stopping' ? '已发 SIGTERM → PID 1' : (b33State === 'graceful0' ? '✅ 收到 ExitCode 0' : '等待 docker stop')),
+        lX + lW / 2,
+        118
+      );
+      ctx.fillStyle = '#9ca3af'; ctx.font = '10px Inter, sans-serif';
+      ctx.fillText('默认宽限期：10.0 秒', lX + lW / 2, 162);
+
+      // 2. 右区：容器内部进程树
+      drawRoundedRect(ctx, rX, 24, rW, 198, 10);
+      ctx.fillStyle = b33State === 'killed137' ? 'rgba(255,107,107,0.10)' : 'rgba(15,22,34,0.92)';
+      ctx.fill();
+      ctx.strokeStyle = b33State === 'killed137' ? '#ff6b6b' : (b33State === 'graceful0' ? '#4ade80' : '#334663');
+      ctx.lineWidth = 1.8; ctx.stroke();
+
+      ctx.fillStyle = '#e2e8f0'; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+      ctx.fillText('Docker 容器内部 (PID Namespace)', rX + 12, 44);
+
+      const p1X = rX + 18, p1W = rW * 0.42;
+      const p7X = rX + rW - p1W - 18;
+
+      if (b33Cfg === 'shell') {
+        drawRoundedRect(ctx, p1X, 66, p1W, 126, 8);
+        ctx.fillStyle = 'rgba(255,107,107,0.16)'; ctx.fill(); ctx.strokeStyle = '#ff6b6b'; ctx.lineWidth = 1.8; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 11.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('PID 1: /bin/sh -c', p1X + p1W / 2, 100);
+        ctx.fillStyle = '#ff6b6b'; ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.fillText(b33State === 'stopping' ? '🚫 收到 SIGTERM 不转发!' : (b33State === 'killed137' ? '💥 被 SIGKILL 终止' : 'Shell 包装层'), p1X + p1W / 2, 134);
+
+        drawRoundedRect(ctx, p7X, 66, p1W, 126, 8);
+        ctx.fillStyle = '#141b26'; ctx.fill(); ctx.strokeStyle = '#58c4dd'; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 11.5px "JetBrains Mono", monospace';
+        ctx.fillText('PID 7: python app.py', p7X + p1W / 2, 100);
+        ctx.fillStyle = b33State === 'killed137' ? '#ff6b6b' : '#9ca3af'; ctx.font = '600 10px Inter, sans-serif';
+        ctx.fillText(b33State === 'stopping' ? '毫不知情，继续干活...' : (b33State === 'killed137' ? '💥 突发 SIGKILL 断流!' : '业务应用进程'), p7X + p1W / 2, 134);
+
+        ctx.save(); ctx.strokeStyle = '#ff6b6b'; ctx.setLineDash([4, 4]); ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.moveTo(p1X + p1W + 4, 128); ctx.lineTo(p7X - 4, 128); ctx.stroke(); ctx.restore();
+        ctx.fillStyle = '#ff6b6b'; ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.fillText('✕ 不转发', (p1X + p1W + p7X) / 2, 118);
+      } else if (b33Cfg === 'exec') {
+        const wideW = rW - 48;
+        drawRoundedRect(ctx, rX + 24, 66, wideW, 126, 8);
+        ctx.fillStyle = 'rgba(240,180,41,0.14)'; ctx.fill(); ctx.strokeStyle = '#f0b429'; ctx.lineWidth = 2; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 12.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('PID 1: python app.py（未注册 SIGTERM Handler）', rX + rW / 2, 104);
+        ctx.fillStyle = '#f0b429'; ctx.font = '700 11px "JetBrains Mono", monospace';
+        ctx.fillText(
+          b33State === 'stopping' ? '🛡️ 内核 SIGNAL_UNKILLABLE：直接吞噬忽略 SIGTERM!' : (b33State === 'killed137' ? '💥 干等 10s 后惨遭 SIGKILL (9) 强杀!' : '受内核 PID 1 特殊免死保护'),
+          rX + rW / 2,
+          144
+        );
+      } else {
+        drawRoundedRect(ctx, p1X, 66, p1W, 126, 8);
+        ctx.fillStyle = 'rgba(74,222,128,0.16)'; ctx.fill(); ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 1.8; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 11.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('PID 1: tini (--init)', p1X + p1W / 2, 98);
+        ctx.fillStyle = '#4ade80'; ctx.font = '600 10px "JetBrains Mono", monospace';
+        ctx.fillText('① 转发 SIGTERM 给 PID 7', p1X + p1W / 2, 128);
+        ctx.fillText('② 自动 wait() 收割僵尸', p1X + p1W / 2, 152);
+
+        drawRoundedRect(ctx, p7X, 66, p1W, 126, 8);
+        ctx.fillStyle = b33State === 'graceful0' ? 'rgba(74,222,128,0.22)' : 'rgba(88,196,221,0.16)';
+        ctx.fill(); ctx.strokeStyle = b33State === 'graceful0' ? '#4ade80' : '#58c4dd'; ctx.lineWidth = 1.8; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 11.5px "JetBrains Mono", monospace';
+        ctx.fillText('PID 7: python app.py', p7X + p1W / 2, 98);
+        ctx.fillStyle = b33State === 'graceful0' ? '#4ade80' : '#58c4dd'; ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.fillText(
+          b33State === 'graceful0' ? '✅ 1.8s 排空退出 (0)!' : (b33State === 'stopping' ? '⚡ 收到转发! 排空中...' : '已注册 SIGTERM Handler'),
+          p7X + p1W / 2,
+          136
+        );
+
+        drawArrow(ctx, p1X + p1W + 4, 128, p7X - 4, 128, '#4ade80', 2.4);
+      }
+
+      // dockerd -> PID 1 信号箭头
+      if (b33State !== 'running') {
+        drawArrow(ctx, lX + lW + 4, 126, rX - 4, 126, b33State === 'killed137' ? '#ff6b6b' : '#f0b429', 2.6);
+      }
+
+      // 3. 底部：10 秒宽限期倒计时进度条
+      const barX = lX, barW = (rX + rW) - lX, barY = 256, barH = 44;
+      drawRoundedRect(ctx, barX, barY, barW, barH, 8);
+      ctx.fillStyle = '#0f1622'; ctx.fill(); ctx.strokeStyle = '#334663'; ctx.lineWidth = 1.4; ctx.stroke();
+
+      const fillW = (b33Elapsed / 10.0) * (barW - 4);
+      if (fillW > 2) {
+        drawRoundedRect(ctx, barX + 2, barY + 2, fillW, barH - 4, 6);
+        ctx.fillStyle = b33State === 'graceful0' ? 'rgba(74,222,128,0.45)' : (b33State === 'killed137' ? 'rgba(255,107,107,0.52)' : 'rgba(240,180,41,0.38)');
+        ctx.fill();
+      }
+
+      ctx.fillStyle = '#ffffff'; ctx.font = '700 12px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      let timerText = 'docker stop 宽限期已用：0.0s / 10.0s';
+      if (b33State === 'stopping') timerText = '⏳ 宽限期已用：' + b33Elapsed.toFixed(1) + 's / 10.0s...';
+      else if (b33State === 'killed137') timerText = '💥 10.0s / 10.0s 超时！dockerd 发送 SIGKILL → ExitCode: 137';
+      else if (b33State === 'graceful0') timerText = '✅ 1.8s / 10.0s 优雅排空完结！ExitCode: 0';
+      ctx.fillText(timerText, barX + barW / 2, barY + 26);
+    }
+
+    // =========================================================================
+    // MODULE B3.4 Part A: 离线排障 CLI 终端模拟器
+    // =========================================================================
+    const cliPresets = {
+      kill_l: {
+        out: [
+          '$ kill -l',
+          ' 1) SIGHUP       2) SIGINT       3) SIGQUIT      4) SIGILL       5) SIGTRAP',
+          ' 6) SIGABRT      7) SIGBUS       8) SIGFPE       9) SIGKILL     10) SIGUSR1',
+          '11) SIGSEGV     12) SIGUSR2     13) SIGPIPE     14) SIGALRM     15) SIGTERM',
+          '17) SIGCHLD     18) SIGCONT     19) SIGSTOP     20) SIGTSTP     ...',
+          '34) SIGRTMIN    ...             64) SIGRTMAX    # 34~64 为支持排队的实时信号'
+        ].join('\n'),
+        exp: '💡 解读：本例中 1~31 是标准信号，重复待处理的同类信号会合并。SIGRTMIN 至 SIGRTMAX 是可排队的实时信号，队列有容量限制。'
+      },
+      proc_sig: {
+        out: [
+          "$ grep -E '^(Sig|ShdPnd)' /proc/$$/status",
+          'SigQ:   1/127556',
+          'SigPnd: 0000000000000000   # 当前线程未决信号位图 (16进制 64-bit)',
+          'ShdPnd: 0000000000004000   # 同一进程内各线程共享的未决位图 (0x4000 = 1 << 14 -> SIGTERM 15!)',
+          'SigBlk: 0000000000004002   # 阻塞掩码 (bit 1=SIGINT 2, bit 14=SIGTERM 15)',
+          'SigIgn: 0000000000380004   # 被忽略的信号位图',
+          'SigCgt: 0000000180010000   # 已注册自定义 Handler 的信号位图'
+        ].join('\n'),
+        exp: '💡 解读：在 /proc/<PID>/status 中可以直接读取 64 位十六进制掩码（bit N-1 对应信号 N），1 秒查清进程到底阻塞还是忽略了哪个信号！'
+      },
+      ps_d: {
+        out: [
+          '$ ps -eo pid,stat,wchan:22,comm | grep " D"',
+          ' 6410 D    nfs_wait_bit_uninter   rsync',
+          ' 6412 D    blk_mq_get_tag         dd'
+        ].join('\n'),
+        exp: '💡 解读：当 kill -9 杀不死某进程时，立刻用 ps -eo pid,stat,wchan,comm 查看 wchan 列，查看任务睡眠的内核函数，为排查存储或驱动问题提供线索。'
+      },
+      docker_137: {
+        out: [
+          '$ time docker stop my-web-app',
+          'my-web-app',
+          'real    0m10.214s   <-- 干等满 10 秒！',
+          '',
+          '$ docker inspect my-web-app --format "{{.State.ExitCode}} | OOMKilled={{.State.OOMKilled}}"',
+          '137 | OOMKilled=false'
+        ].join('\n'),
+        exp: '💡 解读：ExitCode=137 且 OOMKilled=false + 耗时恰好 10 秒，提示容器可能超时后被 SIGKILL 终止。结合停止事件与应用日志，区分未收到信号和清理耗时过长。'
+      }
+    };
+
+    function runCliCmd(key) {
+      const d = cliPresets[key];
+      document.getElementById('cli-output').textContent = d.out;
+      document.getElementById('cli-explain').textContent = d.exp;
+    }
+
+    // =========================================================================
+    // MODULE B3.4 Part B: 安全代码库（字符串数组 + .textContent）
+    // =========================================================================
+    const codeRepo = {
+      graceful_c: [
+        '/* graceful_shutdown.c - 优雅停机示例 (sigaction + volatile sig_atomic_t) */',
+        '/* 编译运行：cc -o graceful graceful_shutdown.c && ./graceful (按 Ctrl+C 或发 kill -15 测试) */',
+        '#define _POSIX_C_SOURCE 200809L',
+        '#include <signal.h>',
+        '#include <unistd.h>',
+        '#include <stdio.h>',
+        '#include <stdlib.h>',
+        '',
+        '/* 关键：仅在 Handler 中修改原子标志位，绝不调用 malloc()/printf()! */',
+        'static volatile sig_atomic_t g_shutdown_requested = 0;',
+        '',
+        'static void handle_shutdown_signal(int signo) {',
+        '    (void)signo;',
+        '    g_shutdown_requested = 1;',
+        '}',
+        '',
+        'int main(void) {',
+        '    struct sigaction sa = {0};',
+        '    sa.sa_handler = handle_shutdown_signal;',
+        '    sigemptyset(&sa.sa_mask);',
+        '    sa.sa_flags = 0;',
+        '',
+        '    if (sigaction(SIGTERM, &sa, NULL) < 0 || sigaction(SIGINT, &sa, NULL) < 0) {',
+        '        perror("sigaction"); return EXIT_FAILURE;',
+        '    }',
+        '',
+        '    printf("[PID %d] 服务已启动，等待 SIGTERM (kill -15) 或 Ctrl+C...\\n", getpid());',
+        '    fflush(stdout);',
+        '    while (!g_shutdown_requested) {',
+        '        /* 模拟主循环处理业务请求 */',
+        '        sleep(1);',
+        '    }',
+        '',
+        '    /* 回到主循环上下文，此时可以安全调用 printf/flush/关闭数据库连接池 */',
+        '    puts("\\n[Graceful] 收到终止标志 -> 1. 摘除 /ready -> 2. 排空存量请求 -> 3. Flush 落盘");',
+        '    sleep(1);',
+        '    puts("[Graceful] 全部清理完毕，返回 ExitCode = 0！");',
+        '    return EXIT_SUCCESS;',
+        '}'
+      ].join('\n'),
+      merge_c: [
+        "/* signal_block_merge.c：同一标准信号在阻塞期间合并。",
+        " * cc -std=c11 -o sig_merge signal_block_merge.c && ./sig_merge",
+        " */",
+        "#define _POSIX_C_SOURCE 200809L",
+        "#include <signal.h>",
+        "#include <stdio.h>",
+        "#include <unistd.h>",
+        "",
+        "static void on_sigint(int signo) {",
+        "    (void)signo;",
+        "    const char msg[] = \"handler: SIGINT\\n\";",
+        "    (void)write(STDOUT_FILENO, msg, sizeof(msg) - 1);",
+        "}",
+        "",
+        "int main(void) {",
+        "    sigset_t mask;",
+        "    sigemptyset(&mask);",
+        "    sigaddset(&mask, SIGINT);",
+        "    struct sigaction sa = {0};",
+        "    sa.sa_handler = on_sigint;",
+        "    sigemptyset(&sa.sa_mask);",
+        "    if (sigaction(SIGINT, &sa, NULL) == -1 ||",
+        "        sigprocmask(SIG_BLOCK, &mask, NULL) == -1) {",
+        "        perror(\"setup\"); return 1;",
+        "    }",
+        "",
+        "    for (int i = 0; i < 3; ++i) {",
+        "        if (raise(SIGINT) != 0) { fputs(\"raise failed\\n\", stderr); return 1; }",
+        "    }",
+        "    puts(\"已向自身发送 3 次 SIGINT；解除屏蔽后只打印一行 handler。\");",
+        "    fflush(stdout);",
+        "    if (sigprocmask(SIG_UNBLOCK, &mask, NULL) == -1) {",
+        "        perror(\"sigprocmask\"); return 1;",
+        "    }",
+        "    return 0;",
+        "}"
+      ].join('\n'),
+      dockerfile: [
+        "# 保存为 Dockerfile.graceful，使用 Docker BuildKit 构建",
+        "# docker build -f Dockerfile.graceful -t signal-lesson .",
+        "# docker run -d --init --name signal-lesson-demo signal-lesson",
+        "# docker logs signal-lesson-demo    # 看到 ready 后再执行 stop",
+        "# docker stop signal-lesson-demo",
+        "# docker inspect -f '{{.State.ExitCode}}' signal-lesson-demo",
+        "# docker rm signal-lesson-demo",
+        "FROM python:3.14.4-slim-trixie",
+        "WORKDIR /app",
+        "COPY <<'PYAPP' /app/app.py",
+        "import signal",
+        "import time",
+        "",
+        "stopping = False",
+        "",
+        "def stop(signum, frame):",
+        "    global stopping",
+        "    stopping = True",
+        "",
+        "signal.signal(signal.SIGTERM, stop)",
+        "print(\"ready\", flush=True)",
+        "while not stopping:",
+        "    time.sleep(0.05)",
+        "print(\"收到 SIGTERM，模拟处理剩余工作\", flush=True)",
+        "time.sleep(1.8)",
+        "print(\"清理完成\", flush=True)",
+        "PYAPP",
+        "CMD [\"python\", \"-u\", \"/app/app.py\"]"
+      ].join('\n')
+    };
+
+    let currentCodeKey = 'graceful_c';
+
+    function switchCodeTab(key) {
+      currentCodeKey = key;
+      ['graceful_c', 'merge_c', 'dockerfile'].forEach(function (k) {
+        const el = document.getElementById('code-tab-' + k);
+        if (k === key) el.className = 'code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition';
+        else el.className = 'px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200';
+      });
+      document.getElementById('code-display').textContent = codeRepo[key];
+    }
+
+    let copyResetTimer;
+    function copyCurrentCode() {
+      clearTimeout(copyResetTimer);
+      const text = codeRepo[currentCodeKey];
+      const btn = document.getElementById('copy-code-btn');
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        if (!document.execCommand('copy')) throw new Error('copy failed');
+        btn.textContent = '✅ 已复制到剪贴板';
+        btn.className = 'rounded-lg border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-semibold text-accentEmerald transition';
+      } catch (e) {
+        btn.textContent = '⚠️ 请手动选择复制';
+        btn.className = 'rounded-lg border border-accentGold px-3 py-1.5 font-mono text-xs text-accentGold';
+      }
+      document.body.removeChild(ta);
+      copyResetTimer = setTimeout(function () {
+        btn.textContent = '📋 一键复制代码';
+        btn.className = 'rounded-lg border border-accentCyan/40 bg-accentCyan/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/20';
+      }, 2000);
+    }
+
+    // =========================================================================
+    // MODULE B3.4 Part C: 5 题互动测验
+    // =========================================================================
+    const quizData = [
+      {
+        q: '1. 当一个已安装 SIGINT 处理函数的单线程进程使用 sigprocmask(SIG_BLOCK) 阻塞了 SIGINT (2) 期间，外部连续发送了 5 次 SIGINT，解除阻塞后 Signal Handler 会执行几次？原因是什么？',
+        options: [
+          'A. 执行 5 次，因为内核维护了标准信号的 FIFO 队列',
+          'B. 执行 1 次，因为标准信号 1~31 每种只用 1 bit 表示是否待处理，不排队且多次发送会合并',
+          'C. 执行 0 次，阻塞期间发来的信号会被内核全部丢弃',
+          'D. 进程会立刻触发 SIGSEGV 段错误崩溃'
+        ],
+        ans: 1,
+        exp: '标准信号（1~31）在内核 pending 位图中只用 1 bit 记录“是否待处理”，因此阻塞期间连发 5 次只会被合并置为 1，解阻后仅投递 1 次。'
+      },
+      {
+        q: '2. 在 Linux 内核中，哪两个信号被硬编码禁止用户进程捕获、忽略或阻塞？',
+        options: [
+          'A. SIGINT (2) 和 SIGTERM (15)',
+          'B. SIGPIPE (13) 和 SIGSEGV (11)',
+          'C. SIGKILL (9) 和 SIGSTOP (19)',
+          'D. SIGHUP (1) 和 SIGCHLD (17)'
+        ],
+        ans: 2,
+        exp: 'SIGKILL (9) 与 SIGSTOP (19) 不可被捕获、忽略或阻塞，信号生效的时间仍取决于任务当前所在的内核路径。'
+      },
+      {
+        q: '3. 为什么绝对不能在 C/C++ 的 Signal Handler 中直接调用 malloc() 或 printf()，哪怕整个程序只有一个主线程？',
+        options: [
+          'A. 因为编译器语法不允许在函数里写 printf()',
+          'B. 它们没有异步信号安全保证，处理函数重入时可能访问未更新完的内部状态，或等待被打断代码持有的锁',
+          'C. 因为 Signal Handler 运行在内核态 (Ring 0)，不能调用用户态库',
+          'D. 因为 printf() 会自动把信号转换成 SIGKILL'
+        ],
+        ans: 1,
+        exp: '处理函数会打断线程正在执行的代码，重入 malloc/printf 可能破坏内部状态或死锁；安全做法是只改 volatile sig_atomic_t 标志位或写 self-pipe。'
+      },
+      {
+        q: '4. 线上排查发现某进程处于 STAT = D（不可中断睡眠），狂发数十次 kill -9 依然毫无反应，最准确的底层解释是？',
+        options: [
+          'A. 该进程偷偷注册了 SIGKILL 的自定义忽略函数',
+          'B. 进程正卡在不可中断的内核态 I/O 等待（如失联 NFS/磁盘），该等待不会被信号唤醒，SIGKILL 挂起，待等待结束后才有机会终止',
+          'C. kill -9 对 PID 大于 5000 的进程无效',
+          'D. 这是因为该进程没有打开任何文件描述符'
+        ],
+        ans: 1,
+        exp: '本例任务正处于不可中断的等待点。SIGKILL 可以挂起，但进程要等到离开该等待点才会终止。'
+      },
+      {
+        q: '5. 【容器排障】执行 docker stop 总是干等 10 秒后容器才停止，docker inspect 显示 ExitCode=137 且 OOMKilled=false，以下哪项排查思路最合理？',
+        options: [
+          'A. 容器内存不足被 OOM Killer 杀掉，调大容器内存即可',
+          'B. 检查 PID 1 是否转发或处理了停止信号，再看清理操作是否超时；可用 Exec 表单或 --init 简化转发，并由应用处理退出',
+          'C. Docker 默认不支持发送 SIGTERM，必须改用 docker kill',
+          'D. ExitCode 137 表示程序优雅退出成功，无需修复'
+        ],
+        ans: 1,
+        exp: 'ExitCode 137 = 128 + 9 (SIGKILL)，结合恰好等待 10s 且 OOMKilled=false，提示应检查停止超时。转发缺失和应用已收到信号但处理缓慢，都可能出现相同现象。'
+      }
+    ];
+
+    const quizAnswered = {};
+
+    function renderQuiz() {
+      const container = document.getElementById('quiz-container');
+      container.innerHTML = '';
+      quizData.forEach(function (item, qIdx) {
+        const card = document.createElement('div');
+        card.className = 'rounded-xl border border-borderDark bg-cardDark p-4';
+
+        const qTitle = document.createElement('div');
+        qTitle.className = 'mb-3 text-sm font-semibold text-white';
+        qTitle.textContent = item.q;
+        card.appendChild(qTitle);
+
+        const optsWrap = document.createElement('div');
+        optsWrap.className = 'space-y-2';
+
+        const fb = document.createElement('div');
+        fb.className = 'mt-3 hidden rounded-lg border p-3 text-xs leading-relaxed';
+
+        item.options.forEach(function (optText, oIdx) {
+          const btn = document.createElement('button');
+          btn.className = 'w-full rounded-lg border border-borderDark bg-panelDark px-3.5 py-2.5 text-left text-xs text-gray-300 transition hover:border-accentCyan/60 hover:text-white';
+          btn.textContent = optText;
+          btn.onclick = function () {
+            if (quizAnswered[qIdx] !== undefined) return;
+            quizAnswered[qIdx] = (oIdx === item.ans);
+
+            const siblings = optsWrap.querySelectorAll('button');
+            siblings.forEach(function (b, bi) {
+              b.disabled = true;
+              if (bi === item.ans) {
+                b.className = 'w-full rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentEmerald';
+              } else if (bi === oIdx && oIdx !== item.ans) {
+                b.className = 'w-full rounded-lg border border-accentCoral bg-accentCoral/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentCoral';
+              } else {
+                b.className = 'w-full rounded-lg border border-borderDark/60 bg-panelDark/50 px-3.5 py-2.5 text-left text-xs text-gray-500';
+              }
+            });
+
+            fb.classList.remove('hidden');
+            if (oIdx === item.ans) {
+              fb.className = 'mt-3 rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-3 text-xs leading-relaxed text-emerald-200';
+              fb.textContent = '✅ 回答正确！' + item.exp;
+            } else {
+              fb.className = 'mt-3 rounded-lg border border-accentCoral/40 bg-accentCoral/10 p-3 text-xs leading-relaxed text-red-200';
+              fb.textContent = '❌ 回答有误。解析：' + item.exp;
+            }
+
+            const score = Object.values(quizAnswered).filter(Boolean).length;
+            const scoreBadge = document.getElementById('quiz-score-badge');
+            scoreBadge.textContent = '得分: ' + score + ' / ' + quizData.length;
+            if (score === quizData.length) {
+              scoreBadge.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3.5 py-1 font-mono text-xs font-bold text-accentEmerald';
+            }
+          };
+          optsWrap.appendChild(btn);
+        });
+
+        card.appendChild(optsWrap);
+        card.appendChild(fb);
+        container.appendChild(card);
+      });
+    }
+
+    // =========================================================================
+    // 主动画循环与 DOMContentLoaded 全量初始化
+    // =========================================================================
+    function animateLoop() {
+      // B3.1 异步劫持进度推进
+      if (b31Hijack.active && b31Hijack.kind === 'handler') {
+        b31Hijack.phase += 0.014;
+        if (b31Hijack.phase >= 1) {
+          b31Hijack.phase = 1;
+          b31Hijack.active = false;
+        }
+        drawCanvasB31();
+      }
+
+      // B3.2 SIGTERM / SIGKILL / D 态动画推进
+      if (b32Anim.running) {
+        b32Anim.t += (b32Mode === 'term' ? 0.014 : 0.035);
+        if (b32Anim.t >= 1) {
+          b32Anim.t = 1;
+          b32Anim.running = false;
+          b32Anim.done = true;
+          if (b32Mode === 'term') {
+            missions.m2TermRun = true;
+            updateMissionUI();
+            document.getElementById('b32-desc-bar').textContent = '本例已处理完 3 个请求并完成清理，服务正常退出，状态为 0。';
+          }
+        }
+        drawCanvasB32();
+      }
+
+      requestAnimationFrame(animateLoop);
+    }
+
+    function redrawAllCanvases() {
+      drawCanvasB31();
+      drawCanvasB32();
+      drawCanvasB33();
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+      selectB31Signal(2);
+      setDeadlockClinic('safe');
+      setB32Mode('term');
+      setB33Config('shell');
+      runCliCmd('kill_l');
+      switchCodeTab('graceful_c');
+      renderQuiz();
+      updateMissionUI();
+      redrawAllCanvases();
+      requestAnimationFrame(animateLoop);
+
+      window.addEventListener('resize', function () {
+        redrawAllCanvases();
+      });
+    });
+  </script>
+</body>
+</html>

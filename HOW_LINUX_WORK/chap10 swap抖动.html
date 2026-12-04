@@ -1,0 +1,1877 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>L10：Swap 抖动、多级页表与大页 | How Linux Works 可视化互动课程</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            bgDark: '#0d1117',
+            cardDark: '#141b26',
+            panelDark: '#0f1622',
+            termDark: '#070a0f',
+            borderDark: '#233044',
+            accentCyan: '#58c4dd',
+            accentGold: '#f0b429',
+            accentEmerald: '#4ade80',
+            accentCoral: '#ff6b6b',
+            accentViolet: '#c084fc'
+          },
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+            mono: ['JetBrains Mono', 'Fira Code', 'Consolas', 'ui-monospace', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      background-color: #0d1117;
+      color: #c9d1d9;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    }
+    /* 自定义暗黑细滚动条 */
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0d1117;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #233044;
+      border-radius: 4px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #334663;
+    }
+    .glow-cyan { box-shadow: 0 0 18px rgba(88, 196, 221, 0.16); }
+    .glow-gold { box-shadow: 0 0 18px rgba(240, 180, 41, 0.16); }
+    .glow-emerald { box-shadow: 0 0 18px rgba(74, 222, 128, 0.18); }
+    .glow-violet { box-shadow: 0 0 18px rgba(192, 132, 252, 0.16); }
+    .glow-coral { box-shadow: 0 0 18px rgba(255, 107, 107, 0.18); }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.25); }
+    }
+    .pulse-dot {
+      animation: pulseDot 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+    }
+    canvas { min-width: 760px; }
+    .tab-btn-active {
+      background-color: rgba(88, 196, 221, 0.16);
+      border-color: #58c4dd;
+      color: #58c4dd;
+    }
+    .code-tab-active {
+      background-color: #141b26;
+      color: #58c4dd;
+      border-bottom: 2px solid #58c4dd;
+    }
+    .frac {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      vertical-align: middle;
+      margin: 0 4px;
+      font-size: 0.88em;
+      line-height: 1.15;
+    }
+    .frac .num {
+      border-bottom: 1px solid #9ca3af;
+      padding: 0 4px 2px;
+    }
+    .frac .den {
+      padding: 2px 4px 0;
+    }
+    input[type="range"] {
+      accent-color: #58c4dd;
+    }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-accentCyan/30 selection:text-white">
+
+  <!-- ===================================================================== -->
+  <!-- 1. 吸顶导航栏 (Sticky Header)                                          -->
+  <!-- ===================================================================== -->
+  <header class="sticky top-0 z-50 border-b border-borderDark bg-bgDark/90 backdrop-blur-md">
+    <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+      <div class="flex items-center gap-3">
+        <span class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-2.5 py-0.5 font-mono text-xs font-bold tracking-wider text-accentCyan">
+          CHAPTER L10
+        </span>
+        <span class="text-sm font-bold text-white sm:text-base">
+          Swap 抖动、多级页表与大页
+        </span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 sm:gap-4">
+        <nav class="hidden items-center gap-3 text-xs font-medium text-gray-400 md:flex">
+          <a href="#sec-10-1" class="transition hover:text-accentCyan">10.1 Swap 剧场</a>
+          <a href="#sec-10-2" class="transition hover:text-accentCyan">10.2 系统抖动</a>
+          <a href="#sec-10-3" class="transition hover:text-accentCyan">10.3 多级页表</a>
+          <a href="#sec-10-4" class="transition hover:text-accentCyan">10.4 大页与 THP</a>
+          <a href="#sec-10-5" class="transition hover:text-accentCyan">10.5 实战测验</a>
+        </nav>
+        <div id="header-mission-pill" class="flex items-center gap-1.5 rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold transition-all duration-300">
+          <span id="header-mission-dot" class="h-2 w-2 rounded-full bg-accentGold"></span>
+          <span id="header-mission-text">实验任务: 0 / 3</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ===================================================================== -->
+  <!-- 2. 首屏概览区 (Hero Section)                                           -->
+  <!-- ===================================================================== -->
+  <section class="relative overflow-hidden border-b border-borderDark bg-gradient-to-b from-[#111927] via-bgDark to-bgDark">
+    <div class="pointer-events-none absolute -left-24 -top-24 h-80 w-80 rounded-full bg-accentGold/10 blur-3xl"></div>
+    <div class="pointer-events-none absolute -right-24 top-10 h-80 w-80 rounded-full bg-accentViolet/10 blur-3xl"></div>
+
+    <div class="relative mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16">
+      <div class="mb-4 inline-flex items-center gap-2 rounded-full border border-borderDark bg-cardDark/80 px-3.5 py-1.5 font-mono text-xs text-accentViolet">
+        <span class="pulse-dot h-2 w-2 rounded-full bg-accentViolet"></span>
+        <span>HOW LINUX WORKS · 第三篇「内存管理机制」收官讲（原书 5.15 ~ 5.17 节）</span>
+      </div>
+
+      <h1 class="mb-4 text-3xl font-extrabold tracking-tight text-white sm:text-4xl lg:text-5xl">
+        Swap 抖动、多级页表与大页
+        <span class="mt-2 block bg-gradient-to-r from-accentGold via-accentCoral to-accentViolet bg-clip-text text-xl font-bold text-transparent sm:text-2xl lg:text-3xl">
+          —— 内存紧张时的页面交换与页表瘦身术
+        </span>
+      </h1>
+      <p class="mb-8 max-w-3xl text-sm leading-relaxed text-gray-300 sm:text-base">
+        上一讲我们见识了文件映射、请求分页与写时复制的威力。当内存紧张时，Linux 可以用 <span class="font-mono text-accentGold">Swap</span> 暂存不活跃的页。为什么反复换入换出正在使用的页，反而会拖慢服务器？若为一个进程的 128 TiB 用户地址空间预先铺满单层页表，为何光是这张表就要吃掉 <span class="font-mono text-accentCoral">256 GiB</span> 内存？本讲用 4 组互动实验为内存管理篇画上圆满句号。
+      </p>
+
+      <!-- 4 张 KPI 黄金胶囊卡片 -->
+      <div class="mb-8 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="glow-gold rounded-xl border border-accentGold/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentGold">Swap Speed Gap</div>
+          <div class="text-lg font-bold text-white">外存慢数个数量级</div>
+          <p class="mt-1 text-xs text-gray-400">持续反复换入换出活跃页，会让程序把大量时间耗在等待磁盘上。</p>
+        </div>
+        <div class="glow-coral rounded-xl border border-accentCoral/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentCoral">Flat Page Table Trap</div>
+          <div class="text-lg font-bold text-white">128 TiB 空间的单层页表</div>
+          <p class="mt-1 text-xs text-gray-400">128 TiB ÷ 4 KiB × 8 B = 256 GiB。多级页表只为用到的地址范围建立下级表。</p>
+        </div>
+        <div class="glow-emerald rounded-xl border border-accentEmerald/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentEmerald">HugePages Gain</div>
+          <div class="text-lg font-bold text-white">大页用更少的表项映射内存</div>
+          <p class="mt-1 text-xs text-gray-400">一个大页表项就能映射一段连续内存，既节省页表空间，也可能减少 fork() 处理表项的工作。</p>
+        </div>
+        <div class="glow-violet rounded-xl border border-accentViolet/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentViolet">Fault Taxonomy</div>
+          <div class="text-lg font-bold text-white">硬性 vs 软性页缺失</div>
+          <p class="mt-1 text-xs text-gray-400">硬性页缺失需要从磁盘读页。软性页缺失可以在内存中处理。</p>
+        </div>
+      </div>
+
+      <!-- 5 步快速导航条 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark/90 p-3">
+        <div class="mb-2 flex items-center justify-between px-1">
+          <span class="font-mono text-xs text-gray-400">本讲探索路线（点击直达对应实验模块）</span>
+          <span class="font-mono text-xs text-accentCyan">4 个高分屏画布 · 3 项自动通关任务</span>
+        </div>
+        <div class="grid grid-cols-2 gap-2 sm:grid-cols-5">
+          <a href="#sec-10-1" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentGold/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentGold/15 font-mono font-bold text-accentGold">1</span>
+            <span class="truncate text-gray-200 group-hover:text-white">Swap 换出换入</span>
+          </a>
+          <a href="#sec-10-2" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCoral/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCoral/15 font-mono font-bold text-accentCoral">2</span>
+            <span class="truncate text-gray-200 group-hover:text-white">系统抖动沙盒</span>
+          </a>
+          <a href="#sec-10-3" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentViolet/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentViolet/15 font-mono font-bold text-accentViolet">3</span>
+            <span class="truncate text-gray-200 group-hover:text-white">多级页表树</span>
+          </a>
+          <a href="#sec-10-4" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentEmerald/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentEmerald/15 font-mono font-bold text-accentEmerald">4</span>
+            <span class="truncate text-gray-200 group-hover:text-white">标准大页与 THP</span>
+          </a>
+          <a href="#sec-10-5" class="col-span-2 group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCyan/60 sm:col-span-1">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCyan/15 font-mono font-bold text-accentCyan">5</span>
+            <span class="truncate text-gray-200 group-hover:text-white">CLI 源码与测验</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- 主体实验模块容器                                                        -->
+  <!-- ===================================================================== -->
+  <main class="mx-auto max-w-6xl space-y-10 px-4 py-10 sm:px-6">
+
+    <!-- =================================================================== -->
+    <!-- Module 10.1: Swap 换出与换入剧场（原书 5.15，图 5-39 ~ 5-43）          -->
+    <!-- =================================================================== -->
+    <section id="sec-10-1" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentGold/15 px-2 py-0.5 font-mono text-xs font-bold text-accentGold">MODULE 10.1</span>
+          <span class="font-mono text-xs text-gray-400">原书 5.15 节 · 图 5-39 ~ 5-43</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">Swap 换出与换入剧场（内存紧张时如何腾出空间）</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          内存紧张时，内核可以把暂时不用的匿名页<strong>换出（Swap-out）</strong>到交换分区或交换文件。等进程再次访问，再将数据<strong>换入（Swap-in）</strong>内存。下图用 100 个地址单位表示一页，区间不含右端点。
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Canvas 5 步剧场 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap gap-2">
+            <button id="m101-prev" disabled onclick="stepM101(-1)" class="disabled:cursor-default disabled:opacity-50 rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan">
+              ⏮ 上一步
+            </button>
+            <button id="m101-next" onclick="stepM101(1)" class="disabled:cursor-default disabled:opacity-50 rounded-lg border border-accentCyan/50 bg-accentCyan/15 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/25">
+              下一步 ⏭
+            </button>
+            <button id="m101-auto-btn" onclick="toggleM101Auto()" class="rounded-lg border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-semibold text-accentEmerald transition hover:bg-accentEmerald/25">
+              ▶ 自动播放
+            </button>
+            <button onclick="resetM101()" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-gray-400 transition hover:text-white">
+              ↺ 重置
+            </button>
+          </div>
+          <span id="m101-step-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-bold text-accentGold">
+            Step 0 / 4 · 进程 B 首次写入触发缺页
+          </span>
+        </div>
+
+        <!-- Canvas #1 (左：进程 A/B 页表 | 中：物理内存 500~900 | 右：交换分区 0~100) -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-10-1" class="h-[360px]"></canvas>
+        </div>
+
+        <div id="m101-step-desc" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300"></div>
+      </div>
+
+      <!-- Part B: 软性页缺失 vs 硬性页缺失对比卡片 + 任务 1 -->
+      <div class="mb-5 grid grid-cols-1 gap-4 md:grid-cols-2">
+        <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-4">
+          <div class="mb-1.5 flex items-center justify-between">
+            <span class="font-mono text-xs font-bold text-accentCyan">软性页缺失（Minor Page Fault）</span>
+            <span class="rounded bg-accentCyan/15 px-2 py-0.5 font-mono text-[10px] text-accentCyan">无需从磁盘读页</span>
+          </div>
+          <p class="text-xs leading-relaxed text-gray-300">
+            <strong>无需访问外部存储器</strong>的缺页中断。例如 L09 中的请求分页（初次写入 <span class="font-mono text-accentGold">△</span> 页分配空闲 RAM）或写时复制（内存中直接拷贝新页），在 <span class="font-mono text-white">ps</span> 中计入 <span class="font-mono text-accentCyan">min_flt</span>。
+          </p>
+        </div>
+        <div class="rounded-xl border border-accentCoral/40 bg-accentCoral/5 p-4">
+          <div class="mb-1.5 flex items-center justify-between">
+            <span class="font-mono text-xs font-bold text-accentCoral">硬性页缺失（Major Page Fault）</span>
+            <span class="rounded bg-accentCoral/20 px-2 py-0.5 font-mono text-[10px] text-accentCoral">需要从磁盘读页</span>
+          </div>
+          <p class="text-xs leading-relaxed text-gray-300">
+            <strong>必须访问外部存储器</strong>的缺页中断（如本节 Step 3~4 从 Swap 交换分区换入页面）。由于磁盘比内存慢数个数量级，硬性页缺失对系统性能打击极大，在 <span class="font-mono text-white">ps / sar -B</span> 中计入 <span class="font-mono text-accentCoral">maj_flt / majflt/s</span>。
+          </p>
+        </div>
+      </div>
+
+      <!-- 任务 1 -->
+      <div id="mission-1-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">1</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #1：完整追踪一次 Swap 换出与换入闭环</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请在上方 Swap 剧场中单步或自动播放完成全部 5 步（到达 <strong>Step 4：完成换入至物理内存 800~900</strong>），亲眼见证硬性页缺失与页表更新！
+            </p>
+          </div>
+        </div>
+        <span id="mission-1-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (Step 0/4)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 10.2: Swap 系统抖动（Thrashing）故障注入沙盒                   -->
+    <!-- =================================================================== -->
+    <section id="sec-10-2" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentCoral/15 px-2 py-0.5 font-mono text-xs font-bold text-accentCoral">MODULE 10.2</span>
+          <span class="font-mono text-xs text-gray-400">Fault Injection · 原书 5.15 节（系统抖动与 sar -W/-S）</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">Swap 系统抖动（Thrashing）故障注入沙盒</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          如果程序反复访问的页放不进 RAM，刚换出的页很快又要读回来。大量时间花在换页上，有效吞吐量便会下降，这就是<strong>系统抖动（颠簸）</strong>。本模拟用压力百分比切换场景，实际排查应结合换页速率和应用响应。
+        </p>
+      </div>
+
+      <!-- Part A: 压力控制器 + High-DPI Canvas 实时监控仪 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap gap-2">
+            <button id="m102-pre-norm" onclick="setM102Pressure(80)" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-2 text-xs font-semibold transition">
+              ✅ 正常运行 (80%)
+            </button>
+            <button id="m102-pre-temp" onclick="setM102Pressure(103)" class="rounded-lg border border-accentGold/50 bg-accentGold/10 px-3 py-2 text-xs font-semibold text-accentGold transition hover:bg-accentGold/20">
+              ⚠️ 暂时性交换 (103%)
+            </button>
+            <button id="m102-pre-thrash" onclick="setM102Pressure(128)" class="rounded-lg border border-accentCoral/60 bg-accentCoral/20 px-3 py-2 text-xs font-bold text-white shadow transition hover:bg-accentCoral/30 active:scale-95">
+              ⚡ 注入系统抖动 (128%)
+            </button>
+          </div>
+          <div class="flex items-center gap-3 rounded-lg border border-borderDark bg-cardDark px-3 py-1.5">
+            <label for="m102-slider" class="font-mono text-xs text-gray-300">模拟内存压力:</label>
+            <input id="m102-slider" type="range" min="60" max="135" step="1" value="80" oninput="setM102Pressure(this.value)" class="w-28 sm:w-36 cursor-pointer" />
+            <span id="m102-slider-val" class="w-12 text-right font-mono text-xs font-bold text-accentEmerald">80%</span>
+          </div>
+        </div>
+
+        <!-- Canvas #2: 左区 sar -W 滚动折线图 | 右区响应延迟与有效吞吐 -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-10-2" class="h-[290px]"></canvas>
+        </div>
+
+        <!-- Part B: 实时模拟 sar -W 1 与 sar -S 输出 + 诊断结论 -->
+        <div class="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <div class="rounded-xl border border-borderDark bg-termDark p-3.5 font-mono text-[11px] leading-relaxed lg:col-span-7">
+            <div class="mb-2 flex items-center justify-between text-gray-500">
+              <span>$ sar -W -S 1（模拟输出，节选）</span>
+              <span id="m102-disk-led" class="flex items-center gap-1.5 text-gray-400">
+                <span id="m102-led-dot" class="h-2 w-2 rounded-full bg-gray-600"></span>
+                <span>外存指示灯：熄灭</span>
+              </span>
+            </div>
+            <pre id="m102-sar-out" class="overflow-x-auto text-gray-200"></pre>
+          </div>
+
+          <div class="flex flex-col justify-between rounded-xl border border-borderDark bg-cardDark p-3.5 text-xs leading-relaxed text-gray-300 lg:col-span-5">
+            <div>
+              <div id="m102-diag-title" class="mb-1.5 font-mono text-xs font-bold text-accentEmerald">✅ 运维诊断：系统健康，零交换</div>
+              <p id="m102-diag-body">
+                这一秒没有换入或换出，先前换出的冷页仍可能占用交换空间。
+              </p>
+            </div>
+            <div class="mt-3 rounded-lg border border-borderDark bg-panelDark p-2.5 text-[11px] text-gray-400">
+              <strong class="text-accentGold">读数方法：</strong>每个采样代表 1 秒。上表统计每秒交换的页数，下表统计容量（KiB）。本例每页 4 KiB，换入后释放对应交换槽。
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 任务 2 -->
+      <div id="mission-2-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">2</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #2：亲手触发并诊断 Swap 系统抖动</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请拖动滑块至 <strong>≥ 120%</strong>（或点击「<strong>⚡ 注入系统抖动 (128%)</strong>」），观察 <span class="font-mono text-accentCoral">pswpin/s / pswpout/s</span> 飙升、磁盘指示灯狂闪与吞吐量断崖式暴跌！
+            </p>
+          </div>
+        </div>
+        <span id="mission-2-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          待完成
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 10.3: 多级页表与 256 GiB 灾难实验室（原书 5.16，图 5-44~5-46）   -->
+    <!-- =================================================================== -->
+    <section id="sec-10-3" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentViolet/15 px-2 py-0.5 font-mono text-xs font-bold text-accentViolet">MODULE 10.3</span>
+          <span class="font-mono text-xs text-gray-400">原书 5.16 节 · 图 5-44 ~ 5-46</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">多级页表与 256 GiB 灾难实验室</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          假设为 128 TiB 用户地址空间的每个 4 KiB 页预留一个 8 B 表项，单层页表就要占 <strong>256 GiB</strong>。下面把地址空间缩成 1600 B，每页 100 B。拖动滑块，从地址 0 起连续映射普通页，观察二级页表何时节省空间、何时占用更多表项。
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Canvas 单层 vs 2 级页表对比 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-3">
+            <label for="m103-slider" class="font-mono text-xs text-gray-300">从地址 0 起已映射（共 1600 B）</label>
+            <input id="m103-slider" type="range" min="100" max="1600" step="100" value="400" oninput="setM103Used(this.value)" class="w-36 sm:w-48 cursor-pointer" />
+            <span id="m103-used-val" class="w-16 text-right font-mono text-xs font-bold text-accentCyan">400 B</span>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button onclick="setM103Used(400)" class="rounded border border-borderDark bg-cardDark px-2.5 py-1 font-mono text-xs text-gray-300 hover:border-accentEmerald">400 B (图 5-45)</button>
+            <button onclick="setM103Used(600)" class="rounded border border-borderDark bg-cardDark px-2.5 py-1 font-mono text-xs text-gray-300 hover:border-accentCyan">600 B (图 5-46)</button>
+            <button onclick="setM103Used(1600)" class="rounded border border-accentCoral/50 bg-accentCoral/10 px-2.5 py-1 font-mono text-xs font-semibold text-accentCoral hover:bg-accentCoral/20">1600 B (用满反超!)</button>
+          </div>
+        </div>
+
+        <!-- Canvas #3 -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-10-3" class="h-[340px]"></canvas>
+        </div>
+
+        <!-- 动态指标对比条 -->
+        <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div class="rounded-lg border border-borderDark bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">单层页表总项数（固定）</div>
+            <div class="mt-1 font-mono text-lg font-bold text-accentCoral">16 项</div>
+          </div>
+          <div class="rounded-lg border border-accentViolet/40 bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">2 级页表总项数（按需分配）</div>
+            <div id="m103-lvl2-cnt" class="mt-1 font-mono text-lg font-bold text-accentViolet">8 项 (顶层 4 + 次级 4)</div>
+          </div>
+          <div id="m103-save-card" class="rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-3">
+            <div class="font-mono text-[11px] text-gray-300">相对单层页表节省比例</div>
+            <div id="m103-save-val" class="mt-1 font-mono text-lg font-bold text-accentEmerald">节省 50.0%</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Part B: x86_64 256 GiB 真实算术推导卡片 + kbpgtbl 解读 -->
+      <div class="grid grid-cols-1 gap-4 md:grid-cols-12">
+        <div class="rounded-xl border border-accentCoral/40 bg-accentCoral/5 p-4 md:col-span-7">
+          <div class="mb-2 font-mono text-xs font-bold text-accentCoral">🧮 x86_64 单层页表占用的算术推导（原书 5.16）</div>
+          <div class="mb-2 rounded-lg border border-borderDark bg-termDark p-3 font-mono text-xs text-white">
+            单个进程单层页表内存 = 8 B ×
+            <span class="frac"><span class="num">128 TiB (虚拟空间)</span><span class="den">4 KiB (单页大小)</span></span>
+            = 8 B × 2<sup>35</sup> = <span class="text-base font-bold text-accentCoral">256 GiB / 进程</span>
+          </div>
+          <p class="text-xs leading-relaxed text-gray-300">
+            这个例子采用 x86-64 常见的四级分页配置。即使进程只用几页，预先铺满的单层表也会超过一台 32 GiB 机器的内存。多级页表可以跳过大片空白地址，只给用到的区域分配下级表。
+          </p>
+        </div>
+
+        <div class="rounded-xl border border-accentViolet/40 bg-panelDark p-4 md:col-span-5">
+          <div class="mb-2 font-mono text-xs font-bold text-accentViolet">🔎 用 sar -r ALL 监控页表内存（kbpgtbl）</div>
+          <p class="mb-2 text-xs leading-relaxed text-gray-300">
+            执行 <span class="font-mono text-white">sar -r ALL 1</span>，按表头找到 <span class="font-mono font-bold text-accentViolet">kbpgtbl</span>（单位 KiB），即可观察全机页表占用的物理内存。
+          </p>
+          <div class="rounded-lg border border-borderDark bg-termDark p-2.5 font-mono text-[11px] text-gray-300">
+            <div>23:40:06 ... kbslab  kbkstack  <span class="font-bold text-accentViolet">kbpgtbl</span>  kbvmused</div>
+            <div>23:40:06 ... 560512     14352    <span class="font-bold text-accentViolet">53944</span>         0</div>
+          </div>
+          <p class="mt-2 text-[11px] text-gray-400">
+            当进程多、普通页映射密集，且 <span class="font-mono text-white">kbpgtbl</span> 明显增长时，可以评估下面 10.4 节的<strong>标准大页</strong>能否降低页表开销。
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 10.4: 标准大页（HugePages）与透明大页（THP）诊所（原书 5.17）   -->
+    <!-- =================================================================== -->
+    <section id="sec-10-4" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentEmerald/15 px-2 py-0.5 font-mono text-xs font-bold text-accentEmerald">MODULE 10.4</span>
+          <span class="font-mono text-xs text-gray-400">原书 5.17 节 · 图 5-47 ~ 5-48 &amp; THP 排障</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">标准大页（HugePages）与透明大页（THP）诊所</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          同样一段内存，用普通页映射需要更多表项。<span class="font-mono text-white">fork()</span> 借助写时复制共享数据页，但内核仍需为子进程建立地址映射。用大页减少需要处理的表项，有时也能缩短这个过程。
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Canvas 普通页 vs 标准大页对比 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap gap-2">
+            <button id="m104-mode-normal" onclick="setM104Mode('normal')" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-2 text-xs font-semibold transition">
+              📄 普通页 (100 B · 2 级 20 项，图 5-47)
+            </button>
+            <button id="m104-mode-huge" onclick="setM104Mode('huge')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentEmerald/60">
+              🚀 标准大页 (400 B · 1 级 4 项，图 5-48)
+            </button>
+          </div>
+          <span id="m104-badge" class="font-mono text-xs text-accentGold">页表项：20 项 | 页表层级：2 级</span>
+        </div>
+
+        <!-- Canvas #4 -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-10-4" class="h-[310px]"></canvas>
+        </div>
+
+        <div class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 text-xs leading-relaxed text-gray-300">
+          <strong class="text-accentEmerald">工程用法提示：</strong>在 C 语言中可通过 <span class="font-mono text-white">mmap(..., MAP_HUGETLB, ...)</span> 显式申请标准大页（x86-64 上常见 2 MiB）。PostgreSQL 等软件也提供了使用大页的配置选项。
+        </div>
+      </div>
+
+      <!-- Part B: 透明大页 (THP) 生产排障诊所 -->
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part B · 透明大页（Transparent HugePages, THP）生产排障诊所</h3>
+            <p class="text-xs text-gray-400">模拟切换匿名内存的顶层 THP 策略。<span class="font-mono text-accentGold">/sys/kernel/mm/transparent_hugepage/enabled</span>  中的方括号表示当前选项。</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button id="thp-btn-always" onclick="setThpMode('always')" class="rounded-lg border border-accentGold bg-accentGold/15 px-3 py-1.5 font-mono text-xs font-bold text-accentGold transition">always 自动尝试</button>
+            <button id="thp-btn-madvise" onclick="setThpMode('madvise')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan">madvise 按需</button>
+            <button id="thp-btn-never" onclick="setThpMode('never')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentEmerald">never 关闭自动分配</button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 gap-3 md:grid-cols-12">
+          <div class="rounded-lg border border-borderDark bg-termDark p-3.5 font-mono text-xs md:col-span-6">
+            <div class="text-gray-500">$ cat /sys/kernel/mm/transparent_hugepage/enabled</div>
+            <div id="thp-file-out" class="mt-1.5 text-sm font-bold text-accentGold">[always] madvise never</div>
+            <div id="thp-cmd-hint" class="mt-3 border-t border-borderDark pt-2 text-[11px] text-gray-400"></div>
+          </div>
+          <div id="thp-diag-box" class="rounded-lg border border-accentGold/40 bg-accentGold/5 p-3.5 text-xs leading-relaxed text-gray-300 md:col-span-6"></div>
+        </div>
+      </div>
+
+      <!-- 任务 3 -->
+      <div id="mission-3-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">3</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #3：比较页表大小，切换 THP 策略</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请完成 3 步操作：① 在 10.3 将虚拟内存滑到 <strong>1600 B</strong> 看到 2 级页表反超（20 &gt; 16）；② 在 10.4 切换至「<strong>🚀 标准大页</strong>」；③ 在 THP 诊所将其设为 <strong>never</strong>！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m3-step-a" class="text-gray-400">○ ① 10.3 滑至 1600 B 见证反超</span>
+              <span id="m3-step-b" class="text-gray-400">○ ② 10.4 切换「标准大页 (4 项)」</span>
+              <span id="m3-step-c" class="text-gray-400">○ ③ THP 诊所切换为 never</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-3-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/3)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 10.5: 章末实战 CLI、完整源码库、5 题测验与 12 条总结矩阵         -->
+    <!-- =================================================================== -->
+    <section id="sec-10-5" class="scroll-mt-20 space-y-6 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div>
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentCyan/15 px-2 py-0.5 font-mono text-xs font-bold text-accentCyan">MODULE 10.5</span>
+          <span class="font-mono text-xs text-gray-400">CLI 排障 · 完整源码脚本 · 5 题测验 · 内存篇收官矩阵</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">离线 Linux 排障终端、实战源码库与随堂测验</h2>
+      </div>
+
+      <!-- Part A: 离线排障 CLI 终端模拟器 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part A · 离线 Linux 内存与页表排障终端（点击命令查看示例输出）</h3>
+          <span class="font-mono text-xs text-gray-500">ubuntu@how-linux-works:~/ch05$</span>
+        </div>
+        <div class="mb-3 flex flex-wrap gap-2">
+          <button onclick="runCliCmd('swapon')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentGold transition hover:border-accentGold">
+            $ swapon --show &amp;&amp; free
+          </button>
+          <button onclick="runCliCmd('sarw')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentCoral transition hover:border-accentCoral">
+            $ sar -W 1
+          </button>
+          <button onclick="runCliCmd('pgtbl')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentViolet transition hover:border-accentViolet">
+            $ sar -r ALL 1 (查 kbpgtbl)
+          </button>
+          <button onclick="runCliCmd('thp')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentEmerald transition hover:border-accentEmerald">
+            $ cat /sys/kernel/mm/transparent_hugepage/enabled
+          </button>
+        </div>
+        <div class="rounded-xl border border-borderDark bg-termDark p-4 font-mono text-xs leading-relaxed">
+          <pre id="cli-output" class="overflow-x-auto whitespace-pre-wrap text-gray-200"></pre>
+          <div id="cli-explain" class="mt-3 border-t border-borderDark/80 pt-2.5 text-accentGold"></div>
+        </div>
+      </div>
+
+      <!-- Part B: 多标签完整源码库 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part B · 本章示例代码：标准大页 C 程序与 Swap/THP 运维脚本</h3>
+          <button id="copy-code-btn" onclick="copyCurrentCode()" class="rounded-lg border border-accentCyan/40 bg-accentCyan/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/20">
+            📋 一键复制代码
+          </button>
+        </div>
+
+        <div class="flex flex-wrap rounded-t-lg border-b border-borderDark bg-termDark/70">
+          <button onclick="switchCodeTab('hugepage_c')" id="code-tab-hugepage_c" class="code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition">
+            hugepage_mmap.c
+          </button>
+          <button onclick="switchCodeTab('monitor_sh')" id="code-tab-monitor_sh" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            monitor_swap_pgtbl.sh
+          </button>
+          <button onclick="switchCodeTab('thp_sh')" id="code-tab-thp_sh" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            disable_thp.sh
+          </button>
+        </div>
+        <div class="overflow-x-auto rounded-b-lg border border-t-0 border-borderDark bg-termDark p-4">
+          <pre class="font-mono text-xs leading-relaxed text-gray-200"><code id="code-display"></code></pre>
+        </div>
+      </div>
+
+      <!-- Part C: 5 题互动测验 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4 sm:p-5">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part C · 5 题随堂互动测验（内存管理篇收官检验）</h3>
+            <p class="text-xs text-gray-400">涵盖 sar -W 抖动诊断、256 GiB 单层页表推导、大页的页表开销、硬/软缺页与 THP 排障</p>
+          </div>
+          <div id="quiz-score-badge" class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-3.5 py-1 font-mono text-xs font-bold text-accentCyan">
+            得分: 0 / 5
+          </div>
+        </div>
+        <div id="quiz-container" class="space-y-4"></div>
+      </div>
+
+      <!-- Part D: 12 条核心要点总结矩阵 -->
+      <div>
+        <h3 class="mb-3 text-sm font-bold text-white">Part D · L10 核心要点速查矩阵（12 条 · 第三篇收官）</h3>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">01 · Swap 为回收匿名页提供空间</div>
+            <p class="text-xs text-gray-400">内存紧张时可将不活跃的匿名页换出到交换分区或交换文件。进程再次访问时，可将页换回内存。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">02 · 系统抖动（Thrashing）陷阱</div>
+            <p class="text-xs text-gray-400">如果活跃页在 RAM 与磁盘间反复搬运，程序花在等待换页上的时间变长，吞吐量随之下降。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">03 · 监控 Swap 的两把手术刀</div>
+            <p class="text-xs text-gray-400">sar -W 显示每秒换入、换出的页数。sar -S 显示交换空间占用。排查抖动时还要看换页是否持续、应用是否变慢。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">04 · 硬性 vs 软性页缺失</div>
+            <p class="text-xs text-gray-400">缺页时需要从磁盘读页，属于硬性页缺失。首次写入匿名页，或在内存中复制已驻留的写时复制页，通常属于软性页缺失。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">05 · 如何缓解持续的抖动</div>
+            <p class="text-xs text-gray-400">确认工作集过大时，可减少并发、降低进程内存占用，或增添物理内存，让常用页留在 RAM 中。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">06 · x86_64 128 TiB 空间的单层页表</div>
+            <p class="text-xs text-gray-400">为 128 TiB 用户地址空间预先铺满单层页表，按每页 4 KiB、每项 8 B 计算，需要 256 GiB。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">07 · 多级页表按需分配次级表</div>
+            <p class="text-xs text-gray-400">常见的 x86-64 四级页表可以跳过大片空白地址。只有需要映射的区域才要建下级表。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">08 · kbpgtbl 观测页表开销</div>
+            <p class="text-xs text-gray-400">通过 sar -r ALL 的 kbpgtbl 可查页表总物理占用；进程多、实际映射的普通页多，都可能增加这项开销。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">09 · 标准大页减少页表层级</div>
+            <p class="text-xs text-gray-400">使用比 4 KiB 更大的页面（如 2 MiB）可直接削减页表层级与页表项数量，大幅降低数据库等大内存软件的页表开销。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">10 · 大页与 fork() 的开销</div>
+            <p class="text-xs text-gray-400">CoW 让父子进程起初共享数据页。大页减少需要处理的表项，具体能节省多少 fork() 时间取决于映射和负载。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">11 · 透明大页 (THP) 的双刃剑</div>
+            <p class="text-xs text-gray-400">THP 可减少地址翻译开销，分配或合并大页也可能带来延迟。应结合应用建议和实际负载选择策略。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">12 · 第三篇内存管理圆满收官</div>
+            <p class="text-xs text-gray-400">从 free/OOM → 虚拟内存/页表 → 文件映射/请求分页/CoW → Swap/多级页表/大页，下一篇进入 CPU 缓存与存储层次！</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- 页脚 (Footer)                                                         -->
+  <!-- ===================================================================== -->
+  <footer class="border-t border-borderDark bg-panelDark/50 py-8 text-center">
+    <div class="mx-auto max-w-6xl px-4">
+      <div class="font-mono text-xs font-semibold text-accentCyan">
+        《How Linux Works》L10 · 3Blue1Brown 工程美学标准
+      </div>
+      <p class="mt-1.5 text-xs text-gray-500">
+        Swap 抖动、多级页表与大页（原书第 5 章 5.15~5.17 节 · 内存管理篇收官） · 下一讲：L11 CPU 高速缓存、局部性与 cache.c
+      </p>
+    </div>
+  </footer>
+
+  <!-- ===================================================================== -->
+  <!-- 核心交互与高分屏 Retina Canvas 引擎脚本                                 -->
+  <!-- ===================================================================== -->
+  <script>
+    // =========================================================================
+    // 0. 通用工具函数：High-DPI Canvas 初始化 & 兼容圆角矩形 & 箭头
+    // =========================================================================
+    function setupCanvas(canvas) {
+      if (!canvas) return null;
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      const width = Math.max(rect.width || 600, 280);
+      const height = rect.height || 300;
+      canvas.width = width * dpr;
+      canvas.height = height * dpr;
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.scale(dpr, dpr);
+      return { ctx, width, height };
+    }
+
+    function drawRoundedRect(ctx, x, y, w, h, r) {
+      const radius = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.lineTo(x + w - radius, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+      ctx.lineTo(x + w, y + h - radius);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+      ctx.lineTo(x + radius, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+      ctx.lineTo(x, y + radius);
+      ctx.quadraticCurveTo(x, y, x + radius, y);
+      ctx.closePath();
+    }
+
+    function drawArrow(ctx, x1, y1, x2, y2, color, lw) {
+      const headLen = 8;
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = lw || 1.8;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
+      ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // =========================================================================
+    // 全局 3 项随堂实验任务状态管理
+    // =========================================================================
+    const missions = {
+      m1Done: false,
+      m2Done: false,
+      m3Saw1600: false,
+      m3SawHuge: false,
+      m3ThpNever: false,
+      m3Done: false
+    };
+
+    function updateMissionUI() {
+      // Mission 1
+      const b1 = document.getElementById('mission-1-badge');
+      const c1 = document.getElementById('mission-1-card');
+      if (missions.m1Done) {
+        b1.textContent = '✅ 任务 1 通关';
+        b1.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c1.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b1.textContent = '进行中 (Step ' + m101Step + '/4)';
+      }
+
+      // Mission 2
+      if (missions.m2Done) {
+        const b2 = document.getElementById('mission-2-badge');
+        const c2 = document.getElementById('mission-2-card');
+        b2.textContent = '✅ 任务 2 通关';
+        b2.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c2.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      }
+
+      // Mission 3
+      if (missions.m3Saw1600) {
+        const el = document.getElementById('m3-step-a');
+        el.textContent = '✅ ① 已在 10.3 滑至 1600 B 见证反超';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m3SawHuge) {
+        const el = document.getElementById('m3-step-b');
+        el.textContent = '✅ ② 已在 10.4 切换至标准大页 (4 项)';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m3ThpNever) {
+        const el = document.getElementById('m3-step-c');
+        el.textContent = '✅ ③ 已在 THP 诊所切换为 never';
+        el.className = 'text-accentEmerald';
+      }
+      const m3Cnt = (missions.m3Saw1600 ? 1 : 0) + (missions.m3SawHuge ? 1 : 0) + (missions.m3ThpNever ? 1 : 0);
+      const b3 = document.getElementById('mission-3-badge');
+      const c3 = document.getElementById('mission-3-card');
+      if (m3Cnt === 3) {
+        missions.m3Done = true;
+        b3.textContent = '✅ 任务 3 通关';
+        b3.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c3.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b3.textContent = '进行中 (' + m3Cnt + '/3)';
+      }
+
+      // Header Pill
+      const total = (missions.m1Done ? 1 : 0) + (missions.m2Done ? 1 : 0) + (missions.m3Done ? 1 : 0);
+      const pill = document.getElementById('header-mission-pill');
+      const dot = document.getElementById('header-mission-dot');
+      const txt = document.getElementById('header-mission-text');
+      txt.textContent = '实验任务: ' + total + ' / 3';
+      if (total === 3) {
+        pill.className = 'flex items-center gap-1.5 rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald glow-emerald transition-all duration-300';
+        dot.className = 'h-2 w-2 rounded-full bg-accentEmerald';
+      }
+    }
+
+    // =========================================================================
+    // MODULE 10.1: Swap 5 步换出与换入剧场 (Canvas #1)
+    // =========================================================================
+    let m101Step = 0;
+    let m101Timer = null;
+
+    const m101Meta = [
+      {
+        badge: 'Step 0 / 4 · 进程 B 首次写入触发缺页（图 5-39）',
+        desc: '进程 B 首次写入合法的匿名虚拟页 100~200，此页尚未映射到物理内存，因而触发缺页。图中四个物理页都已占用，内核需要先腾出一页。'
+      },
+      {
+        badge: 'Step 1 / 4 · 换出 Swap-out（图 5-40）',
+        desc: '内核选中进程 A 暂不活跃的匿名页，找到其物理位置 600~700，将其数据「换出」保存到交换分区 0~100，并把进程 A 页表更新为「△ Swap 0~100」。'
+      },
+      {
+        badge: 'Step 2 / 4 · 分配空出的物理页给进程 B（图 5-41）',
+        desc: '内核将腾出的物理页 600~700 清零，映射到进程 B 的虚拟页 100~200。B 重新执行写入，A 的原数据仍保存在交换区。'
+      },
+      {
+        badge: 'Step 3 / 4 · 访问被换出页触发硬性页缺失（图 5-42）',
+        desc: '稍后，其他进程释放了物理页 800~900。此时进程 A 再次访问自己被换出的虚拟地址 100~200，CPU 触发需要访问外存的「硬性页缺失（Major Page Fault）」！'
+      },
+      {
+        badge: 'Step 4 / 4 · 换入 Swap-in 完成恢复（图 5-43）',
+        desc: '内核从外部存储器交换分区 0~100 把数据重新「换入」到空闲物理内存 800~900，更新进程 A 页表为 800~900，进程 A 恢复运行！'
+      }
+    ];
+
+    function setM101Step(s) {
+      m101Step = Math.max(0, Math.min(4, s));
+      document.getElementById('m101-step-badge').textContent = m101Meta[m101Step].badge;
+      document.getElementById('m101-step-desc').textContent = m101Meta[m101Step].desc;
+      document.getElementById('m101-prev').disabled = m101Step === 0;
+      document.getElementById('m101-next').disabled = m101Step === 4;
+      if (m101Step === 4) {
+        stopM101Auto();
+        missions.m1Done = true;
+      }
+      updateMissionUI();
+      drawCanvas101();
+    }
+
+    function stopM101Auto() {
+      clearInterval(m101Timer);
+      m101Timer = null;
+      document.getElementById('m101-auto-btn').textContent = '▶ 自动播放';
+    }
+
+    function resetM101() {
+      stopM101Auto();
+      setM101Step(0);
+    }
+
+    function stepM101(delta) {
+      stopM101Auto();
+      setM101Step(m101Step + delta);
+    }
+
+    function toggleM101Auto() {
+      if (m101Timer !== null) {
+        stopM101Auto();
+        return;
+      }
+      if (m101Step === 4) setM101Step(0);
+      document.getElementById('m101-auto-btn').textContent = '⏸ 暂停播放';
+      m101Timer = setInterval(function () {
+        setM101Step(m101Step + 1);
+      }, 1800);
+    }
+
+    function drawCanvas101() {
+      const canvas = document.getElementById('canvas-10-1');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      // 三列清晰留白布局：左 (3%-33%) 进程 A & B 页表 | 中 (39%-65%) 物理内存 | 右 (71%-97%) 交换分区
+      const lX = w * 0.03, lW = w * 0.30;
+      const mX = w * 0.39, mW = w * 0.26;
+      const rX = w * 0.71, rW = w * 0.26;
+
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#58c4dd'; ctx.fillText('进程 A & 进程 B 页表', lX + lW / 2, 22);
+      ctx.fillStyle = '#4ade80'; ctx.fillText('物理内存 (500~900)', mX + mW / 2, 22);
+      ctx.fillStyle = '#f0b429'; ctx.fillText('交换分区 (Swap 外存)', rX + rW / 2, 22);
+
+      // ---- 1. 左列：进程 A 页表 (上) & 进程 B 页表 (下) ----
+      const paMap1 = m101Step === 0 ? '600~700' : (m101Step <= 3 ? '△ Swap 0~100' : '800~900');
+      const paColor1 = m101Step === 0 ? '#58c4dd' : (m101Step === 3 ? '#ff6b6b' : (m101Step <= 2 ? '#f0b429' : '#4ade80'));
+
+      drawRoundedRect(ctx, lX, 38, lW, 134, 8);
+      ctx.fillStyle = '#141b26'; ctx.fill();
+      ctx.strokeStyle = m101Step === 3 ? '#ff6b6b' : '#58c4dd';
+      ctx.lineWidth = m101Step === 3 ? 2.2 : 1.5; ctx.stroke();
+      ctx.fillStyle = '#58c4dd'; ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.fillText('进程 A 虚拟地址 → 页表', lX + lW / 2, 58);
+
+      drawRoundedRect(ctx, lX + 10, 68, lW - 20, 36, 5);
+      ctx.fillStyle = 'rgba(88,196,221,0.12)'; ctx.fill();
+      ctx.fillStyle = '#e2e8f0'; ctx.font = '600 10.5px "JetBrains Mono", monospace';
+      ctx.fillText('0~100   → 500~600', lX + lW / 2, 90);
+
+      drawRoundedRect(ctx, lX + 10, 112, lW - 20, 44, 5);
+      ctx.fillStyle = m101Step === 3 ? 'rgba(255,107,107,0.22)' : 'rgba(240,180,41,0.12)'; ctx.fill();
+      ctx.strokeStyle = paColor1; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.fillStyle = paColor1; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+      ctx.fillText('100~200 → ' + paMap1, lX + lW / 2, 132);
+      if (m101Step === 3) {
+        ctx.fillStyle = '#ff6b6b'; ctx.font = '700 9.5px "JetBrains Mono", monospace';
+        ctx.fillText('⚡ 访问触发硬性页缺失!', lX + lW / 2, 148);
+      }
+
+      // 进程 B 页表
+      const pbMap1 = m101Step < 2 ? '△ (未驻留)' : '600~700';
+      const pbColor1 = m101Step === 0 ? '#ff6b6b' : (m101Step === 1 ? '#f0b429' : '#4ade80');
+
+      drawRoundedRect(ctx, lX, 192, lW, 134, 8);
+      ctx.fillStyle = '#141b26'; ctx.fill();
+      ctx.strokeStyle = m101Step === 0 ? '#ff6b6b' : '#c084fc';
+      ctx.lineWidth = m101Step === 0 ? 2.2 : 1.5; ctx.stroke();
+      ctx.fillStyle = '#c084fc'; ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.fillText('进程 B 虚拟地址 → 页表', lX + lW / 2, 212);
+
+      drawRoundedRect(ctx, lX + 10, 222, lW - 20, 36, 5);
+      ctx.fillStyle = 'rgba(192,132,252,0.12)'; ctx.fill();
+      ctx.fillStyle = '#e2e8f0'; ctx.font = '600 10.5px "JetBrains Mono", monospace';
+      ctx.fillText('0~100   → 700~800', lX + lW / 2, 244);
+
+      drawRoundedRect(ctx, lX + 10, 266, lW - 20, 44, 5);
+      ctx.fillStyle = m101Step === 0 ? 'rgba(255,107,107,0.22)' : 'rgba(74,222,128,0.12)'; ctx.fill();
+      ctx.strokeStyle = pbColor1; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.fillStyle = pbColor1; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+      ctx.fillText('100~200 → ' + pbMap1, lX + lW / 2, 286);
+      if (m101Step === 0) {
+        ctx.fillStyle = '#ff6b6b'; ctx.font = '700 9.5px "JetBrains Mono", monospace';
+        ctx.fillText('⚡ 访问触发缺页中断!', lX + lW / 2, 302);
+      }
+
+      // ---- 2. 中列：物理内存 (500~900) ----
+      drawRoundedRect(ctx, mX, 38, mW, 288, 8);
+      ctx.fillStyle = '#0f1622'; ctx.fill();
+      ctx.strokeStyle = '#334663'; ctx.lineWidth = 1.5; ctx.stroke();
+
+      const slot500 = { addr: '500~600', lbl: '进程 A (0~100)', c: '#58c4dd', bg: 'rgba(88,196,221,0.18)' };
+      let slot600;
+      if (m101Step === 0) slot600 = { addr: '600~700', lbl: '进程 A (100~200)', c: '#58c4dd', bg: 'rgba(88,196,221,0.22)' };
+      else if (m101Step === 1) slot600 = { addr: '600~700', lbl: '✨ 已换出 → 空闲!', c: '#4ade80', bg: 'rgba(74,222,128,0.16)' };
+      else slot600 = { addr: '600~700', lbl: '进程 B (100~200)', c: '#c084fc', bg: 'rgba(192,132,252,0.24)' };
+
+      const slot700 = { addr: '700~800', lbl: '进程 B (0~100)', c: '#c084fc', bg: 'rgba(192,132,252,0.18)' };
+      let slot800;
+      if (m101Step <= 2) slot800 = { addr: '800~900', lbl: '其他进程占用', c: '#ff6b6b', bg: 'rgba(255,107,107,0.14)' };
+      else if (m101Step === 3) slot800 = { addr: '800~900', lbl: '空闲物理内存', c: '#4ade80', bg: 'rgba(74,222,128,0.14)' };
+      else slot800 = { addr: '800~900', lbl: '✅ 进程 A (换入恢复)', c: '#4ade80', bg: 'rgba(74,222,128,0.28)' };
+
+      [slot500, slot600, slot700, slot800].forEach(function (sl, idx) {
+        const sy = 50 + idx * 66;
+        drawRoundedRect(ctx, mX + 10, sy, mW - 20, 56, 6);
+        ctx.fillStyle = sl.bg; ctx.fill();
+        ctx.strokeStyle = sl.c; ctx.lineWidth = 1.6; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+        ctx.fillText('物理 ' + sl.addr, mX + mW / 2, sy + 22);
+        ctx.fillStyle = sl.c; ctx.font = '600 10px Inter, sans-serif';
+        ctx.fillText(sl.lbl, mX + mW / 2, sy + 42);
+      });
+
+      // ---- 3. 右列：交换分区 (外部存储器) ----
+      drawRoundedRect(ctx, rX, 78, rW, 208, 10);
+      ctx.fillStyle = '#141b26'; ctx.fill();
+      ctx.strokeStyle = '#f0b429'; ctx.lineWidth = 1.6; ctx.stroke();
+
+      ctx.fillStyle = '#f0b429'; ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.fillText('磁盘 Swap 分区', rX + rW / 2, 104);
+
+      const hasSwapData = (m101Step >= 1 && m101Step <= 3);
+      drawRoundedRect(ctx, rX + 12, 126, rW - 24, 78, 7);
+      ctx.fillStyle = hasSwapData ? 'rgba(240,180,41,0.24)' : '#070a0f';
+      ctx.fill();
+      ctx.strokeStyle = hasSwapData ? '#f0b429' : '#233044';
+      ctx.lineWidth = hasSwapData ? 2 : 1.2; ctx.stroke();
+
+      ctx.fillStyle = hasSwapData ? '#ffffff' : '#64748b';
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.fillText('Swap 0~100', rX + rW / 2, 154);
+      ctx.fillStyle = hasSwapData ? '#f0b429' : '#475569';
+      ctx.font = '600 10px Inter, sans-serif';
+      ctx.fillText(hasSwapData ? '暂存：进程 A (100~200)' : (m101Step === 4 ? '已换入 RAM · 释放' : '空闲交换槽'), rX + rW / 2, 178);
+
+      ctx.fillStyle = '#9ca3af'; ctx.font = '10px Inter, sans-serif';
+      ctx.fillText('外存速度比内存慢数个数量级', rX + rW / 2, 260);
+
+      // ---- 4. 动态流向箭头 ----
+      if (m101Step === 1) {
+        drawArrow(ctx, mX + mW + 4, 144, rX - 4, 165, '#f0b429', 2.6);
+        ctx.fillStyle = '#f0b429'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+        ctx.fillText('换出 →', (mX + mW + rX) / 2, 138);
+      } else if (m101Step === 2) {
+        drawArrow(ctx, lX + lW + 4, 288, mX - 4, 144, '#c084fc', 2.4);
+      } else if (m101Step === 4) {
+        drawArrow(ctx, rX - 4, 172, mX + mW + 4, 276, '#4ade80', 2.6);
+        ctx.fillStyle = '#4ade80'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+        ctx.fillText('← 换入', (mX + mW + rX) / 2, 212);
+        drawArrow(ctx, lX + lW + 4, 134, mX - 4, 276, '#4ade80', 2.2);
+      }
+    }
+
+    // =========================================================================
+    // MODULE 10.2: Swap 系统抖动实时滚动监控仪 (Canvas #2)
+    // =========================================================================
+    let m102Pressure = 80;
+    const m102History = [];
+    for (let i = 0; i < 40; i++) m102History.push({ pin: 0, pout: 0 });
+    let m102SwapUsedKb = 0;
+    let m102Tick = 0;
+
+    function setM102Pressure(val) {
+      m102Pressure = parseInt(val, 10);
+      document.getElementById('m102-slider').value = m102Pressure;
+      const vEl = document.getElementById('m102-slider-val');
+      vEl.textContent = m102Pressure + '%';
+
+      const bNorm = document.getElementById('m102-pre-norm');
+      const bTemp = document.getElementById('m102-pre-temp');
+      const bThr = document.getElementById('m102-pre-thrash');
+      bNorm.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentCyan';
+      bTemp.className = 'rounded-lg border border-accentGold/50 bg-accentGold/10 px-3 py-2 text-xs font-semibold text-accentGold transition hover:bg-accentGold/20';
+      bThr.className = 'rounded-lg border border-accentCoral/60 bg-accentCoral/20 px-3 py-2 text-xs font-bold text-white shadow transition hover:bg-accentCoral/30';
+
+      if (m102Pressure < 98) {
+        vEl.className = 'w-12 text-right font-mono text-xs font-bold text-accentEmerald';
+        if (m102Pressure === 80) bNorm.className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-2 text-xs font-semibold transition';
+      } else if (m102Pressure < 120) {
+        vEl.className = 'w-12 text-right font-mono text-xs font-bold text-accentGold';
+        if (m102Pressure === 103) bTemp.className = 'rounded-lg border border-accentGold bg-accentGold/25 px-3 py-2 text-xs font-bold text-white transition';
+      } else {
+        vEl.className = 'w-12 text-right font-mono text-xs font-bold text-accentCoral';
+        if (m102Pressure === 128) bThr.className = 'rounded-lg border border-accentCoral bg-accentCoral/35 px-3 py-2 text-xs font-bold text-white transition';
+        missions.m2Done = true;
+        updateMissionUI();
+      }
+      updateM102Diagnostics();
+      stepM102Simulation();
+    }
+
+    function updateM102Diagnostics() {
+      const title = document.getElementById('m102-diag-title');
+      const body = document.getElementById('m102-diag-body');
+      const ledTxt = document.getElementById('m102-disk-led');
+
+      if (m102Pressure < 98) {
+        title.textContent = '✅ 运维诊断：正常运行（无交换）';
+        title.className = 'mb-1.5 font-mono text-xs font-bold text-accentEmerald';
+        body.textContent = '本场景的活跃页能够留在 RAM 中。两个速率都为零时，先前换出的冷页仍可能占用交换空间。';
+        ledTxt.innerHTML = '<span class="h-2 w-2 rounded-full bg-gray-600"></span><span>外存指示灯：熄灭</span>';
+      } else if (m102Pressure < 120) {
+        title.textContent = '⚠️ 运维诊断：暂时性交换（需关注 kbswpused）';
+        title.className = 'mb-1.5 font-mono text-xs font-bold text-accentGold';
+        body.textContent = '本场景偶尔换出冷页，或因重新访问而换入。观察间歇的交换活动以及应用吞吐量。';
+        ledTxt.innerHTML = '<span class="h-2 w-2 rounded-full bg-accentGold"></span><span class="text-accentGold">外存指示灯：偶发闪烁</span>';
+      } else {
+        title.textContent = '🔥 运维诊断：毁灭性系统抖动（Thrashing）！';
+        title.className = 'mb-1.5 font-mono text-xs font-bold text-accentCoral';
+        body.textContent = '活跃页在 RAM 与磁盘之间反复搬运。持续的高换页速率伴随吞吐量下降和延迟上升，提示应排查内存压力与工作集大小。';
+        ledTxt.innerHTML = '<span class="pulse-dot h-2.5 w-2.5 rounded-full bg-accentCoral"></span><span class="font-bold text-accentCoral">外存指示灯：高频狂闪!</span>';
+      }
+    }
+
+    function stepM102Simulation() {
+      const swpTotal = 976892;
+      const pageKiB = 4;
+      let pin = 0, pout = 0;
+      if (m102Pressure >= 120) {
+        const rate = 480 + (m102Pressure - 120) * 42;
+        pin = Math.round(rate + Math.sin(m102Tick * 0.8) * 105);
+        pout = Math.round(rate + Math.cos(m102Tick * 0.7) * 120);
+      } else if (m102Pressure >= 98) {
+        const batch = (m102Pressure - 97) * 5;
+        if (m102Tick % 6 === 0) pout = batch;
+        if (m102Tick % 6 === 3) pin = batch;
+      }
+      pin = Math.min(pin, m102SwapUsedKb / pageKiB);
+      pout = Math.min(pout, (swpTotal - m102SwapUsedKb) / pageKiB + pin);
+      m102SwapUsedKb += (pout - pin) * pageKiB;
+      m102History.push({ pin, pout });
+      if (m102History.length > 40) m102History.shift();
+
+      // 更新 sar -W / sar -S 实时文本
+      const cur = m102History[m102History.length - 1];
+      const swpFree = Math.max(0, swpTotal - m102SwapUsedKb);
+      const swpPct = ((m102SwapUsedKb / swpTotal) * 100).toFixed(2);
+      const time = new Date((23 * 3600 + 30 * 60 + 10 + m102Tick) * 1000).toISOString().slice(11, 19);
+      m102Tick++;
+      const sarText = [
+        time + '   pswpin/s  pswpout/s',
+        time + '   ' + String(cur.pin.toFixed(2)).padStart(8) + '  ' + String(cur.pout.toFixed(2)).padStart(9),
+        '',
+        time + '  kbswpfree  kbswpused  %swpused',
+        time + '  ' + String(swpFree).padStart(9) + '  ' + String(m102SwapUsedKb).padStart(9) + '  ' + String(swpPct).padStart(7) + '%'
+      ].join('\n');
+      document.getElementById('m102-sar-out').textContent = sarText;
+      drawCanvas102();
+    }
+
+    function drawCanvas102() {
+      const canvas = document.getElementById('canvas-10-2');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      // 左区 5%~54% 滚动折线图，缓冲 54%~62%，右区 62%~96% 延迟/吞吐柱状图
+      const lX = w * 0.06, lW = w * 0.48;
+      const rX = w * 0.62, rW = w * 0.34;
+      const topY = 40, botY = h - 36;
+      const plotH = botY - topY;
+
+      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#f0b429';
+      ctx.fillText('① sar -W 实时速率：pswpin/s (红) · pswpout/s (金)', lX, 22);
+
+      // 左图网格
+      const maxRate = 1400;
+      for (let i = 0; i <= 4; i++) {
+        const y = botY - (i / 4) * plotH;
+        ctx.strokeStyle = '#1f2b3d'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(lX, y); ctx.lineTo(lX + lW, y); ctx.stroke();
+        ctx.fillStyle = '#64748b'; ctx.font = '9.5px "JetBrains Mono", monospace'; ctx.textAlign = 'right';
+        ctx.fillText((i * 350) + '', lX - 6, y + 3);
+      }
+
+      // 绘制 pswpout/s (Gold) 与 pswpin/s (Coral)
+      function drawLine(key, color) {
+        ctx.beginPath();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2.2;
+        m102History.forEach(function (pt, idx) {
+          const x = lX + (idx / (m102History.length - 1)) * lW;
+          const y = botY - (Math.min(pt[key], maxRate) / maxRate) * plotH;
+          if (idx === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+      }
+      drawLine('pout', '#f0b429');
+      drawLine('pin', '#ff6b6b');
+
+      ctx.fillStyle = '#64748b'; ctx.font = '10px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText('时间滚动窗口 (最近 40 次采样)', lX + lW / 2, h - 12);
+
+      // 中间分隔竖线
+      ctx.save();
+      ctx.strokeStyle = '#233044'; ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(w * 0.58, 18); ctx.lineTo(w * 0.58, h - 18); ctx.stroke();
+      ctx.restore();
+
+      // ---- 右区：有效吞吐量 vs 系统响应延迟 ----
+      ctx.fillStyle = '#58c4dd';
+      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText('② 系统有效吞吐 & 响应延迟', rX, 22);
+
+      let tpPct = 98, latMs = 12;
+      if (m102Pressure >= 98 && m102Pressure < 120) {
+        tpPct = Math.round(95 - (m102Pressure - 98) * 2.2);
+        latMs = Math.round(25 + (m102Pressure - 98) * 18);
+      } else if (m102Pressure >= 120) {
+        tpPct = Math.max(4, Math.round(35 - (m102Pressure - 120) * 2.2));
+        latMs = Math.round(800 + (m102Pressure - 120) * 260);
+      }
+
+      const bw = Math.min(rW * 0.34, 66);
+      const x1 = rX + rW * 0.12;
+      const x2 = rX + rW * 0.56;
+
+      // 有效吞吐柱
+      const h1 = Math.max(6, (tpPct / 100) * (plotH - 22));
+      drawRoundedRect(ctx, x1, botY - h1, bw, h1, 5);
+      ctx.fillStyle = tpPct < 40 ? 'rgba(255,107,107,0.32)' : 'rgba(74,222,128,0.32)'; ctx.fill();
+      ctx.strokeStyle = tpPct < 40 ? '#ff6b6b' : '#4ade80'; ctx.lineWidth = 1.8; ctx.stroke();
+      ctx.fillStyle = tpPct < 40 ? '#ff6b6b' : '#4ade80';
+      ctx.font = '700 11.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText(tpPct + '%', x1 + bw / 2, botY - h1 - 8);
+      ctx.fillStyle = '#cbd5e1'; ctx.font = '600 10.5px Inter, sans-serif';
+      ctx.fillText('有效吞吐量', x1 + bw / 2, botY + 18);
+
+      // 响应延迟柱 (满格 5000ms)
+      const h2 = Math.max(6, (Math.min(latMs, 5000) / 5000) * (plotH - 22));
+      drawRoundedRect(ctx, x2, botY - h2, bw, h2, 5);
+      ctx.fillStyle = latMs > 500 ? 'rgba(255,107,107,0.34)' : 'rgba(88,196,221,0.3)'; ctx.fill();
+      ctx.strokeStyle = latMs > 500 ? '#ff6b6b' : '#58c4dd'; ctx.lineWidth = 1.8; ctx.stroke();
+      ctx.fillStyle = latMs > 500 ? '#ff6b6b' : '#58c4dd';
+      ctx.font = '700 11.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText(latMs + 'ms', x2 + bw / 2, botY - h2 - 8);
+      ctx.fillStyle = '#cbd5e1'; ctx.font = '600 10.5px Inter, sans-serif';
+      ctx.fillText('响应延迟', x2 + bw / 2, botY + 18);
+    }
+
+    // =========================================================================
+    // MODULE 10.3: 单层页表 vs 2 级页表对比画布 (Canvas #3)
+    // =========================================================================
+    let m103Used = 400;
+
+    function setM103Used(val) {
+      m103Used = parseInt(val, 10);
+      document.getElementById('m103-slider').value = m103Used;
+      document.getElementById('m103-used-val').textContent = m103Used + ' B';
+
+      const usedPages = Math.ceil(m103Used / 100);
+      const activeSubTables = Math.ceil(usedPages / 4); // 每 4 页 1 张次级表
+      const lvl2Entries = 4 + activeSubTables * 4;
+      const savePct = ((16 - lvl2Entries) / 16) * 100;
+
+      document.getElementById('m103-lvl2-cnt').textContent = lvl2Entries + ' 项 (顶层 4 项 + ' + activeSubTables + ' 张次级表 × 4 项)';
+      const sCard = document.getElementById('m103-save-card');
+      const sVal = document.getElementById('m103-save-val');
+
+      if (savePct > 0) {
+        sCard.className = 'rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-3';
+        sVal.className = 'mt-1 font-mono text-lg font-bold text-accentEmerald';
+        sVal.textContent = '节省 ' + savePct.toFixed(1) + '%';
+      } else if (savePct === 0) {
+        sCard.className = 'rounded-lg border border-accentGold/40 bg-accentGold/10 p-3';
+        sVal.className = 'mt-1 font-mono text-lg font-bold text-accentGold';
+        sVal.textContent = '持平 (16 vs 16)';
+      } else {
+        sCard.className = 'rounded-lg border border-accentCoral/50 bg-accentCoral/15 p-3';
+        sVal.className = 'mt-1 font-mono text-lg font-bold text-accentCoral';
+        sVal.textContent = '反超多 25% (20 > 16!)';
+      }
+      if (m103Used === 1600) {
+        missions.m3Saw1600 = true;
+        updateMissionUI();
+      }
+      drawCanvas103();
+    }
+
+    function drawCanvas103() {
+      const canvas = document.getElementById('canvas-10-3');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const usedPages = Math.ceil(m103Used / 100);
+      const activeSubTables = Math.ceil(usedPages / 4);
+
+      // 左区 3%~35% 单层页表(16 项)，缓冲 35%~43%，右区 43%~97% 2 级页表
+      const lX = w * 0.03, lW = w * 0.32;
+      const rX = w * 0.43, rW = w * 0.54;
+
+      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ff6b6b';
+      ctx.fillText('单层页表：固定 16 项（图 5-44）', lX + lW / 2, 22);
+      ctx.fillStyle = '#c084fc';
+      ctx.fillText('2 级页表：按需分配次级表（图 5-45 / 46）', rX + rW / 2, 22);
+
+      // ---- 1. 左区：16 行扁平单层页表 ----
+      const rowH = 16.5;
+      const startY = 36;
+      for (let i = 0; i < 16; i++) {
+        const y = startY + i * (rowH + 1.5);
+        const used = i < usedPages;
+        drawRoundedRect(ctx, lX, y, lW, rowH, 3);
+        ctx.fillStyle = used ? 'rgba(88,196,221,0.24)' : 'rgba(15,22,34,0.85)';
+        ctx.fill();
+        ctx.strokeStyle = used ? '#58c4dd' : '#233044';
+        ctx.lineWidth = 1; ctx.stroke();
+
+        ctx.fillStyle = used ? '#ffffff' : '#64748b';
+        ctx.font = '600 9.5px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        const txt = (i * 100) + '~' + ((i + 1) * 100) + (used ? ' → 物理帧' : ' → × (浪费!)');
+        ctx.fillText(txt, lX + lW / 2, y + 12);
+      }
+
+      // 中间分隔竖线
+      ctx.save();
+      ctx.strokeStyle = '#233044'; ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(w * 0.39, 18); ctx.lineTo(w * 0.39, h - 18); ctx.stroke();
+      ctx.restore();
+
+      // ---- 2. 右区：左侧顶层目录表 (4 项) + 右侧次级页表 (1~4 张) ----
+      const topW = rW * 0.36;
+      const subX = rX + topW + rW * 0.12;
+      const subW = rW * 0.52;
+
+      ctx.fillStyle = '#c084fc'; ctx.font = '700 10px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText('第 1 级目录 (4 项)', rX + topW / 2, 44);
+      ctx.fillText('第 2 级页表 (已建 ' + activeSubTables + ' 张)', subX + subW / 2, 44);
+
+      const dirCenters = [];
+      for (let g = 0; g < 4; g++) {
+        const y = 62 + g * 66;
+        const active = g < activeSubTables;
+        dirCenters.push(y + 24);
+
+        drawRoundedRect(ctx, rX, y, topW, 48, 6);
+        ctx.fillStyle = active ? 'rgba(192,132,252,0.22)' : '#0f1622';
+        ctx.fill();
+        ctx.strokeStyle = active ? '#c084fc' : '#233044';
+        ctx.lineWidth = active ? 1.8 : 1; ctx.stroke();
+
+        ctx.fillStyle = active ? '#ffffff' : '#64748b';
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.fillText((g * 400) + '~' + ((g + 1) * 400), rX + topW / 2, y + 20);
+        ctx.fillStyle = active ? '#4ade80' : '#475569';
+        ctx.font = '600 9.5px "JetBrains Mono", monospace';
+        ctx.fillText(active ? '→ 指向次级表 ' + (g + 1) : '× (未建下级表)', rX + topW / 2, y + 37);
+
+        if (active) {
+          // 画次级表卡片（内含 4 个页表项）
+          const subY = 56 + g * 68;
+          drawRoundedRect(ctx, subX, subY, subW, 58, 6);
+          ctx.fillStyle = '#141b26'; ctx.fill();
+          ctx.strokeStyle = '#58c4dd'; ctx.lineWidth = 1.4; ctx.stroke();
+
+          // 4 个子项横向小格子
+          const cellW = (subW - 20) / 4;
+          for (let j = 0; j < 4; j++) {
+            const pIdx = g * 4 + j;
+            const pUsed = pIdx < usedPages;
+            const cx = subX + 6 + j * (cellW + 2.5);
+            drawRoundedRect(ctx, cx, subY + 20, cellW, 30, 4);
+            ctx.fillStyle = pUsed ? 'rgba(74,222,128,0.28)' : '#070a0f';
+            ctx.fill();
+            ctx.strokeStyle = pUsed ? '#4ade80' : '#233044';
+            ctx.lineWidth = 1; ctx.stroke();
+            ctx.fillStyle = pUsed ? '#ffffff' : '#475569';
+            ctx.font = '700 9px "JetBrains Mono", monospace';
+            ctx.fillText(pUsed ? 'P' + pIdx : '×', cx + cellW / 2, subY + 39);
+          }
+          ctx.fillStyle = '#9ca3af'; ctx.font = '600 9px "JetBrains Mono", monospace';
+          ctx.fillText('次级表 #' + (g + 1) + ' (4 项)', subX + subW / 2, subY + 13);
+
+          drawArrow(ctx, rX + topW + 3, dirCenters[g], subX - 4, subY + 29, '#c084fc', 1.8);
+        }
+      }
+    }
+
+    // =========================================================================
+    // MODULE 10.4: 标准大页对比画布 (Canvas #4) & THP 生产排障诊所
+    // =========================================================================
+    let m104Mode = 'normal'; // 'normal' | 'huge'
+
+    function setM104Mode(mode) {
+      m104Mode = mode;
+      const bN = document.getElementById('m104-mode-normal');
+      const bH = document.getElementById('m104-mode-huge');
+      const badge = document.getElementById('m104-badge');
+
+      if (mode === 'normal') {
+        bN.className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-2 text-xs font-semibold transition';
+        bH.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentEmerald/60';
+        badge.textContent = '页表项：20 项 | 页表层级：2 级';
+        badge.className = 'font-mono text-xs text-accentGold';
+      } else {
+        bN.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentCyan/60';
+        bH.className = 'rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3 py-2 text-xs font-bold text-accentEmerald transition';
+        badge.textContent = '✅ 页表项：4 项 (↓80%) | 层级：1 级 (减少 1 层!)';
+        badge.className = 'font-mono text-xs font-bold text-accentEmerald';
+        missions.m3SawHuge = true;
+        updateMissionUI();
+      }
+      drawCanvas104();
+    }
+
+    function drawCanvas104() {
+      const canvas = document.getElementById('canvas-10-4');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      // 左区 4%~55% 页表层级结构，留白 55%~63%，右区 63%~96% 表项数量与查表层数对比
+      const lX = w * 0.04, lW = w * 0.51;
+      const rX = w * 0.63, rW = w * 0.33;
+
+      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+
+      if (m104Mode === 'normal') {
+        ctx.fillStyle = '#f0b429';
+        ctx.fillText('① 普通页 100B：用满 1600B 需 2 级共 20 项（图 5-47）', lX, 24);
+
+        const topW = lW * 0.36;
+        const subX = lX + topW + lW * 0.12;
+        const subW = lW * 0.52;
+        for (let g = 0; g < 4; g++) {
+          const y = 44 + g * 62;
+          drawRoundedRect(ctx, lX, y, topW, 48, 6);
+          ctx.fillStyle = 'rgba(192,132,252,0.2)'; ctx.fill();
+          ctx.strokeStyle = '#c084fc'; ctx.lineWidth = 1.4; ctx.stroke();
+          ctx.fillStyle = '#ffffff'; ctx.font = '700 10px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+          ctx.fillText((g * 400) + '~' + ((g + 1) * 400), lX + topW / 2, y + 28);
+
+          drawRoundedRect(ctx, subX, y, subW, 48, 6);
+          ctx.fillStyle = '#141b26'; ctx.fill();
+          ctx.strokeStyle = '#58c4dd'; ctx.stroke();
+          ctx.fillStyle = '#58c4dd'; ctx.font = '600 9.5px "JetBrains Mono", monospace';
+          ctx.fillText('4 个表项，各映射 100 B', subX + subW / 2, y + 28);
+
+          drawArrow(ctx, lX + topW + 3, y + 24, subX - 4, y + 24, '#c084fc', 1.6);
+        }
+      } else {
+        ctx.fillStyle = '#4ade80';
+        ctx.fillText('① 标准大页 400B：直接削减 1 层，仅需 4 项（图 5-48）', lX, 24);
+
+        const boxW = lW * 0.86;
+        const bx = lX + lW * 0.07;
+        for (let g = 0; g < 4; g++) {
+          const y = 50 + g * 58;
+          drawRoundedRect(ctx, bx, y, boxW, 46, 7);
+          ctx.fillStyle = 'rgba(74,222,128,0.18)'; ctx.fill();
+          ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 1.8; ctx.stroke();
+          ctx.fillStyle = '#ffffff'; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+          ctx.fillText(
+            '虚拟 ' + (g * 400) + '~' + ((g + 1) * 400) + '   ━━▶   物理 ' + ((g + 1) * 400) + '~' + ((g + 2) * 400) + '  (1 级直达!)',
+            bx + boxW / 2,
+            y + 27
+          );
+        }
+      }
+
+      // 中间分隔线
+      ctx.save();
+      ctx.strokeStyle = '#233044'; ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(w * 0.59, 18); ctx.lineTo(w * 0.59, h - 18); ctx.stroke();
+      ctx.restore();
+
+      // ---- 右区：本模型的表项数量和查表层数 ----
+      ctx.fillStyle = '#58c4dd';
+      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText('② 映射同一段 1600 B 内存', rX, 24);
+
+      const isHuge = (m104Mode === 'huge');
+      const items = [
+        { label: '页表项总数', pct: isHuge ? 20 : 100, text: isHuge ? '4 项 (省 80%!)' : '20 项 (100%)', c: isHuge ? '#4ade80' : '#ff6b6b' },
+        { label: '查表层数', pct: isHuge ? 50 : 100, text: isHuge ? '1 层' : '2 层', c: isHuge ? '#4ade80' : '#f0b429' }
+      ];
+
+      items.forEach(function (it, idx) {
+        const y = 66 + idx * 96;
+        ctx.fillStyle = '#e2e8f0'; ctx.font = '600 11px Inter, sans-serif'; ctx.textAlign = 'left';
+        ctx.fillText(it.label, rX, y);
+
+        drawRoundedRect(ctx, rX, y + 12, rW, 30, 6);
+        ctx.fillStyle = '#0f1622'; ctx.fill();
+        ctx.strokeStyle = '#233044'; ctx.stroke();
+
+        const fw = (it.pct / 100) * (rW - 4);
+        drawRoundedRect(ctx, rX + 2, y + 14, Math.max(fw, 14), 26, 5);
+        ctx.fillStyle = it.c; ctx.fill();
+
+        ctx.fillStyle = it.c; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'right';
+        ctx.fillText(it.text, rX + rW, y);
+      });
+
+      ctx.fillStyle = '#9ca3af'; ctx.font = '10.5px Inter, sans-serif'; ctx.textAlign = 'left';
+      ctx.fillText('每个大页表项可覆盖更大的地址范围。', rX, h - 22);
+    }
+
+    // Part B: 透明大页 (THP) 诊所
+    function setThpMode(mode) {
+      ['always', 'madvise', 'never'].forEach(function (k) {
+        const b = document.getElementById('thp-btn-' + k);
+        if (k === mode) {
+          b.className = (k === 'never'
+            ? 'rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-bold text-accentEmerald transition'
+            : (k === 'always'
+              ? 'rounded-lg border border-accentGold bg-accentGold/15 px-3 py-1.5 font-mono text-xs font-bold text-accentGold transition'
+              : 'tab-btn-active rounded-lg border border-accentCyan px-3 py-1.5 font-mono text-xs font-bold transition'));
+        } else {
+          b.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan';
+        }
+      });
+
+      const fileOut = document.getElementById('thp-file-out');
+      const cmdHint = document.getElementById('thp-cmd-hint');
+      const diag = document.getElementById('thp-diag-box');
+
+      if (mode === 'always') {
+        fileOut.textContent = '[always] madvise never';
+        fileOut.className = 'mt-1.5 text-sm font-bold text-accentGold';
+        cmdHint.textContent = '# 示例当前选中了 always';
+        diag.className = 'rounded-lg border border-accentGold/40 bg-accentGold/5 p-3.5 text-xs leading-relaxed text-gray-300 md:col-span-6';
+        diag.innerHTML = '<strong class="text-accentGold">always：</strong>内核尝试为符合条件的区域分配或合并透明大页。大页可以减少地址翻译开销，整理内存或合并页面也可能带来延迟。';
+      } else if (mode === 'madvise') {
+        fileOut.textContent = 'always [madvise] never';
+        fileOut.className = 'mt-1.5 text-sm font-bold text-accentCyan';
+        cmdHint.textContent = '# sudo sh -c "echo madvise > /sys/kernel/mm/transparent_hugepage/enabled"';
+        diag.className = 'rounded-lg border border-accentCyan/40 bg-accentCyan/5 p-3.5 text-xs leading-relaxed text-gray-300 md:col-span-6';
+        diag.innerHTML = '<strong class="text-accentCyan">madvise：</strong>对应用通过 <span class="font-mono text-white">madvise(MADV_HUGEPAGE)</span> 标记的合适区域尝试使用透明大页。';
+      } else {
+        fileOut.textContent = 'always madvise [never]';
+        fileOut.className = 'mt-1.5 text-sm font-bold text-accentEmerald';
+        cmdHint.textContent = '# echo never > /sys/kernel/mm/transparent_hugepage/enabled';
+        diag.className = 'rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-3.5 text-xs leading-relaxed text-emerald-100 md:col-span-6';
+        diag.innerHTML = '<strong class="text-accentEmerald">never：</strong>采用这项策略的区域将停止自动申请新的透明大页。数据库应结合自身版本建议和延迟实测选择策略。显式申请的 HugeTLB 大页由另一套机制管理。';
+        missions.m3ThpNever = true;
+        updateMissionUI();
+      }
+    }
+
+    // =========================================================================
+    // MODULE 10.5 Part A: 离线排障 CLI 终端模拟器
+    // =========================================================================
+    const cliPresets = {
+      swapon: {
+        out: [
+          '$ swapon --show',
+          'NAME      TYPE      SIZE USED PRIO',
+          '/dev/sdd7 partition 954M   0B   -1',
+          '',
+          '$ free',
+          '              total        used        free      shared  buff/cache   available',
+          'Mem:       32942008     1864144    21640824      298120     9437040    30135580',
+          'Swap:        976892           0      976892'
+        ].join('\n'),
+        exp: '💡 解读（原书 5.15）：/dev/sdd7 已启用为约 1 GB 的交换分区。Swap 行的 used = 0 表示取样时没有占用交换空间。Mem 行的 available 可用来估计还能分给应用的内存。'
+      },
+      sarw: {
+        out: [
+          '$ sar -W 1 3',
+          '23:30:00  pswpin/s pswpout/s',
+          '23:30:01      0.00      0.00',
+          '23:30:02    412.00    388.00   <-- 本次采样有换入和换出',
+          '23:30:03    526.00    490.00'
+        ].join('\n'),
+        exp: '💡 解读：pswpin/s 为每秒换入页数，pswpout/s 为每秒换出页数。若两列持续偏高，同时应用延迟上升或吞吐下降，应排查交换抖动。'
+      },
+      pgtbl: {
+        out: [
+          '$ sar -r ALL 1 2',
+          '23:40:05 kbmemfree kbmemused %memused ... kbslab kbkstack kbpgtbl kbvmused',
+          '23:40:06  21614072  11327936    34.39 ... 560512    14352   53944        0',
+          '23:40:07  21613884  11328124    34.39 ... 560512    14320   54044        0'
+        ].join('\n'),
+        exp: '💡 解读（原书 5.16）：第一条采样的 kbpgtbl 为 53944 KiB（约 52.7 MiB），这是全机的页表内存用量。'
+      },
+      thp: {
+        out: [
+          '$ cat /sys/kernel/mm/transparent_hugepage/enabled',
+          '[always] madvise never'
+        ].join('\n'),
+        exp: '💡 解读（原书 5.17）：这份示例输出中，方括号标出的 always 是当前顶层策略。'
+      }
+    };
+
+    function runCliCmd(key) {
+      const d = cliPresets[key];
+      document.getElementById('cli-output').textContent = d.out;
+      document.getElementById('cli-explain').textContent = d.exp;
+    }
+
+    // =========================================================================
+    // MODULE 10.5 Part B: 安全代码库（字符串数组 + .textContent）
+    // =========================================================================
+    const codeRepo = {
+      hugepage_c: [
+        '/* hugepage_mmap.c - 演示通过 mmap(MAP_HUGETLB) 显式申请一页 2 MiB 标准大页 */',
+        '/* 需要内核支持 2 MiB 大页，池中有空闲大页，且用户有申请权限。 */',
+        '/* 编译运行：cc -o hugepage_mmap hugepage_mmap.c && ./hugepage_mmap */',
+        '#include <sys/mman.h>',
+        '#include <stdio.h>',
+        '#include <stdlib.h>',
+        '#include <linux/mman.h>',
+        '#include <err.h>',
+        '',
+        '#define HUGEPAGE_SIZE (2 * 1024 * 1024)',
+        '',
+        'int main(void)',
+        '{',
+        '    void *p = mmap(NULL, HUGEPAGE_SIZE, PROT_READ | PROT_WRITE,',
+        '                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB | MAP_HUGE_2MB, -1, 0);',
+        '    if (p == MAP_FAILED) {',
+        '        err(EXIT_FAILURE,',
+        '            "mmap(MAP_HUGETLB) failed (请检查 2 MiB 大页池与权限)");',
+        '    }',
+        '',
+        '    printf("成功通过 MAP_HUGETLB 申请 2 MiB 标准大页: addr = %p\\n", p);',
+        '    *(volatile unsigned char *)p = 0x55;',
+        '    puts("已向这页 2 MiB 大页的首字节写入 0x55。");',
+        '',
+        '    if (munmap(p, HUGEPAGE_SIZE) == -1)',
+        '        err(EXIT_FAILURE, "munmap() failed");',
+        '    return EXIT_SUCCESS;',
+        '}'
+      ].join('\n'),
+      monitor_sh: [
+        '#!/bin/bash',
+        '# monitor_swap_pgtbl.sh - 一键巡检 Swap 交换速率、使用趋势与页表内存占用',
+        'set -e',
+        '',
+        'echo "=== 1. 查看已挂载的交换分区与内存总览 ==="',
+        'swapon --show',
+        'free -h',
+        '',
+        'echo ""',
+        'echo "=== 2. 采样 3 秒 Swap 换入/换出速率 (pswpin/s, pswpout/s) ==="',
+        'sar -W 1 3',
+        '',
+        'echo ""',
+        'echo "=== 3. 采样 3 秒 Swap 使用量趋势 (kbswpused) ==="',
+        'sar -S 1 3',
+        '',
+        'echo ""',
+        'echo "=== 4. 查看全机页表物理内存占用 (kbpgtbl) ==="',
+        'sar -r ALL 1 2'
+      ].join('\n'),
+      thp_sh: [
+        "#!/bin/bash",
+        "# disable_thp.sh：直接运行可查看 THP 顶层策略，方括号标出当前值。",
+        "# 在测试机上将顶层策略改为 never：sudo bash disable_thp.sh --never",
+        "# 这会影响全机后续遵循该策略的分配，已有的大页可继续存在。",
+        "set -e",
+        "",
+        "THP_FILE=\"/sys/kernel/mm/transparent_hugepage/enabled\"",
+        "if [[ ! -r \"$THP_FILE\" ]]; then",
+        "    echo \"无法读取 THP 策略，请检查内核支持和 sysfs 挂载。\" >&2",
+        "    exit 1",
+        "fi",
+        "",
+        "cat \"$THP_FILE\"",
+        "if [[ $# -eq 0 ]]; then exit 0; fi",
+        "if [[ $# -ne 1 || $1 != --never ]]; then",
+        "    echo \"用法：bash disable_thp.sh [--never]\" >&2",
+        "    exit 2",
+        "fi",
+        "if ! echo never > \"$THP_FILE\"; then",
+        "    echo \"设置失败，请检查写权限和 sysfs 是否只读。\" >&2",
+        "    exit 1",
+        "fi",
+        "echo \"写入后的 THP 顶层策略：\"",
+        "cat \"$THP_FILE\""
+      ].join('\n')
+    };
+
+    let currentCodeKey = 'hugepage_c';
+
+    let copyTimer;
+    function resetCopyFeedback() {
+      clearTimeout(copyTimer);
+      document.getElementById('copy-code-btn').textContent = '📋 一键复制代码';
+    }
+
+    function switchCodeTab(key) {
+      resetCopyFeedback();
+      currentCodeKey = key;
+      ['hugepage_c', 'monitor_sh', 'thp_sh'].forEach(function (k) {
+        const el = document.getElementById('code-tab-' + k);
+        if (k === key) el.className = 'code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition';
+        else el.className = 'px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200';
+      });
+      document.getElementById('code-display').textContent = codeRepo[key];
+    }
+
+    function copyCurrentCode() {
+      const text = codeRepo[currentCodeKey];
+      const btn = document.getElementById('copy-code-btn');
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        if (!document.execCommand('copy')) throw new Error('Copy unavailable');
+        btn.textContent = '✅ 已复制到剪贴板';
+      } catch (e) {
+        btn.textContent = '⚠️ 请手动选择复制';
+      }
+      document.body.removeChild(ta);
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(resetCopyFeedback, 2000);
+    }
+
+    // =========================================================================
+    // MODULE 10.5 Part C: 5 题互动测验
+    // =========================================================================
+    const quizData = [
+      {
+        q: '1. 【读表排障】线上服务器突然响应极慢，执行 sar -W 1 看到 pswpin/s 和 pswpout/s 持续飙高在数百以上，同时应用吞吐量显著下降，最准确的判断与对策是？',
+        options: [
+          'A. 系统非常正常，只需把 Swap 分区再扩大 10 倍即可解决',
+          'B. 怀疑发生 Swap 抖动（Thrashing），应排查内存压力，确认后减少负载或增添物理内存',
+          'C. 这是 CPU 缓存命中率过高的表现',
+          'D. 这是软性页缺失，对性能没有任何影响'
+        ],
+        ans: 1,
+        exp: '持续的大量换入换出伴随应用变慢，提示系统可能在反复搬运活跃页。即便交换空间的总占用稳定，也可能发生抖动。'
+      },
+      {
+        q: '2. 在 x86_64 架构下（虚拟地址空间 128 TiB，页大小 4 KiB，页表项 8 B），如果采用最简单的单层扁平页表，单个进程仅页表就需要占用多少物理内存？',
+        options: [
+          'A. 4 MiB',
+          'B. 256 MiB',
+          'C. 32 GiB',
+          'D. 256 GiB'
+        ],
+        ans: 3,
+        exp: '8 B × (128 TiB ÷ 4 KiB) = 8 B × 2^35 = 256 GiB。多级页表通过跳过空白地址区间节省内存。'
+      },
+      {
+        q: '3. fork() 已经用写时复制（CoW）共享数据页，标准大页为什么仍可能降低创建子进程的开销？',
+        options: [
+          'A. 因为大页完全取消了页表结构',
+          'B. 因为子进程仍需要地址映射，大页能减少内核处理的表项数',
+          'C. 因为大页让 CPU 主频自动翻倍',
+          'D. 因为大页把父进程数据存进了 Swap 分区'
+        ],
+        ans: 1,
+        exp: '一个大页表项可以覆盖许多普通页，所以映射同样多的数据时，需要处理的表项可能更少。'
+      },
+      {
+        q: '4. 关于“硬性页缺失（Major Page Fault）”与“软性页缺失（Minor Page Fault）”的本质区别，以下哪项正确？',
+        options: [
+          'A. 发生次数多的是硬性，少的是软性',
+          'B. 类似 Swap 换入这类需要访问外部存储器的缺页中断是硬性页缺失；无需访问外存的（如请求分页初次分配）是软性页缺失',
+          'C. 硬性页缺失不会影响性能，软性页缺失会导致宕机',
+          'D. 只有发生 SIGSEGV 段错误时才叫硬性页缺失'
+        ],
+        ans: 1,
+        exp: '例如，访问已换出的匿名页或尚未缓存的文件页时，若需要从磁盘读页，就属于硬性页缺失。软性页缺失可以在内存中处理。'
+      },
+      {
+        q: '5. 对延迟敏感的服务在评估透明大页（THP）策略时，需要留意哪项开销？',
+        options: [
+          'A. 因为透明大页会导致 Linux 无法启动',
+          'B. 分配大页时的内存整理或合并普通页可能导致延迟升高',
+          'C. 因为透明大页只支持 32 位 x86 架构',
+          'D. 因为禁用透明大页后就不再需要虚拟内存了'
+        ],
+        ans: 1,
+        exp: '透明大页可能提高吞吐量，也可能在分配或合并时影响延迟。结合应用建议及实测结果选择 always、madvise 或 never。'
+      }
+    ];
+
+    const quizAnswered = {};
+
+    function renderQuiz() {
+      const container = document.getElementById('quiz-container');
+      container.innerHTML = '';
+      quizData.forEach(function (item, qIdx) {
+        const card = document.createElement('div');
+        card.className = 'rounded-xl border border-borderDark bg-cardDark p-4';
+
+        const qTitle = document.createElement('div');
+        qTitle.className = 'mb-3 text-sm font-semibold text-white';
+        qTitle.textContent = item.q;
+        card.appendChild(qTitle);
+
+        const optsWrap = document.createElement('div');
+        optsWrap.className = 'space-y-2';
+
+        const fb = document.createElement('div');
+        fb.className = 'mt-3 hidden rounded-lg border p-3 text-xs leading-relaxed';
+
+        item.options.forEach(function (optText, oIdx) {
+          const btn = document.createElement('button');
+          btn.className = 'w-full rounded-lg border border-borderDark bg-panelDark px-3.5 py-2.5 text-left text-xs text-gray-300 transition hover:border-accentCyan/60 hover:text-white';
+          btn.textContent = optText;
+          btn.onclick = function () {
+            if (quizAnswered[qIdx] !== undefined) return;
+            quizAnswered[qIdx] = (oIdx === item.ans);
+
+            const siblings = optsWrap.querySelectorAll('button');
+            siblings.forEach(function (b, bi) {
+              b.disabled = true;
+              if (bi === item.ans) {
+                b.className = 'w-full rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentEmerald';
+              } else if (bi === oIdx && oIdx !== item.ans) {
+                b.className = 'w-full rounded-lg border border-accentCoral bg-accentCoral/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentCoral';
+              } else {
+                b.className = 'w-full rounded-lg border border-borderDark/60 bg-panelDark/50 px-3.5 py-2.5 text-left text-xs text-gray-500';
+              }
+            });
+
+            fb.classList.remove('hidden');
+            if (oIdx === item.ans) {
+              fb.className = 'mt-3 rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-3 text-xs leading-relaxed text-emerald-200';
+              fb.textContent = '✅ 回答正确！' + item.exp;
+            } else {
+              fb.className = 'mt-3 rounded-lg border border-accentCoral/40 bg-accentCoral/10 p-3 text-xs leading-relaxed text-red-200';
+              fb.textContent = '❌ 回答有误。解析：' + item.exp;
+            }
+
+            const score = Object.values(quizAnswered).filter(Boolean).length;
+            const scoreBadge = document.getElementById('quiz-score-badge');
+            scoreBadge.textContent = '得分: ' + score + ' / ' + quizData.length;
+            if (score === quizData.length) {
+              scoreBadge.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3.5 py-1 font-mono text-xs font-bold text-accentEmerald';
+            }
+          };
+          optsWrap.appendChild(btn);
+        });
+
+        card.appendChild(optsWrap);
+        card.appendChild(fb);
+        container.appendChild(card);
+      });
+    }
+
+    // =========================================================================
+    // DOMContentLoaded 全量初始化、实时监控定时器与 resize 重绘
+    // =========================================================================
+    function redrawAllCanvases() {
+      drawCanvas101();
+      drawCanvas102();
+      drawCanvas103();
+      drawCanvas104();
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+      setM101Step(0);
+      setM102Pressure(80);
+      setM103Used(400);
+      setM104Mode('normal');
+      setThpMode('always');
+      runCliCmd('swapon');
+      switchCodeTab('hugepage_c');
+      renderQuiz();
+      redrawAllCanvases();
+
+      // 每 350ms 刷新一次 10.2 的 sar -W 实时滚动折线图
+      setInterval(stepM102Simulation, 350);
+
+      window.addEventListener('resize', function () {
+        redrawAllCanvases();
+      });
+    });
+  </script>
+</body>
+</html>

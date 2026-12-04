@@ -1,0 +1,2189 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>L04：单核时间片轮询与上下文切换 | How Linux Works 可视化互动课程</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            bgDark: '#0d1117',
+            cardDark: '#141b26',
+            panelDark: '#0f1622',
+            termDark: '#070a0f',
+            borderDark: '#233044',
+            accentCyan: '#58c4dd',
+            accentGold: '#f0b429',
+            accentEmerald: '#4ade80',
+            accentCoral: '#ff6b6b',
+            accentViolet: '#c084fc'
+          },
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+            mono: ['JetBrains Mono', 'Fira Code', 'Consolas', 'ui-monospace', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      background-color: #0d1117;
+      color: #c9d1d9;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    }
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0d1117;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #233044;
+      border-radius: 4px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #334663;
+    }
+    .glow-cyan { box-shadow: 0 0 18px rgba(88, 196, 221, 0.16); }
+    .glow-gold { box-shadow: 0 0 18px rgba(240, 180, 41, 0.15); }
+    .glow-emerald { box-shadow: 0 0 18px rgba(74, 222, 128, 0.16); }
+    .glow-violet { box-shadow: 0 0 18px rgba(192, 132, 252, 0.15); }
+    .glow-coral { box-shadow: 0 0 18px rgba(255, 107, 107, 0.16); }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.25); }
+    }
+    .pulse-dot {
+      animation: pulseDot 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    }
+    .chart-scroll {
+      min-width: 0;
+      overflow-x: auto;
+    }
+    .chart-scroll canvas {
+      min-width: 560px;
+    }
+    #canvas-4-1a, #canvas-4-1b {
+      min-width: 400px;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+    }
+    .tab-btn-active {
+      background-color: rgba(88, 196, 221, 0.16);
+      border-color: #58c4dd;
+      color: #58c4dd;
+    }
+    .code-tab-active {
+      background-color: #141b26;
+      color: #58c4dd;
+      border-bottom: 2px solid #58c4dd;
+    }
+    input[type="range"] {
+      accent-color: #58c4dd;
+    }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-accentCyan/30 selection:text-white">
+
+  <!-- ===================================================================== -->
+  <!-- 1. 吸顶导航栏 (Sticky Header)                                          -->
+  <!-- ===================================================================== -->
+  <header class="sticky top-0 z-50 border-b border-borderDark bg-bgDark/90 backdrop-blur-md">
+    <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+      <div class="flex items-center gap-3">
+        <span class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-2.5 py-0.5 font-mono text-xs font-bold tracking-wider text-accentCyan">
+          CHAPTER L04
+        </span>
+        <span class="text-sm font-bold text-white sm:text-base">
+          单核时间片轮询与上下文切换
+        </span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 sm:gap-4">
+        <nav class="hidden items-center gap-3 text-xs font-medium text-gray-400 md:flex">
+          <a href="#sec-4-1" class="transition hover:text-accentCyan">4.1</a>
+          <a href="#sec-4-2" class="transition hover:text-accentCyan">4.2</a>
+          <a href="#sec-4-3" class="transition hover:text-accentCyan">4.3</a>
+          <a href="#sec-4-4" class="transition hover:text-accentCyan">4.4</a>
+          <a href="#sec-4-5" class="transition hover:text-accentCyan">4.5 实战测验</a>
+        </nav>
+        <div id="header-mission-pill" class="flex items-center gap-1.5 rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold transition-all duration-300">
+          <span id="header-mission-dot" class="h-2 w-2 rounded-full bg-accentGold"></span>
+          <span id="header-mission-text">实验任务: 0 / 3</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ===================================================================== -->
+  <!-- 2. 首屏概览区 (Hero Section)                                           -->
+  <!-- ===================================================================== -->
+  <section class="relative overflow-hidden border-b border-borderDark bg-gradient-to-b from-[#111927] via-bgDark to-bgDark">
+    <div class="pointer-events-none absolute -left-24 -top-24 h-80 w-80 rounded-full bg-accentCyan/10 blur-3xl"></div>
+    <div class="pointer-events-none absolute -right-24 top-10 h-80 w-80 rounded-full bg-accentViolet/10 blur-3xl"></div>
+
+    <div class="relative mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16">
+      <div class="mb-4 inline-flex items-center gap-2 rounded-full border border-borderDark bg-cardDark/80 px-3.5 py-1.5 font-mono text-xs text-accentCyan">
+        <span class="pulse-dot h-2 w-2 rounded-full bg-accentCyan"></span>
+        <span>HOW LINUX WORKS · 第二篇：CPU 进程调度器（原书 4.1 ~ 4.5 节）</span>
+      </div>
+
+      <h1 class="mb-4 text-3xl font-extrabold tracking-tight text-white sm:text-4xl lg:text-5xl">
+        单核时间片轮询与上下文切换
+        <span class="mt-2 block bg-gradient-to-r from-accentCyan via-accentGold to-accentCoral bg-clip-text text-xl font-bold text-transparent sm:text-2xl lg:text-3xl">
+          —— 揭开“多进程同时运行”的微观真相
+        </span>
+      </h1>
+      <p class="mb-8 max-w-3xl text-sm leading-relaxed text-gray-300 sm:text-base">
+        单核 CPU 真的在“同时”运行多个进程吗？为什么你在 C 代码里紧挨着写的 <span class="font-mono text-accentCyan">foo();</span> 和 <span class="font-mono text-accentGold">bar();</span>，在线上高负载时中间却会突然卡顿几十毫秒？本讲根据原书的 <span class="font-mono text-accentEmerald">sched.c</span> 实验改编，用两张联动图展示单核 CPU 如何在多个进程间分配时间。
+      </p>
+
+      <!-- 4 张 KPI 黄金胶囊卡片 -->
+      <div class="mb-8 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="glow-cyan rounded-xl border border-accentCyan/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentCyan">Hard Physical Limit</div>
+          <div class="text-lg font-bold text-white">1 个进程 / 时刻</div>
+          <p class="mt-1 text-xs text-gray-400">任意瞬间，单个逻辑 CPU 核心上只能有 1 个进程真正运行</p>
+        </div>
+        <div class="glow-emerald rounded-xl border border-accentEmerald/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentEmerald">Linear Scaling</div>
+          <div class="text-lg font-bold text-white">平均分到 1 / n 的 CPU 时间</div>
+          <p class="mt-1 text-xs text-gray-400">在本模型中，n 个等量任务共需 n × 100 ms</p>
+        </div>
+        <div class="glow-gold rounded-xl border border-accentGold/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentGold">Time Slice</div>
+          <div class="text-lg font-bold text-white">示例时间片：10 ms</div>
+          <p class="mt-1 text-xs text-gray-400">每轮依次分配 CPU，可拖动滑块改变片长</p>
+        </div>
+        <div class="glow-violet rounded-xl border border-accentViolet/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentViolet">CPU Affinity</div>
+          <div class="text-lg font-bold text-white">taskset -c 0</div>
+          <p class="mt-1 text-xs text-gray-400">实验进程只能在 CPU 0 上运行，其他任务仍可使用它</p>
+        </div>
+      </div>
+
+      <!-- 5 步快速导航条 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark/90 p-3">
+        <div class="mb-2 flex items-center justify-between px-1">
+          <span class="font-mono text-xs text-gray-400">本讲探索路线（点击直达对应实验模块）</span>
+          <span class="font-mono text-xs text-accentCyan">5 个高分屏画布 · 3 项自动通关任务</span>
+        </div>
+        <div class="grid grid-cols-2 gap-2 sm:grid-cols-5">
+          <a href="#sec-4-1" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCyan/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCyan/15 font-mono font-bold text-accentCyan">1</span>
+            <span class="truncate text-gray-200 group-hover:text-white">sched.c 双联实验</span>
+          </a>
+          <a href="#sec-4-2" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentViolet/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentViolet/15 font-mono font-bold text-accentViolet">2</span>
+            <span class="truncate text-gray-200 group-hover:text-white">taskset 与标定</span>
+          </a>
+          <a href="#sec-4-3" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCoral/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCoral/15 font-mono font-bold text-accentCoral">3</span>
+            <span class="truncate text-gray-200 group-hover:text-white">foo/bar 切换陷阱</span>
+          </a>
+          <a href="#sec-4-4" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentGold/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentGold/15 font-mono font-bold text-accentGold">4</span>
+            <span class="truncate text-gray-200 group-hover:text-white">开销权衡曲线</span>
+          </a>
+          <a href="#sec-4-5" class="col-span-2 group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentEmerald/60 sm:col-span-1">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentEmerald/15 font-mono font-bold text-accentEmerald">5</span>
+            <span class="truncate text-gray-200 group-hover:text-white">CLI 源码与测验</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- 主体实验模块容器                                                        -->
+  <!-- ===================================================================== -->
+  <main class="mx-auto max-w-6xl space-y-10 px-4 py-10 sm:px-6">
+
+    <!-- =================================================================== -->
+    <!-- Module 4.1: sched.c 教学实验：单核轮询调度                -->
+    <!-- =================================================================== -->
+    <section id="sec-4-1" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentCyan/15 px-2 py-0.5 font-mono text-xs font-bold text-accentCyan">MODULE 4.1</span>
+          <span class="font-mono text-xs text-gray-400">原书 4.3 ~ 4.4 节 · 实验 4-A / 4-B / 4-C</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">sched.c 教学实验：单核轮询调度</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          模型中的进程同时就绪，每个进程需要 <span class="font-mono text-white">100 ms</span> CPU 时间。为看清轮流运行的效果，动画按固定片长依次调度，忽略切换开销。真实 Linux 上的运行顺序与片长会随负载变化。
+        </p>
+      </div>
+
+      <!-- 交互控制台 -->
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap gap-2">
+            <button id="m41-n-1" onclick="setM41N(1)" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-2 font-mono text-xs font-semibold transition">
+              实验 4-A: n=1
+            </button>
+            <button id="m41-n-2" onclick="setM41N(2)" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentGold/60">
+              实验 4-B: n=2
+            </button>
+            <button id="m41-n-4" onclick="setM41N(4)" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentViolet/60">
+              实验 4-C: n=4
+            </button>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <button id="m41-play-btn" onclick="toggleM41Play()" class="rounded-lg border border-accentEmerald/60 bg-accentEmerald/15 px-3.5 py-2 font-mono text-xs font-bold text-accentEmerald transition hover:bg-accentEmerald/25">
+              ⏸ 暂停播放
+            </button>
+            <button onclick="resetM41()" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:text-white">
+              ↺ 重置
+            </button>
+          </div>
+        </div>
+
+        <!-- 时间片与时间轴滑块 -->
+        <div class="mb-4 grid grid-cols-1 gap-3 rounded-lg border border-borderDark bg-cardDark p-3 sm:grid-cols-2">
+          <div class="flex items-center justify-between gap-3">
+            <label for="m41-slice-slider" class="shrink-0 font-mono text-xs text-gray-300">时间片长度:</label>
+            <input id="m41-slice-slider" type="range" min="4" max="20" step="2" value="10" oninput="onM41SliceChange(this.value)" class="w-full cursor-pointer" />
+            <span id="m41-slice-val" class="w-12 text-right font-mono text-xs font-bold text-accentGold">10 ms</span>
+          </div>
+          <div class="flex items-center justify-between gap-3">
+            <label for="m41-time-slider" class="shrink-0 font-mono text-xs text-gray-300">时间游标:</label>
+            <input id="m41-time-slider" type="range" min="0" max="100" step="1" value="0" oninput="onM41TimeScrub(this.value)" class="w-full cursor-pointer" />
+            <span id="m41-time-val" class="w-16 text-right font-mono text-xs font-bold text-accentCyan">0 ms</span>
+          </div>
+        </div>
+
+        <!-- 双高分屏 Canvas 区域（上下清晰排列，绝无重叠） -->
+        <div class="space-y-4">
+          <div class="chart-scroll rounded-xl border border-borderDark bg-termDark">
+            <div class="flex items-center justify-between border-b border-borderDark/70 px-3.5 py-2 font-mono text-xs">
+              <span class="font-bold text-white">图表① · 逻辑 CPU 0 上运行的进程编号（原书图 4-3 / 4-5 / 4-7）</span>
+              <div class="flex flex-wrap gap-2.5 text-[11px]">
+                <span class="text-accentCyan">● P0</span>
+                <span class="text-accentGold">● P1</span>
+                <span class="text-accentEmerald">● P2</span>
+                <span class="text-accentViolet">● P3</span>
+              </div>
+            </div>
+            <canvas id="canvas-4-1a" class="h-[205px]"></canvas>
+          </div>
+
+          <div class="chart-scroll rounded-xl border border-borderDark bg-termDark">
+            <div class="flex items-center justify-between border-b border-borderDark/70 px-3.5 py-2 font-mono text-xs">
+              <span class="font-bold text-white">图表② · 各进程推进进度 0% → 100%（原书图 4-4 / 4-6 / 4-8）</span>
+              <span class="text-[11px] text-gray-400">斜线 = 占用 CPU 推进 | 空白断档 = 就绪等待</span>
+            </div>
+            <canvas id="canvas-4-1b" class="h-[235px]"></canvas>
+          </div>
+        </div>
+
+        <!-- 实时指标卡 + 模拟 sched 输出流 -->
+        <div class="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-12">
+          <div class="grid grid-cols-3 gap-2.5 lg:col-span-7">
+            <div class="rounded-lg border border-borderDark bg-cardDark p-3">
+              <div class="font-mono text-[11px] text-gray-400">全程平均推进速率（每进程）</div>
+              <div id="m41-metric-rate" class="mt-1 font-mono text-lg font-bold text-accentEmerald">1.00% / ms</div>
+              <div class="mt-0.5 text-[11px] text-gray-500">运行时每毫秒推进 1%，等待时为 0</div>
+            </div>
+            <div class="rounded-lg border border-borderDark bg-cardDark p-3">
+              <div class="font-mono text-[11px] text-gray-400">全部完工总耗时</div>
+              <div id="m41-metric-total" class="mt-1 font-mono text-lg font-bold text-accentGold">100 ms</div>
+              <div class="mt-0.5 text-[11px] text-gray-500">公式：n × 100 ms</div>
+            </div>
+            <div class="rounded-lg border border-borderDark bg-cardDark p-3">
+              <div class="font-mono text-[11px] text-gray-400">此刻运行于 CPU 0</div>
+              <div id="m41-metric-cur" class="mt-1 font-mono text-lg font-bold text-accentCyan">进程 P0</div>
+              <div id="m41-metric-cur-sub" class="mt-0.5 text-[11px] text-gray-500">其余进程处于就绪态</div>
+            </div>
+          </div>
+
+          <div class="rounded-lg border border-borderDark bg-termDark p-3 font-mono text-[11px] lg:col-span-5">
+            <div class="mb-1 flex justify-between text-gray-500">
+              <span>模型采样记录 (id \t ms \t %)</span>
+              <span class="text-accentCyan">resol = 1ms</span>
+            </div>
+            <pre id="m41-log-stream" class="overflow-x-auto leading-relaxed text-gray-300"></pre>
+          </div>
+        </div>
+      </div>
+
+      <!-- 随堂实验任务 1 -->
+      <div id="mission-1-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">1</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #1：比较单核轮流运行的进度</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              比较实验 4-A 和 4-C：观察单进程持续推进、四个进程交替推进时，全部任务各要多久完成。
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m1-step-a" class="text-gray-400">○ 步骤 A：观测实验 4-A (n=1)</span>
+              <span id="m1-step-b" class="text-gray-400">○ 步骤 B：观测实验 4-C (n=4)</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-1-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 4.2: sched.c 标定原理与 taskset 单核绑定诊所                   -->
+    <!-- =================================================================== -->
+    <section id="sec-4-2" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentViolet/15 px-2 py-0.5 font-mono text-xs font-bold text-accentViolet">MODULE 4.2</span>
+          <span class="font-mono text-xs text-gray-400">原书 4.1 ~ 4.3 节 · loops_per_msec() &amp; taskset</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">sched.c 标定原理与 taskset 单核绑定诊所</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          允许使用多个逻辑 CPU 时，两个进程可以并行运行。用 <span class="font-mono text-accentViolet">taskset -c 0</span> 启动实验，子进程会继承这项限制，共用 CPU 0。系统中的其他任务仍可使用这个 CPU。
+        </p>
+      </div>
+
+      <!-- Part A: 4 核调度对比画布 -->
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap gap-2">
+            <button id="m42-btn-unbound" onclick="setM42Mode('unbound')" class="rounded-lg border border-accentCoral bg-accentCoral/15 px-3 py-2 text-xs font-semibold text-accentCoral transition">
+              未绑核：可在不同 CPU 上运行
+            </button>
+            <button id="m42-btn-pinned" onclick="setM42Mode('pinned')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentEmerald/60">
+              taskset -c 0：实验进程共用 CPU 0
+            </button>
+          </div>
+          <span id="m42-mode-tag" class="font-mono text-xs text-accentCoral">状态：本例中 P0、P1 在不同 CPU 上同时运行</span>
+        </div>
+
+        <div class="chart-scroll rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-4-2" class="h-[270px]"></canvas>
+        </div>
+      </div>
+
+      <!-- Part B: loops_per_msec() 算力标定解剖 -->
+      <div class="grid grid-cols-1 gap-4 md:grid-cols-12">
+        <div class="rounded-xl border border-borderDark bg-panelDark p-4 md:col-span-7">
+          <div class="mb-2 flex items-center justify-between">
+            <span class="font-mono text-xs font-bold text-accentCyan">🔬 sched.c 精妙设计：loops_per_msec() 算力自标定</span>
+            <span class="font-mono text-[11px] text-gray-500">CLOCK_MONOTONIC</span>
+          </div>
+          <p class="mb-3 text-xs leading-relaxed text-gray-300">
+            不同机器完成同样次数的循环，耗时也不同。为了让每份工作量在空闲核心上大约耗时 1 毫秒，<span class="font-mono text-white">sched.c</span> 在 <span class="font-mono text-accentCyan">fork()</span> 之前先用与正式实验相同的计数循环做标定：
+          </p>
+          <div class="rounded-lg border border-borderDark bg-termDark p-3 font-mono text-xs leading-relaxed text-gray-200">
+            <div class="text-gray-500">// 1. 先跑 10<sup>8</sup> 次计数循环，并用单调时钟测量总纳秒耗时 diff_ns</div>
+            <div class="text-accentCyan">load(100000000UL);</div>
+            <div class="mt-2 text-gray-500">// 2. 推算出消耗 1 ms (10<sup>6</sup> ns) 对应的循环次数：</div>
+            <div class="mt-1 rounded bg-cardDark px-2.5 py-1.5 text-accentGold">
+              nloop_per_msec = (10<sup>8</sup> × 10<sup>6</sup>) / diff_nsec(before, after)
+            </div>
+          </div>
+        </div>
+
+        <div class="rounded-xl border border-borderDark bg-panelDark p-4 md:col-span-5">
+          <div class="mb-2 font-mono text-xs font-bold text-accentGold">⚠️ 性能实测黄金准则（原书 4.3 节）</div>
+          <ul class="space-y-2.5 text-xs leading-relaxed text-gray-300">
+            <li class="rounded-lg border border-borderDark bg-cardDark p-2.5">
+              <strong class="text-white">1. 为什么用 CLOCK_MONOTONIC？</strong><br />
+              它适合测量经过的时间；即使手动调整系统日期，两次读数的差值也不会因此跳变。进程等待 CPU 的时间同样算在内。
+            </li>
+            <li class="rounded-lg border border-borderDark bg-cardDark p-2.5">
+              <strong class="text-white">2. 为何要清空后台无关任务？</strong><br />
+              若标定或测试期间浏览器/编译任务也在抢 CPU，会导致标定偏低、图表毛刺严重，这是所有性能测试的大前提。
+            </li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 4.3: 上下文切换陷阱 —— foo() 与 bar() 显微镜                   -->
+    <!-- =================================================================== -->
+    <section id="sec-4-3" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentCoral/15 px-2 py-0.5 font-mono text-xs font-bold text-accentCoral">MODULE 4.3</span>
+          <span class="font-mono text-xs text-gray-400">Bad vs. Good · 原书 4.5 节（图 4-10 &amp; 图 4-11）</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">上下文切换陷阱 —— foo() 与 bar() 显微镜</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          P0 需要 6 ms 的 CPU 时间执行 foo()，再用 4 ms 执行 bar()。下面模拟一次抢占：每个竞争进程运行 10 ms 后，P0 从切出位置继续。拖动切分点，看看暂停发生在哪个函数，或是否恰好落在两次调用之间。
+        </p>
+      </div>
+
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <!-- 模式切换与故障注入按钮 -->
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap gap-2">
+            <button id="m43-mode-myth" onclick="setM43Mode('myth')" class="rounded-lg border border-accentCoral bg-accentCoral/15 px-3 py-2 text-xs font-semibold text-accentCoral transition">
+              ❌ 误区模式（图 4-10：以为紧接执行）
+            </button>
+            <button id="m43-mode-real" onclick="setM43Mode('real')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentEmerald/60">
+              ✅ 抢占演示模式（图 4-11：时间片耗尽强切）
+            </button>
+          </div>
+          <button onclick="injectM43Glitch()" class="rounded-lg border border-accentCoral/60 bg-accentCoral/20 px-3.5 py-2 font-mono text-xs font-bold text-white shadow transition hover:bg-accentCoral/30 active:scale-95">
+            ⚡ 注入邻居进程抢占毛刺
+          </button>
+        </div>
+
+        <!-- 真实模式下的参数控制器 -->
+        <div id="m43-controls" class="mb-4 grid grid-cols-1 gap-3 rounded-lg border border-borderDark bg-cardDark p-3 md:grid-cols-2">
+          <div class="flex items-center justify-between gap-3">
+            <label for="m43-split-slider" class="shrink-0 font-mono text-xs text-gray-300">时间片切分点:</label>
+            <input id="m43-split-slider" type="range" min="1" max="14" step="1" value="6" oninput="setM43Mode('real')" class="w-full cursor-pointer" />
+            <span id="m43-split-val" class="w-24 text-right font-mono text-xs font-bold text-accentGold">6 ms 处耗尽</span>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="font-mono text-xs text-gray-300">邻居竞争进程数:</span>
+            <div class="flex gap-1.5">
+              <button onclick="setM43Neighbors(0)" id="m43-nb-0" class="m43-nb-btn rounded border border-borderDark bg-panelDark px-2.5 py-1 font-mono text-xs text-gray-300">0</button>
+              <button onclick="setM43Neighbors(1)" id="m43-nb-1" class="m43-nb-btn rounded border border-accentCyan bg-accentCyan/15 px-2.5 py-1 font-mono text-xs font-bold text-accentCyan">1</button>
+              <button onclick="setM43Neighbors(2)" id="m43-nb-2" class="m43-nb-btn rounded border border-borderDark bg-panelDark px-2.5 py-1 font-mono text-xs text-gray-300">2</button>
+              <button onclick="setM43Neighbors(3)" id="m43-nb-3" class="m43-nb-btn rounded border border-borderDark bg-panelDark px-2.5 py-1 font-mono text-xs text-gray-300">3</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 左源码 + 右时间轴 Canvas -->
+        <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <div class="flex flex-col justify-between rounded-xl border border-borderDark bg-termDark p-4 lg:col-span-4">
+            <div>
+              <div class="mb-2 flex items-center justify-between border-b border-borderDark pb-2 font-mono text-xs">
+                <span class="font-bold text-white">进程 P0 源代码</span>
+                <span class="text-accentCyan">foo: 6ms · bar: 4ms</span>
+              </div>
+              <div class="space-y-1 font-mono text-xs leading-relaxed">
+                <div class="px-2 py-0.5 text-gray-500">int main(void) {</div>
+                <div class="px-2 py-0.5 pl-5 text-gray-500">...</div>
+                <div class="rounded border border-accentCyan/40 bg-accentCyan/10 px-2 py-1 pl-5 font-bold text-accentCyan">foo();  // 耗时 6 ms</div>
+                <div id="m43-code-glitch" class="rounded border border-accentCoral/50 bg-accentCoral/15 px-2 py-1 pl-5 font-bold text-accentCoral">
+                  ⚡ 上下文切换！等待其他进程...
+                </div>
+                <div class="rounded border border-accentGold/40 bg-accentGold/10 px-2 py-1 pl-5 font-bold text-accentGold">bar();  // 耗时 4 ms</div>
+                <div class="px-2 py-0.5 pl-5 text-gray-500">...</div>
+                <div class="px-2 py-0.5 text-gray-500">}</div>
+              </div>
+            </div>
+            <div id="m43-verdict" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-2.5 text-xs leading-relaxed text-gray-300"></div>
+          </div>
+
+          <div class="lg:col-span-8">
+            <div class="chart-scroll rounded-xl border border-borderDark bg-termDark">
+              <canvas id="canvas-4-3" class="h-[270px]"></canvas>
+            </div>
+            <!-- 3 个实时延迟对比指标 -->
+            <div class="mt-3 grid grid-cols-3 gap-2.5 text-center font-mono">
+              <div class="rounded-lg border border-borderDark bg-cardDark p-2.5">
+                <div class="text-[11px] text-gray-400">理论纯执行耗时</div>
+                <div class="mt-0.5 text-base font-bold text-accentCyan">10.0 ms</div>
+              </div>
+              <div class="rounded-lg border border-borderDark bg-cardDark p-2.5">
+                <div class="text-[11px] text-gray-400">被切走等待毛刺</div>
+                <div id="m43-stat-glitch" class="mt-0.5 text-base font-bold text-accentCoral">0.0 ms</div>
+              </div>
+              <div class="rounded-lg border border-borderDark bg-cardDark p-2.5">
+                <div class="text-[11px] text-gray-400">实际墙钟总耗时</div>
+                <div id="m43-stat-wall" class="mt-0.5 text-base font-bold text-accentGold">10.0 ms</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 随堂实验任务 2 -->
+      <div id="mission-2-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">2</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #2：复现线上“无故卡顿毛刺”</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请在「✅ 抢占演示模式」下调节切分点与邻居进程数（或一键点击「⚡ 注入邻居进程抢占毛刺」），使 <span class="font-mono text-white">foo() → bar()</span> 中间的等待毛刺达到 <span class="font-mono font-bold text-accentCoral">≥ 20 ms</span>！
+            </p>
+            <div class="mt-1.5 font-mono text-[11px] text-gray-400">
+              当前中间等待毛刺：<span id="m2-cur-glitch" class="font-bold text-accentCoral">0.0 ms</span>（目标 ≥ 20.0 ms）
+            </div>
+          </div>
+        </div>
+        <span id="mission-2-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          待完成
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 4.4: 上下文切换开销与时间片权衡模拟器                          -->
+    <!-- =================================================================== -->
+    <section id="sec-4-4" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentGold/15 px-2 py-0.5 font-mono text-xs font-bold text-accentGold">MODULE 4.4</span>
+          <span class="font-mono text-xs text-gray-400">工程权衡 · 时间片为何不能太短也不能太长？</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">上下文切换开销与时间片权衡模拟器</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          本例假设 n 个进程始终就绪，每次运行 T 毫秒，交接 CPU 花费固定时间。一个进程用完时间片后，要等待其他 n−1 个进程运行，还要经历 n 次交接，才会再次得到 CPU。
+        </p>
+      </div>
+
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <!-- 3 滑块控制区 -->
+        <div class="mb-4 grid grid-cols-1 gap-3 rounded-lg border border-borderDark bg-cardDark p-3.5 md:grid-cols-3">
+          <div>
+            <div class="mb-1 flex justify-between font-mono text-xs">
+              <span class="text-gray-300">时间片长度 (T)</span>
+              <span id="m44-slice-val" class="font-bold text-accentGold">8.0 ms</span>
+            </div>
+            <input id="m44-slice-slider" type="range" min="0.5" max="30" step="0.5" value="8" oninput="updateM44()" class="w-full cursor-pointer" />
+          </div>
+          <div>
+            <div class="mb-1 flex justify-between font-mono text-xs">
+              <span class="text-gray-300">单次切换开销 (含缓存)</span>
+              <span id="m44-cost-val" class="font-bold text-accentCoral">250 μs</span>
+            </div>
+            <input id="m44-cost-slider" type="range" min="50" max="1000" step="50" value="250" oninput="updateM44()" class="w-full cursor-pointer" />
+          </div>
+          <div>
+            <div class="mb-1 flex justify-between font-mono text-xs">
+              <span class="text-gray-300">并发竞争进程数 (n)</span>
+              <span id="m44-n-val" class="font-bold text-accentCyan">4 个</span>
+            </div>
+            <input id="m44-n-slider" type="range" min="2" max="16" step="1" value="4" oninput="updateM44()" class="w-full cursor-pointer" />
+          </div>
+        </div>
+
+        <!-- 权衡曲线 High-DPI Canvas -->
+        <div class="chart-scroll rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-4-4" class="h-[310px]"></canvas>
+        </div>
+
+        <!-- 实时工作点状态栏 -->
+        <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-4">
+          <div class="rounded-lg border border-borderDark bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">有效算力占比</div>
+            <div id="m44-eff-val" class="mt-1 font-mono text-lg font-bold text-accentEmerald">97.0%</div>
+          </div>
+          <div class="rounded-lg border border-borderDark bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">切换开销占比</div>
+            <div id="m44-ovh-val" class="mt-1 font-mono text-lg font-bold text-accentCoral">3.0%</div>
+          </div>
+          <div class="rounded-lg border border-borderDark bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">切出到再次运行的等待</div>
+            <div id="m44-lat-val" class="mt-1 font-mono text-lg font-bold text-accentGold">25.0 ms</div>
+          </div>
+          <div id="m44-zone-card" class="rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-3">
+            <div class="font-mono text-[11px] text-gray-300">当前调度区间诊断</div>
+            <div id="m44-zone-val" class="mt-1 font-mono text-sm font-bold text-accentEmerald">✅ 黄金平衡区</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 随堂实验任务 3 -->
+      <div id="mission-3-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">3</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #3：触发并平息“上下文切换风暴”</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请先故意把时间片拉小或调高单次切换开销触发 <strong>切换风暴警示（切换开销 &gt; 20%）</strong>，再调优参数回到 <strong>黄金平衡区（开销 ≤ 10% 且单圈延迟 ≤ 60ms）</strong>。
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m3-step-a" class="text-gray-400">○ 步骤 A：触发切换风暴 (开销 &gt; 20%)</span>
+              <span id="m3-step-b" class="text-gray-400">○ 步骤 B：调优回到黄金平衡区</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-3-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 4.5: 章末实战 CLI、原书源码库、5 题互动测验与 12 条总结矩阵      -->
+    <!-- =================================================================== -->
+    <section id="sec-4-5" class="scroll-mt-20 space-y-6 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div>
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentEmerald/15 px-2 py-0.5 font-mono text-xs font-bold text-accentEmerald">MODULE 4.5</span>
+          <span class="font-mono text-xs text-gray-400">CLI 演练 · 教学改编源码 · 5 题测验 · 总结矩阵</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">章末实战终端、实验源码库与随堂测验</h2>
+      </div>
+
+      <!-- Part A: CLI 终端模拟器 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part A · 离线 Linux 调度终端（查看示例输出节选）</h3>
+          <span class="font-mono text-xs text-gray-500">ubuntu@how-linux-works:~/ch04$</span>
+        </div>
+        <div class="mb-3 flex flex-wrap gap-2">
+          <button onclick="runCliCmd('expA')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentCyan transition hover:border-accentCyan">
+            $ taskset -c 0 ./sched 1 100 1
+          </button>
+          <button onclick="runCliCmd('expB')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentGold transition hover:border-accentGold">
+            $ taskset -c 0 ./sched 2 100 1 | sort -nk2
+          </button>
+          <button onclick="runCliCmd('expC')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentViolet transition hover:border-accentViolet">
+            $ taskset -c 0 ./sched 4 100 1 | sort -nk2
+          </button>
+          <button onclick="runCliCmd('cpuinfo')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentEmerald transition hover:border-accentEmerald">
+            $ grep -c processor /proc/cpuinfo
+          </button>
+        </div>
+        <div class="rounded-xl border border-borderDark bg-termDark p-4 font-mono text-xs leading-relaxed">
+          <pre id="cli-output" class="overflow-x-auto whitespace-pre-wrap text-gray-200"></pre>
+          <div id="cli-explain" class="mt-3 border-t border-borderDark/80 pt-2.5 text-accentGold"></div>
+        </div>
+      </div>
+
+      <!-- Part B: 多标签完整源码库 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part B · 根据代码清单 4-1 改编的实验源码</h3>
+          <button id="copy-code-btn" onclick="copyCurrentCode()" class="rounded-lg border border-accentCyan/40 bg-accentCyan/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/20">
+            📋 一键复制代码
+          </button>
+        </div>
+
+        <div class="flex flex-wrap rounded-t-lg border-b border-borderDark bg-termDark/70">
+          <button onclick="switchCodeTab('sched_c')" id="code-tab-sched_c" class="code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition">
+            sched.c
+          </button>
+          <button onclick="switchCodeTab('run_exp4_sh')" id="code-tab-run_exp4_sh" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            run_exp4.sh
+          </button>
+          <button onclick="switchCodeTab('ctx_glitch_c')" id="code-tab-ctx_glitch_c" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            ctx_glitch_demo.c
+          </button>
+        </div>
+        <div class="overflow-x-auto rounded-b-lg border border-t-0 border-borderDark bg-termDark p-4">
+          <pre class="font-mono text-xs leading-relaxed text-gray-200"><code id="code-display"></code></pre>
+        </div>
+      </div>
+
+      <!-- Part C: 5 题互动测验 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4 sm:p-5">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part C · 5 题随堂互动测验</h3>
+            <p class="text-xs text-gray-400">巩固时间片轮询、taskset、上下文切换毛刺与 loops_per_msec 标定原理</p>
+          </div>
+          <div id="quiz-score-badge" class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-3.5 py-1 font-mono text-xs font-bold text-accentCyan">
+            得分: 0 / 5
+          </div>
+        </div>
+        <div id="quiz-container" class="space-y-4"></div>
+      </div>
+
+      <!-- Part D: 12 条核心要点总结矩阵 -->
+      <div>
+        <h3 class="mb-3 text-sm font-bold text-white">Part D · L04 核心要点速查矩阵（12 条）</h3>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">01 · 单逻辑 CPU 同时仅跑 1 进程</div>
+            <p class="text-xs text-gray-400">所谓“同时运行多个进程”，微观上是调度器以毫秒级时间片快速切换营造的并发错觉。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">02 · 逻辑 CPU 的含义</div>
+            <p class="text-xs text-gray-400">Linux 将多核 CPU 的每个核心（或开启超线程后的每个硬件线程）识别为一个逻辑 CPU。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">03 · 轮询调度与时间片</div>
+            <p class="text-xs text-gray-400">本章动画按固定片长轮流调度就绪进程。实际运行顺序和时长由调度器决定。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">04 · 平均分到 1 / n 的 CPU 时间法则</div>
+            <p class="text-xs text-gray-400">本模型中，每个进程需要 100 ms 的 CPU 时间。n 个进程共用一个 CPU，完成全部任务需要 n × 100 ms。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">05 · 锯齿阶梯进度图直觉</div>
+            <p class="text-xs text-gray-400">进程仅在占有 CPU 时推进进度，其他进程运行时原地停滞，因此在进度图上呈现典型锯齿阶梯。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">06 · taskset -c 0 绑定亲和性</div>
+            <p class="text-xs text-gray-400">taskset 底层调用 sched_setaffinity()，将实验进程锁定在指定核心，排除跨核负载均衡干扰。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">07 · loops_per_msec() 标定技巧</div>
+            <p class="text-xs text-gray-400">在较空闲的 CPU 上用单调时钟测量计数循环，估算约 1ms 的工作量。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">08 · CLOCK_MONOTONIC 单调时钟</div>
+            <p class="text-xs text-gray-400">本实验用 CLOCK_MONOTONIC 记录经过的时间，其中包括进程等待 CPU 的时间。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">09 · 上下文切换随时发生</div>
+            <p class="text-xs text-gray-400">有其他就绪任务时，正在运行的任务可能被抢占。内核保存其执行状态，下次获调度时从暂停处继续。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">10 · foo() 与 bar() 延迟陷阱</div>
+            <p class="text-xs text-gray-400">不能假设相邻语句必定紧接执行；等待其他进程运行也会拉长墙钟耗时，单凭耗时无法确定发生了几次上下文切换。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">11 · 切换开销与时间片权衡</div>
+            <p class="text-xs text-gray-400">时间片过短会导致切换风暴吞噬有效算力；时间片过长则导致并发交互响应迟钝卡顿。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">12 · 性能基准测试前提</div>
+            <p class="text-xs text-gray-400">运行调度与性能实验时应尽量保持系统空闲，且关注图表形态规律而非不同机器间的绝对数值。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- 页脚 (Footer)                                                         -->
+  <!-- ===================================================================== -->
+  <footer class="border-t border-borderDark bg-panelDark/50 py-8 text-center">
+    <div class="mx-auto max-w-6xl px-4">
+      <div class="font-mono text-xs font-semibold text-accentCyan">
+        《How Linux Works》可视化互动课程 L04 · 3Blue1Brown 工程美学标准
+      </div>
+      <p class="mt-1.5 text-xs text-gray-500">
+        单核时间片轮询与上下文切换（原书第 4 章 4.1~4.5 节） · 下一讲：L05 进程状态机、睡眠与空闲省电
+      </p>
+    </div>
+  </footer>
+
+  <!-- ===================================================================== -->
+  <!-- 核心交互与高分屏 Retina Canvas 引擎脚本                                 -->
+  <!-- ===================================================================== -->
+  <script>
+    // =========================================================================
+    // 0. 通用工具函数：High-DPI Canvas 初始化 & 兼容圆角矩形 & 箭头
+    // =========================================================================
+    function setupCanvas(canvas) {
+      if (!canvas) return null;
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      const width = Math.max(rect.width || 600, 280);
+      const height = rect.height || 240;
+      canvas.width = width * dpr;
+      canvas.height = height * dpr;
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.scale(dpr, dpr);
+      return { ctx, width, height };
+    }
+
+    function drawRoundedRect(ctx, x, y, w, h, r) {
+      const radius = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.lineTo(x + w - radius, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+      ctx.lineTo(x + w, y + h - radius);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+      ctx.lineTo(x + radius, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+      ctx.lineTo(x, y + radius);
+      ctx.quadraticCurveTo(x, y, x + radius, y);
+      ctx.closePath();
+    }
+
+    function drawArrow(ctx, x1, y1, x2, y2, color, lw) {
+      const headLen = 7;
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = lw || 1.8;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
+      ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    const PROC_COLORS = ['#58c4dd', '#f0b429', '#4ade80', '#c084fc'];
+
+    // =========================================================================
+    // 全局 3 项随堂实验任务状态管理
+    // =========================================================================
+    const missions = {
+      m1SeenN1: false,
+      m1SeenN4: false,
+      m1Done: false,
+      m2Done: false,
+      m3StormHit: false,
+      m3BalancedAfterStorm: false,
+      m3Done: false
+    };
+
+    function updateMissionUI() {
+      // Mission 1
+      const m1a = document.getElementById('m1-step-a');
+      const m1b = document.getElementById('m1-step-b');
+      if (missions.m1SeenN1) {
+        m1a.textContent = '✅ 步骤 A：已观测实验 4-A (n=1)';
+        m1a.className = 'text-accentEmerald';
+      }
+      if (missions.m1SeenN4) {
+        m1b.textContent = '✅ 步骤 B：已观测实验 4-C (n=4，全程平均速率为 1/4)';
+        m1b.className = 'text-accentEmerald';
+      }
+      const m1Cnt = (missions.m1SeenN1 ? 1 : 0) + (missions.m1SeenN4 ? 1 : 0);
+      const b1 = document.getElementById('mission-1-badge');
+      const c1 = document.getElementById('mission-1-card');
+      if (m1Cnt === 2) {
+        missions.m1Done = true;
+        b1.textContent = '✅ 任务 1 通关';
+        b1.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c1.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b1.textContent = '进行中 (' + m1Cnt + '/2)';
+      }
+
+      // Mission 2
+      if (missions.m2Done) {
+        const b2 = document.getElementById('mission-2-badge');
+        const c2 = document.getElementById('mission-2-card');
+        b2.textContent = '✅ 任务 2 通关';
+        b2.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c2.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      }
+
+      // Mission 3
+      const m3a = document.getElementById('m3-step-a');
+      const m3b = document.getElementById('m3-step-b');
+      if (missions.m3StormHit) {
+        m3a.textContent = '✅ 步骤 A：已触发切换风暴 (开销 > 20%)';
+        m3a.className = 'text-accentEmerald';
+      }
+      if (missions.m3BalancedAfterStorm) {
+        m3b.textContent = '✅ 步骤 B：已调优回到黄金平衡区';
+        m3b.className = 'text-accentEmerald';
+      }
+      const m3Cnt = (missions.m3StormHit ? 1 : 0) + (missions.m3BalancedAfterStorm ? 1 : 0);
+      const b3 = document.getElementById('mission-3-badge');
+      const c3 = document.getElementById('mission-3-card');
+      if (m3Cnt === 2) {
+        missions.m3Done = true;
+        b3.textContent = '✅ 任务 3 通关';
+        b3.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c3.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b3.textContent = '进行中 (' + m3Cnt + '/2)';
+      }
+
+      // Header progress pill
+      const total = (missions.m1Done ? 1 : 0) + (missions.m2Done ? 1 : 0) + (missions.m3Done ? 1 : 0);
+      const pill = document.getElementById('header-mission-pill');
+      const dot = document.getElementById('header-mission-dot');
+      const txt = document.getElementById('header-mission-text');
+      txt.textContent = '实验任务: ' + total + ' / 3';
+      if (total === 3) {
+        pill.className = 'flex items-center gap-1.5 rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald glow-emerald transition-all duration-300';
+        dot.className = 'h-2 w-2 rounded-full bg-accentEmerald';
+      }
+    }
+
+    // =========================================================================
+    // MODULE 4.1: sched.c 单核轮询双联模拟引擎
+    // =========================================================================
+    let m41N = 1;
+    let m41Slice = 10;
+    let m41Time = 0;
+    let m41Playing = true;
+    let m41Schedule = []; // [{ pid, t, progress }] 按每 1ms 生成的确定性轨迹
+
+    function buildM41Schedule() {
+      const totalPerProc = 100;
+      const totalMs = m41N * totalPerProc;
+      const done = [];
+      for (let i = 0; i < m41N; i++) done.push(0);
+      const trace = [];
+      let curPid = 0;
+      let usedInSlice = 0;
+      let runnable = m41N;
+
+      for (let t = 1; t <= totalMs; t++) {
+        // 如果当前进程已完工或时间片耗尽，轮询切换至下一个未完工进程
+        if (done[curPid] >= totalPerProc || usedInSlice >= m41Slice) {
+          usedInSlice = 0;
+          let tries = 0;
+          do {
+            curPid = (curPid + 1) % m41N;
+            tries++;
+          } while (done[curPid] >= totalPerProc && tries <= m41N);
+        }
+        done[curPid]++;
+        usedInSlice++;
+        trace.push({ pid: curPid, t: t, progress: done[curPid], waiting: runnable - 1 });
+        if (done[curPid] === totalPerProc) runnable--;
+      }
+      m41Schedule = trace;
+
+      const slider = document.getElementById('m41-time-slider');
+      slider.max = totalMs;
+      if (m41Time > totalMs) m41Time = totalMs;
+      slider.value = Math.floor(m41Time);
+    }
+
+    function setM41N(n) {
+      m41N = n;
+      m41Time = 0;
+      document.getElementById('m41-play-btn').textContent = m41Playing ? '⏸ 暂停播放' : '▶ 播放';
+      [1, 2, 4].forEach(function (k) {
+        const b = document.getElementById('m41-n-' + k);
+        if (k === n) {
+          b.className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-2 font-mono text-xs font-semibold transition';
+        } else {
+          b.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan/50';
+        }
+      });
+
+      if (n === 1) missions.m1SeenN1 = true;
+      if (n === 4) missions.m1SeenN4 = true;
+      updateMissionUI();
+
+      buildM41Schedule();
+      updateM41Readouts();
+      drawCanvas41A();
+      drawCanvas41B();
+    }
+
+    function onM41SliceChange(val) {
+      m41Slice = parseInt(val, 10);
+      document.getElementById('m41-slice-val').textContent = m41Slice + ' ms';
+      buildM41Schedule();
+      updateM41Readouts();
+      drawCanvas41A();
+      drawCanvas41B();
+    }
+
+    function onM41TimeScrub(val) {
+      m41Time = parseInt(val, 10);
+      m41Playing = false;
+      document.getElementById('m41-play-btn').textContent = m41Time === m41Schedule.length ? '▶ 重新播放' : '▶ 继续播放';
+      updateM41Readouts();
+      drawCanvas41A();
+      drawCanvas41B();
+    }
+
+    function toggleM41Play() {
+      m41Playing = !m41Playing;
+      const btn = document.getElementById('m41-play-btn');
+      btn.textContent = m41Playing ? '⏸ 暂停播放' : '▶ 继续播放';
+      if (m41Playing && m41Time >= m41Schedule.length) {
+        m41Time = 0;
+      }
+    }
+
+    function resetM41() {
+      m41Time = 0;
+      m41Playing = false;
+      document.getElementById('m41-play-btn').textContent = '▶ 播放';
+      updateM41Readouts();
+      drawCanvas41A();
+      drawCanvas41B();
+    }
+
+    function updateM41Readouts() {
+      const totalMs = m41N * 100;
+      const tInt = Math.min(Math.floor(m41Time), totalMs);
+      document.getElementById('m41-time-val').textContent = tInt + ' ms';
+      document.getElementById('m41-time-slider').value = tInt;
+
+      document.getElementById('m41-metric-rate').textContent = (1 / m41N).toFixed(2) + '% / ms';
+      document.getElementById('m41-metric-total').textContent = totalMs + ' ms';
+
+      const curEl = document.getElementById('m41-metric-cur');
+      const curSub = document.getElementById('m41-metric-cur-sub');
+      if (tInt < m41Schedule.length) {
+        const rec = m41Schedule[tInt];
+        curEl.textContent = '进程 P' + rec.pid;
+        curEl.style.color = PROC_COLORS[rec.pid];
+        curSub.textContent = rec.waiting + ' 个实验进程就绪等待';
+      } else {
+        curEl.textContent = '全部完工';
+        curEl.style.color = '#58c4dd';
+        curSub.textContent = '没有待运行的实验进程';
+      }
+
+      // 模拟 sched 输出最后 4 行
+      const startIdx = Math.max(0, tInt - 4);
+      const lines = [];
+      for (let i = startIdx; i < tInt; i++) {
+        const r = m41Schedule[i];
+        lines.push(r.pid + '\t' + r.t + '\t' + r.progress);
+      }
+      if (lines.length === 0) {
+        lines.push('尚无采样记录');
+      }
+      document.getElementById('m41-log-stream').textContent = lines.join('\n');
+    }
+
+    function drawCanvas41A() {
+      const canvas = document.getElementById('canvas-4-1a');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 62;
+      const padR = 26;
+      const padT = 18;
+      const padB = 34;
+      const plotW = Math.max(w - padL - padR, 120);
+      const plotH = h - padT - padB;
+      const totalMs = m41N * 100;
+
+      // 网格与坐标轴
+      ctx.strokeStyle = '#1f2b3d';
+      ctx.lineWidth = 1;
+      for (let p = 0; p < 4; p++) {
+        const y = padT + plotH - (p / 3) * (plotH - 22) - 11;
+        ctx.beginPath();
+        ctx.moveTo(padL, y);
+        ctx.lineTo(padL + plotW, y);
+        ctx.stroke();
+
+        ctx.fillStyle = p < m41N ? PROC_COLORS[p] : '#475569';
+        ctx.font = '700 11px "JetBrains Mono", monospace';
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('P' + p, padL - 12, y);
+      }
+
+      // 垂直时间刻度
+      const ticks = 4;
+      for (let i = 0; i <= ticks; i++) {
+        const tVal = (totalMs / ticks) * i;
+        const x = padL + (i / ticks) * plotW;
+        ctx.strokeStyle = '#1f2b3d';
+        ctx.beginPath();
+        ctx.moveTo(x, padT);
+        ctx.lineTo(x, padT + plotH);
+        ctx.stroke();
+
+        ctx.fillStyle = '#9ca3af';
+        ctx.font = '600 10.5px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.fillText(tVal + 'ms', x, padT + plotH + 8);
+      }
+
+      // 绘制已播放区间的运行线段
+      const tMax = Math.min(Math.floor(m41Time), m41Schedule.length);
+      for (let i = 0; i < tMax; i++) {
+        const rec = m41Schedule[i];
+        const x1 = padL + ((rec.t - 1) / totalMs) * plotW;
+        const x2 = padL + (rec.t / totalMs) * plotW;
+        const y = padT + plotH - (rec.pid / 3) * (plotH - 22) - 11;
+
+        ctx.fillStyle = PROC_COLORS[rec.pid];
+        ctx.fillRect(x1, y - 5, Math.max(x2 - x1 + 0.5, 1.5), 10);
+      }
+
+      // 当前时间游标竖线
+      const curX = padL + (tMax / totalMs) * plotW;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.75)';
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(curX, padT);
+      ctx.lineTo(curX, padT + plotH);
+      ctx.stroke();
+      ctx.restore();
+
+      // Y 轴标题
+      ctx.fillStyle = '#64748b';
+      ctx.font = '600 10px Inter, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText('进程编号', 8, 6);
+    }
+
+    function drawCanvas41B() {
+      const canvas = document.getElementById('canvas-4-1b');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 62;
+      const padR = 26;
+      const padT = 18;
+      const padB = 34;
+      const plotW = Math.max(w - padL - padR, 120);
+      const plotH = h - padT - padB;
+      const totalMs = m41N * 100;
+
+      // 水平进度网格 (0%, 25%, 50%, 75%, 100%)
+      for (let i = 0; i <= 4; i++) {
+        const pct = i * 25;
+        const y = padT + plotH - (pct / 100) * plotH;
+        ctx.strokeStyle = '#1f2b3d';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(padL, y);
+        ctx.lineTo(padL + plotW, y);
+        ctx.stroke();
+
+        ctx.fillStyle = '#9ca3af';
+        ctx.font = '600 10.5px "JetBrains Mono", monospace';
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(pct + '%', padL - 10, y);
+      }
+
+      // 垂直时间刻度
+      for (let i = 0; i <= 4; i++) {
+        const tVal = (totalMs / 4) * i;
+        const x = padL + (i / 4) * plotW;
+        ctx.strokeStyle = '#1f2b3d';
+        ctx.beginPath();
+        ctx.moveTo(x, padT);
+        ctx.lineTo(x, padT + plotH);
+        ctx.stroke();
+
+        ctx.fillStyle = '#9ca3af';
+        ctx.font = '600 10.5px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.fillText(tVal + 'ms', x, padT + plotH + 8);
+      }
+
+      // 参考虚线（n=1 时的 100% 理想单核直线）
+      if (m41N > 1) {
+        const refX = padL + (100 / totalMs) * plotW;
+        ctx.save();
+        ctx.strokeStyle = 'rgba(100, 116, 139, 0.45)';
+        ctx.setLineDash([4, 4]);
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(padL, padT + plotH);
+        ctx.lineTo(refX, padT);
+        ctx.stroke();
+        ctx.fillStyle = '#64748b';
+        ctx.font = '600 10px "JetBrains Mono", monospace';
+        ctx.textAlign = 'left';
+        ctx.fillText('n=1 参照斜率 (100ms)', refX + 6, padT + 6);
+        ctx.restore();
+      }
+
+      // 绘制各进程离散点（复刻原书散点锯齿阶梯图）
+      const tMax = Math.min(Math.floor(m41Time), m41Schedule.length);
+      for (let i = 0; i < tMax; i++) {
+        const rec = m41Schedule[i];
+        const x = padL + (rec.t / totalMs) * plotW;
+        const y = padT + plotH - (rec.progress / 100) * plotH;
+
+        ctx.fillStyle = PROC_COLORS[rec.pid];
+        ctx.beginPath();
+        ctx.arc(x, y, m41N === 1 ? 2.4 : 2.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // 当前游标
+      const curX = padL + (tMax / totalMs) * plotW;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.75)';
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(curX, padT);
+      ctx.lineTo(curX, padT + plotH);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // =========================================================================
+    // MODULE 4.2: 未绑定核多核迁移 vs taskset -c 0 绑定单核
+    // =========================================================================
+    let m42Mode = 'unbound';
+    let m42Tick = 0;
+
+    function setM42Mode(mode) {
+      m42Mode = mode;
+      const bUn = document.getElementById('m42-btn-unbound');
+      const bPin = document.getElementById('m42-btn-pinned');
+      const tag = document.getElementById('m42-mode-tag');
+      if (mode === 'unbound') {
+        bUn.className = 'rounded-lg border border-accentCoral bg-accentCoral/15 px-3 py-2 text-xs font-semibold text-accentCoral transition';
+        bPin.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentEmerald/60';
+        tag.textContent = '状态：本例中 P0、P1 在不同 CPU 上同时运行';
+        tag.className = 'font-mono text-xs text-accentCoral';
+      } else {
+        bUn.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentCoral/60';
+        bPin.className = 'rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3 py-2 text-xs font-semibold text-accentEmerald transition';
+        tag.textContent = '状态：P0、P1 都只能在 CPU 0 上运行';
+        tag.className = 'font-mono text-xs text-accentEmerald';
+      }
+      drawCanvas42();
+    }
+
+    function drawCanvas42() {
+      const canvas = document.getElementById('canvas-4-2');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const cols = 4;
+      const gap = 16;
+      const padX = 24;
+      const boxW = (w - padX * 2 - gap * (cols - 1)) / cols;
+      const boxY = 56;
+      const boxH = 168;
+
+      ctx.fillStyle = '#9ca3af';
+      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(
+        m42Mode === 'unbound'
+          ? '未绑核：P0 和 P1 可以在不同 CPU 上运行，也可能迁移'
+          : 'taskset -c 0：通过 sched_setaffinity() 仅允许在逻辑 CPU 0 上运行',
+        w / 2,
+        24
+      );
+
+      // 计算当前处于哪个槽位
+      const phase = Math.floor((m42Tick / 70) % 4);
+      const p0Route = [0, 2, 1, 3];
+      const p0Core = m42Mode === 'pinned' ? 0 : p0Route[phase];
+      const p1Core = m42Mode === 'pinned' ? 0 : [1, 3, 2, 0][phase];
+      const pinnedActive = phase % 2; // 0 => P0 跑, 1 => P1 跑
+
+      const centers = [];
+      for (let c = 0; c < cols; c++) {
+        const x = padX + c * (boxW + gap);
+        centers.push(x + boxW / 2);
+        const locked = (m42Mode === 'pinned' && c > 0);
+
+        drawRoundedRect(ctx, x, boxY, boxW, boxH, 10);
+        ctx.fillStyle = locked ? 'rgba(15, 22, 34, 0.45)' : '#141b26';
+        ctx.fill();
+        ctx.strokeStyle = locked ? '#1e293b' : (c === 0 && m42Mode === 'pinned' ? '#4ade80' : '#334663');
+        ctx.lineWidth = (c === 0 && m42Mode === 'pinned') ? 2.2 : 1.4;
+        ctx.stroke();
+
+        ctx.fillStyle = locked ? '#475569' : '#ffffff';
+        ctx.font = '700 12px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('逻辑 CPU ' + c, x + boxW / 2, boxY + 24);
+
+        if (locked) {
+          ctx.fillStyle = '#475569';
+          ctx.font = '600 11px Inter, sans-serif';
+          ctx.fillText('可运行其他任务', x + boxW / 2, boxY + 96);
+          ctx.font = '10px "JetBrains Mono", monospace';
+          ctx.fillText('（本实验不使用）', x + boxW / 2, boxY + 116);
+        }
+      }
+
+      if (m42Mode === 'unbound') {
+        // 绘制 P0 与 P1 占据不同核
+        const p0X = padX + p0Core * (boxW + gap) + 12;
+        const p1X = padX + p1Core * (boxW + gap) + 12;
+        const pw = boxW - 24;
+
+        drawRoundedRect(ctx, p0X, boxY + 52, pw, 44, 7);
+        ctx.fillStyle = 'rgba(88, 196, 221, 0.22)';
+        ctx.fill();
+        ctx.strokeStyle = '#58c4dd';
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+        ctx.fillStyle = '#58c4dd';
+        ctx.font = '700 12px "JetBrains Mono", monospace';
+        ctx.fillText('P0 运行中', p0X + pw / 2, boxY + 78);
+
+        drawRoundedRect(ctx, p1X, boxY + 108, pw, 44, 7);
+        ctx.fillStyle = 'rgba(240, 180, 41, 0.22)';
+        ctx.fill();
+        ctx.strokeStyle = '#f0b429';
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+        ctx.fillStyle = '#f0b429';
+        ctx.fillText('P1 运行中', p1X + pw / 2, boxY + 134);
+
+        // 迁移虚线弧
+        ctx.save();
+        ctx.strokeStyle = 'rgba(255, 107, 107, 0.7)';
+        ctx.setLineDash([4, 4]);
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(centers[p0Core], boxY + boxH + 4);
+        ctx.quadraticCurveTo(w / 2, h - 4, centers[p0Route[(phase + 1) % 4]], boxY + boxH + 4);
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.fillStyle = '#ff6b6b';
+        ctx.font = '600 11px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('示例：两个进程在不同 CPU 上同时推进', w / 2, h - 12);
+      } else {
+        // 锁死在 CPU 0：P0 与 P1 交替高亮运行/就绪
+        const x0 = padX + 12;
+        const pw = boxW - 24;
+
+        const p0Run = (pinnedActive === 0);
+        drawRoundedRect(ctx, x0, boxY + 48, pw, 46, 7);
+        ctx.fillStyle = p0Run ? 'rgba(88, 196, 221, 0.28)' : 'rgba(15, 22, 34, 0.9)';
+        ctx.fill();
+        ctx.strokeStyle = p0Run ? '#58c4dd' : '#334663';
+        ctx.lineWidth = p0Run ? 2 : 1.2;
+        ctx.stroke();
+        ctx.fillStyle = p0Run ? '#ffffff' : '#64748b';
+        ctx.font = '700 11.5px "JetBrains Mono", monospace';
+        ctx.fillText(p0Run ? '▶ P0 运行' : '⏸ P0 就绪', x0 + pw / 2, boxY + 75);
+
+        const p1Run = (pinnedActive === 1);
+        drawRoundedRect(ctx, x0, boxY + 106, pw, 46, 7);
+        ctx.fillStyle = p1Run ? 'rgba(240, 180, 41, 0.28)' : 'rgba(15, 22, 34, 0.9)';
+        ctx.fill();
+        ctx.strokeStyle = p1Run ? '#f0b429' : '#334663';
+        ctx.lineWidth = p1Run ? 2 : 1.2;
+        ctx.stroke();
+        ctx.fillStyle = p1Run ? '#ffffff' : '#64748b';
+        ctx.fillText(p1Run ? '▶ P1 运行' : '⏸ P1 就绪', x0 + pw / 2, boxY + 133);
+
+        ctx.fillStyle = '#4ade80';
+        ctx.font = '600 11px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('示例：两个进程在 CPU 0 上轮流推进', w / 2, h - 12);
+      }
+    }
+
+    // =========================================================================
+    // MODULE 4.3: 上下文切换陷阱 —— foo() 与 bar() 显微镜
+    // =========================================================================
+    let m43Mode = 'myth';
+    let m43Neighbors = 1;
+    let m43Pulse = 0;
+
+    function setM43Mode(mode) {
+      m43Mode = mode;
+      const bMyth = document.getElementById('m43-mode-myth');
+      const bReal = document.getElementById('m43-mode-real');
+      const ctrl = document.getElementById('m43-controls');
+      if (mode === 'myth') {
+        bMyth.className = 'rounded-lg border border-accentCoral bg-accentCoral/15 px-3 py-2 text-xs font-semibold text-accentCoral transition';
+        bReal.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentEmerald/60';
+        ctrl.classList.add('opacity-50');
+      } else {
+        bMyth.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentCoral/60';
+        bReal.className = 'rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3 py-2 text-xs font-semibold text-accentEmerald transition';
+        ctrl.classList.remove('opacity-50');
+      }
+      updateM43();
+    }
+
+    function setM43Neighbors(k) {
+      m43Neighbors = k;
+      [0, 1, 2, 3].forEach(function (i) {
+        const b = document.getElementById('m43-nb-' + i);
+        if (i === k) {
+          b.className = 'm43-nb-btn rounded border border-accentCyan bg-accentCyan/15 px-2.5 py-1 font-mono text-xs font-bold text-accentCyan';
+        } else {
+          b.className = 'm43-nb-btn rounded border border-borderDark bg-panelDark px-2.5 py-1 font-mono text-xs text-gray-300';
+        }
+      });
+      if (m43Mode === 'myth') setM43Mode('real');
+      else updateM43();
+    }
+
+    function injectM43Glitch() {
+      m43Mode = 'real';
+      document.getElementById('m43-split-slider').value = 6;
+      setM43Neighbors(3);
+      setM43Mode('real');
+    }
+
+    function getM43Timing() {
+      const splitMs = Number(document.getElementById('m43-split-slider').value);
+      const fooDur = 6;
+      const barDur = 4;
+      const neighborSlice = 10;
+      const computeMs = fooDur + barDur;
+      const waitMs = m43Mode === 'real' && splitMs < computeMs ? m43Neighbors * neighborSlice : 0;
+      return { splitMs, fooDur, barDur, neighborSlice, waitMs, wallMs: computeMs + waitMs };
+    }
+
+    function updateM43() {
+      const { splitMs, fooDur, waitMs, wallMs } = getM43Timing();
+      const betweenMs = splitMs === fooDur ? waitMs : 0;
+      document.getElementById('m43-split-val').textContent = splitMs + ' ms 处耗尽';
+      document.getElementById('m43-stat-glitch').textContent = waitMs.toFixed(1) + ' ms';
+      document.getElementById('m43-stat-wall').textContent = wallMs.toFixed(1) + ' ms';
+      document.getElementById('m2-cur-glitch').textContent = betweenMs.toFixed(1) + ' ms';
+
+      const glitchLine = document.getElementById('m43-code-glitch');
+      const verdict = document.getElementById('m43-verdict');
+
+      if (m43Mode === 'myth') {
+        glitchLine.classList.add('hidden');
+        verdict.innerHTML = '<span class="font-bold text-accentCoral">❌ 常见误区：</span>假设单核 CPU 只服务自己，认为 bar() 必然在 foo() 结束后第 0 微秒立刻执行。';
+      } else if (waitMs === 0) {
+        glitchLine.classList.add('hidden');
+        verdict.innerHTML = '<span class="font-bold text-accentEmerald">✅ 本次未触发中间切走：</span>没有其他进程在这 10 ms 内接手 CPU，P0 连续完成两次调用。';
+      } else {
+        glitchLine.classList.toggle('hidden', betweenMs === 0);
+        glitchLine.textContent = '⚡ 两次调用之间等待 ' + betweenMs + ' ms';
+        const position = splitMs < fooDur ? 'foo() 执行中' : splitMs === fooDur ? 'foo() 返回和 bar() 开始之间' : 'bar() 执行中';
+        verdict.textContent = '切出位置：' + position + '。P0 等待 ' + waitMs + ' ms 后继续，总墙钟耗时为 ' + wallMs + ' ms。';
+      }
+
+      if (betweenMs >= 20) {
+        missions.m2Done = true;
+        updateMissionUI();
+      }
+      drawCanvas43();
+    }
+
+    function drawCanvas43() {
+      const canvas = document.getElementById('canvas-4-3');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const { splitMs, fooDur, barDur, neighborSlice, waitMs, wallMs } = getM43Timing();
+      const totalSpan = wallMs;
+
+      const padL = 24;
+      const padR = 24;
+      const trackW = Math.max(w - padL - padR, 180);
+      const barY = 122;
+      const barH = 54;
+
+      ctx.fillStyle = '#9ca3af';
+      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText('逻辑 CPU 0 时间轴（单位：ms）', padL, 24);
+
+      const toX = function (ms) { return padL + (ms / totalSpan) * trackW; };
+
+      function drawRun(start, duration, label, color, fill) {
+        if (duration <= 0) return;
+        const x = toX(start);
+        const width = toX(start + duration) - x;
+        drawRoundedRect(ctx, x + 1, barY, width - 2, barH, 4);
+        ctx.fillStyle = fill;
+        ctx.fill();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '600 11px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(label, x + width / 2, barY + 31, Math.max(1, width - 4));
+      }
+
+      function drawP0(from, until, delay) {
+        const fooMs = Math.min(until, fooDur) - from;
+        drawRun(from + delay, fooMs, 'foo()', '#58c4dd', 'rgba(88,196,221,0.25)');
+        const barStart = Math.max(from, fooDur);
+        drawRun(barStart + delay, until - barStart, 'bar()', '#f0b429', 'rgba(240,180,41,0.25)');
+      }
+
+      if (waitMs === 0) {
+        drawP0(0, fooDur + barDur, 0);
+      } else {
+        drawP0(0, splitMs, 0);
+        for (let k = 0; k < m43Neighbors; k++) {
+          drawRun(splitMs + k * neighborSlice, neighborSlice, 'P' + (k + 1) + ' (10 ms)',
+            PROC_COLORS[k + 1], 'rgba(192,132,252,0.16)');
+        }
+        drawP0(splitMs, fooDur + barDur, waitMs);
+        const seg1End = toX(splitMs);
+        const recStart = toX(splitMs + waitMs);
+        // 两次红色脉冲上下文切换标注
+        const pulseAlpha = 0.65 + 0.35 * Math.sin(m43Pulse * 0.08);
+        [ { x: seg1End, label: '⚡ 切出 P0 (保存寄存器/PC)' }, { x: recStart, label: '⚡ 切回 P0 (恢复现场)' } ].forEach(function (sw, idx) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(255, 107, 107, ' + pulseAlpha + ')';
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          ctx.moveTo(sw.x, barY - 36);
+          ctx.lineTo(sw.x, barY + barH + 10);
+          ctx.stroke();
+
+          ctx.fillStyle = '#ff6b6b';
+          ctx.font = '700 10.5px "JetBrains Mono", monospace';
+          ctx.textAlign = idx === 0 ? 'left' : 'right';
+          ctx.fillText(sw.label, idx === 0 ? Math.max(padL, sw.x - 10) : Math.min(w - padR, sw.x + 10), idx === 0 ? barY - 44 : barY - 24);
+          ctx.restore();
+        });
+
+        // 底部毛刺跨度标尺
+        const brY = barY + barH + 22;
+        ctx.strokeStyle = '#ff6b6b';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(seg1End, brY);
+        ctx.lineTo(recStart, brY);
+        ctx.stroke();
+        ctx.fillStyle = '#ff6b6b';
+        ctx.font = '700 11.5px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('← P0 被切走空等毛刺: ' + waitMs + ' ms →', (seg1End + recStart) / 2, brY + 18);
+      }
+    }
+
+    // =========================================================================
+    // MODULE 4.4: 上下文切换开销与时间片权衡曲线
+    // =========================================================================
+    function calcM44Metrics(sliceMs, costUs, nProcs) {
+      const effCostMs = costUs / 1000;
+      const ovhPct = (effCostMs / (sliceMs + effCostMs)) * 100;
+      const effPct = 100 - ovhPct;
+      const waitLatMs = (nProcs - 1) * sliceMs + nProcs * effCostMs;
+      return { ovhPct: ovhPct, effPct: effPct, waitLatMs: waitLatMs, effCostMs: effCostMs };
+    }
+
+    function updateM44() {
+      const sliceMs = parseFloat(document.getElementById('m44-slice-slider').value);
+      const costUs = parseInt(document.getElementById('m44-cost-slider').value, 10);
+      const nProcs = parseInt(document.getElementById('m44-n-slider').value, 10);
+
+      document.getElementById('m44-slice-val').textContent = sliceMs.toFixed(1) + ' ms';
+      document.getElementById('m44-cost-val').textContent = costUs + ' μs';
+      document.getElementById('m44-n-val').textContent = nProcs + ' 个';
+
+      const m = calcM44Metrics(sliceMs, costUs, nProcs);
+      document.getElementById('m44-eff-val').textContent = m.effPct.toFixed(1) + '%';
+      document.getElementById('m44-ovh-val').textContent = m.ovhPct.toFixed(1) + '%';
+      document.getElementById('m44-lat-val').textContent = m.waitLatMs.toFixed(1) + ' ms';
+
+      const zCard = document.getElementById('m44-zone-card');
+      const zVal = document.getElementById('m44-zone-val');
+
+      if (m.ovhPct > 20) {
+        zCard.className = 'rounded-lg border border-accentCoral/50 bg-accentCoral/15 p-3';
+        zVal.className = 'mt-1 font-mono text-sm font-bold text-accentCoral';
+        zVal.textContent = '🔥 切换风暴区 (开销过高)';
+        missions.m3StormHit = true;
+        updateMissionUI();
+      } else if (m.ovhPct <= 10 && m.waitLatMs <= 60) {
+        zCard.className = 'rounded-lg border border-accentEmerald/50 bg-accentEmerald/15 p-3';
+        zVal.className = 'mt-1 font-mono text-sm font-bold text-accentEmerald';
+        zVal.textContent = '✅ 黄金平衡区';
+        if (missions.m3StormHit) {
+          missions.m3BalancedAfterStorm = true;
+          updateMissionUI();
+        }
+      } else {
+        zCard.className = 'rounded-lg border border-accentGold/50 bg-accentGold/15 p-3';
+        zVal.className = 'mt-1 font-mono text-sm font-bold text-accentGold';
+        zVal.textContent = m.ovhPct > 10 ? '⚠️ 开销偏高区' : '🐢 卡顿迟钝区 (延迟偏长)';
+      }
+
+      drawCanvas44(sliceMs, costUs, nProcs);
+    }
+
+    function drawCanvas44(curSlice, costUs, nProcs) {
+      const canvas = document.getElementById('canvas-4-4');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 56;
+      const padR = 56;
+      const padT = 34;
+      const padB = 38;
+      const plotW = Math.max(w - padL - padR, 140);
+      const plotH = h - padT - padB;
+      const maxSlice = 30;
+      const maxWait = calcM44Metrics(maxSlice, costUs, nProcs).waitLatMs;
+      const waitTick = Math.ceil(maxWait / 4 / 5) * 5;
+      const waitAxisMax = 4 * waitTick;
+
+      const xOf = function (t) { return padL + ((t - 0.5) / (maxSlice - 0.5)) * plotW; };
+      const yPct = function (p) { return padT + plotH - (p / 100) * plotH; };
+
+      // 网格与左右 Y 轴
+      for (let i = 0; i <= 4; i++) {
+        const p = i * 25;
+        const y = yPct(p);
+        ctx.strokeStyle = '#1f2b3d';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(padL, y);
+        ctx.lineTo(padL + plotW, y);
+        ctx.stroke();
+
+        ctx.fillStyle = '#9ca3af';
+        ctx.font = '600 10px "JetBrains Mono", monospace';
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(p + '%', padL - 8, y);
+
+        // 右轴覆盖当前参数下的最长等待时间
+        ctx.fillStyle = '#f0b429';
+        ctx.textAlign = 'left';
+        ctx.fillText((i * waitTick) + 'ms', padL + plotW + 8, y);
+      }
+
+      // X 轴时间片刻度
+      [1, 5, 10, 15, 20, 25, 30].forEach(function (t) {
+        const x = xOf(t);
+        ctx.fillStyle = '#9ca3af';
+        ctx.font = '600 10px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.fillText(t + 'ms', x, padT + plotH + 10);
+      });
+
+      // 绘制三条曲线：有效算力 (Emerald)、切换开销 (Coral)、等待延迟 (Gold, 按右轴刻度映射)
+      function plotCurve(fn, color, dashed) {
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2.2;
+        if (dashed) ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        for (let t = 0.5; t <= maxSlice; t += 0.25) {
+          const val = fn(t);
+          const x = xOf(t);
+          const y = yPct(Math.max(0, Math.min(100, val)));
+          if (t === 0.5) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      plotCurve(function (t) { return calcM44Metrics(t, costUs, nProcs).effPct; }, '#4ade80', false);
+      plotCurve(function (t) { return calcM44Metrics(t, costUs, nProcs).ovhPct; }, '#ff6b6b', false);
+      plotCurve(function (t) { return (calcM44Metrics(t, costUs, nProcs).waitLatMs / waitAxisMax) * 100; }, '#f0b429', true);
+
+      // 20% 切换风暴警戒线
+      const y20 = yPct(20);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 107, 107, 0.45)';
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(padL, y20);
+      ctx.lineTo(padL + plotW, y20);
+      ctx.stroke();
+      ctx.fillStyle = '#ff6b6b';
+      ctx.font = '600 9.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'right';
+      ctx.fillText('20% 切换风暴红线', padL + plotW - 6, y20 - 8);
+      ctx.restore();
+
+      // 当前工作点竖线与高亮点
+      const cx = xOf(curSlice);
+      const curM = calcM44Metrics(curSlice, costUs, nProcs);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(88, 196, 221, 0.85)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(cx, padT);
+      ctx.lineTo(cx, padT + plotH);
+      ctx.stroke();
+
+      [
+        { y: yPct(curM.effPct), c: '#4ade80' },
+        { y: yPct(curM.ovhPct), c: '#ff6b6b' },
+        { y: yPct(Math.min(100, (curM.waitLatMs / waitAxisMax) * 100)), c: '#f0b429' }
+      ].forEach(function (pt) {
+        ctx.beginPath();
+        ctx.arc(cx, pt.y, 4.5, 0, Math.PI * 2);
+        ctx.fillStyle = pt.c;
+        ctx.fill();
+        ctx.strokeStyle = '#0d1117';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      });
+      ctx.restore();
+
+      // 顶部图例
+      ctx.font = '700 10.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#4ade80';
+      ctx.fillText('━ 有效算力 %', padL, 14);
+      ctx.fillStyle = '#ff6b6b';
+      ctx.fillText('━ 切换开销 %', padL + 104, 14);
+      ctx.fillStyle = '#f0b429';
+      ctx.fillText('╌ 轮询延迟 (右轴)', padL + 208, 14);
+    }
+
+    // =========================================================================
+    // MODULE 4.5 Part A: 离线 CLI 模拟器
+    // =========================================================================
+    const cliPresets = {
+      expA: {
+        out: [
+          '$ taskset -c 0 ./sched 1 100 1',
+          'estimating workload for one millisecond',
+          'end estimation',
+          '0\t1\t1',
+          '0\t2\t2',
+          '0\t3\t3',
+          '...',
+          '0\t98\t98',
+          '0\t99\t99',
+          '0\t100\t100'
+        ].join('\n'),
+        exp: '💡 解读（实验 4-A）：单个进程在较空闲的逻辑 CPU 上运行。每个采样点对应约 1ms 工作量，实测时刻会有波动。'
+      },
+      expB: {
+        out: [
+          '$ taskset -c 0 ./sched 2 100 1 | sort -nk2',
+          'estimating workload for one millisecond',
+          'end estimation',
+          '1\t1\t1',
+          '1\t6\t6',
+          '0\t7\t1',
+          '0\t14\t8',
+          '...',
+          '0\t194\t100',
+          '1\t199\t100'
+        ].join('\n'),
+        exp: '💡 解读（实验 4-B）：两个进程共享一个逻辑 CPU，本例共用约 200ms。各进程先采样、再输出；这里按第二列的毫秒数排序，便于比较。'
+      },
+      expC: {
+        out: [
+          '$ taskset -c 0 ./sched 4 100 1 | sort -nk2',
+          'estimating workload for one millisecond',
+          'end estimation',
+          '3\t1\t1',
+          '2\t9\t1',
+          '1\t18\t1',
+          '0\t24\t1',
+          '...',
+          '3\t375\t100',
+          '0\t398\t100'
+        ].join('\n'),
+        exp: '💡 解读（实验 4-C）：按采样时刻排序后，可以看到四个进程分时推进；本例最后一个采样点接近 400ms。'
+      },
+      cpuinfo: {
+        out: [
+          '$ grep -c processor /proc/cpuinfo',
+          '8'
+        ].join('\n'),
+        exp: '💡 解读：原书实验机（Ryzen 1800X 关闭超线程）识别出 8 个逻辑 CPU，因此必须用 taskset -c 0 限定单核观测。'
+      }
+    };
+
+    function runCliCmd(key) {
+      const d = cliPresets[key];
+      document.getElementById('cli-output').textContent = d.out;
+      document.getElementById('cli-explain').textContent = d.exp;
+    }
+
+    // =========================================================================
+    // MODULE 4.5 Part B: 安全代码库（字符串数组 + .textContent）
+    // =========================================================================
+    const codeRepo = {
+      sched_c: [
+        '/* sched.c：根据原书第 4 章调度实验改编 */',
+        '/* 编译：cc -o sched sched.c */',
+        '/* 运行：taskset -c 0 ./sched 4 100 1 > 1core-4process.txt */',
+        '#include <sys/types.h>',
+        '#include <sys/wait.h>',
+        '#include <time.h>',
+        '#include <unistd.h>',
+        '#include <stdio.h>',
+        '#include <stdlib.h>',
+        '#include <err.h>',
+        '',
+        '#include <limits.h>',
+        '#include <errno.h>',
+        '',
+        '#define NLOOP_FOR_ESTIMATION 100000000ULL',
+        '#define NSECS_PER_MSEC       1000000LL',
+        '#define NSECS_PER_SEC        1000000000LL',
+        '',
+        'static long long diff_nsec(struct timespec before, struct timespec after) {',
+        '    return (after.tv_sec - before.tv_sec) * NSECS_PER_SEC + after.tv_nsec - before.tv_nsec;',
+        '}',
+        '',
+        'static void load(unsigned long long nloop) {',
+        '    /* volatile 保留计数操作，使优化编译后的负载仍然存在。 */',
+        '    for (volatile unsigned long long i = 0; i < nloop; i++) { }',
+        '}',
+        '',
+        'static unsigned long long loops_per_msec(void) {',
+        '    struct timespec before, after;',
+        '    clock_gettime(CLOCK_MONOTONIC, &before);',
+        '    load(NLOOP_FOR_ESTIMATION);',
+        '    clock_gettime(CLOCK_MONOTONIC, &after);',
+        '    long long elapsed = diff_nsec(before, after);',
+        '    if (elapsed <= 0) errx(EXIT_FAILURE, "calibration failed");',
+        '    return NLOOP_FOR_ESTIMATION * NSECS_PER_MSEC / elapsed;',
+        '}',
+        '',
+        'static int positive_arg(const char *text) {',
+        '    char *end;',
+        '    errno = 0;',
+        '    long value = strtol(text, &end, 10);',
+        '    if (errno || *end || value < 1 || value > INT_MAX)',
+        '        errx(EXIT_FAILURE, "expected a positive integer: %s", text);',
+        '    return (int)value;',
+        '}',
+        '',
+        'static void child_fn(int id, struct timespec *buf, int nrecord,',
+        '                     unsigned long long nloop_per_resol, struct timespec start) {',
+        '    for (int i = 0; i < nrecord; i++) {',
+        '        struct timespec ts;',
+        '        load(nloop_per_resol);',
+        '        clock_gettime(CLOCK_MONOTONIC, &ts);',
+        '        buf[i] = ts;',
+        '    }',
+        '    for (int i = 0; i < nrecord; i++) {',
+        '        printf("%d\\t%lld\\t%lld\\n", id,',
+        '               diff_nsec(start, buf[i]) / NSECS_PER_MSEC,',
+        '               (i + 1LL) * 100 / nrecord);',
+        '    }',
+        '    exit(EXIT_SUCCESS);',
+        '}',
+        '',
+        'int main(int argc, char *argv[]) {',
+        '    if (argc != 4) {',
+        '        fprintf(stderr, "usage: %s <nproc> <total[ms]> <resol[ms]>\\n", argv[0]);',
+        '        exit(EXIT_FAILURE);',
+        '    }',
+        '    int nproc = positive_arg(argv[1]);',
+        '    int total = positive_arg(argv[2]);',
+        '    int resol = positive_arg(argv[3]);',
+        '    if (total % resol) errx(EXIT_FAILURE, "total must be divisible by resol");',
+        '    int nrecord = total / resol;',
+        '    struct timespec *logbuf = calloc(nrecord, sizeof(struct timespec));',
+        '    if (!logbuf) err(EXIT_FAILURE, "calloc(logbuf) failed");',
+        '',
+        '    fprintf(stderr, "estimating workload for one millisecond\\n");',
+        '    unsigned long long nloop_per_resol = loops_per_msec() * resol;',
+        '    fprintf(stderr, "end estimation\\n");',
+        '',
+        '    struct timespec start;',
+        '    clock_gettime(CLOCK_MONOTONIC, &start);',
+        '    int started = 0;',
+        '    int result = EXIT_SUCCESS;',
+        '    for (; started < nproc; started++) {',
+        '        pid_t pid = fork();',
+        '        if (pid < 0) { warn("fork"); result = EXIT_FAILURE; break; }',
+        '        if (pid == 0) child_fn(started, logbuf, nrecord, nloop_per_resol, start);',
+        '    }',
+        '    for (int i = 0; i < started; i++) {',
+        '        int status;',
+        '        pid_t child;',
+        '        do { child = wait(&status); } while (child < 0 && errno == EINTR);',
+        '        if (child < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0)',
+        '            result = EXIT_FAILURE;',
+        '    }',
+        '    free(logbuf);',
+        '    return result;',
+        '}'
+      ].join('\n'),
+      run_exp4_sh: [
+        '#!/bin/bash',
+        '# run_exp4.sh - 一键编译并复现原书实验 4-A / 4-B / 4-C',
+        '# 与 sched.c 放在同一目录，然后运行 bash run_exp4.sh。',
+        'set -eu',
+        'cc -O2 -o sched sched.c',
+        '',
+        '# 选择当前进程允许运行的第一个逻辑 CPU（例如 2-5 中的 2）。',
+        'allowed=$(awk \'/^Cpus_allowed_list:/ {print $2}\' /proc/self/status)',
+        'cpu=${allowed%%[,-]*}',
+        'echo "实验绑定逻辑 CPU $cpu"',
+        'for n in 1 2 4; do',
+        '    log="1core-${n}process.txt"',
+        '    taskset -c "$cpu" ./sched "$n" 100 1 > "$log"',
+        '    awk \'$2 > last {last=$2} END {print FILENAME, "最后采样时间:", last, "ms"}\' "$log"',
+        'done'
+      ].join('\n'),
+      ctx_glitch_c: [
+        '/* ctx_glitch_demo.c - 观察 foo() 和 bar() 各自的墙钟耗时（包含等待） */',
+        '/* 编译：cc -o ctx_glitch ctx_glitch_demo.c */',
+        '/* 对比：单跑 taskset -c 0 ./ctx_glitch  vs  有其他计算进程绑定同一核时运行 */',
+        '#include <time.h>',
+        '#include <stdio.h>',
+        '',
+        '#define NSECS_PER_SEC 1000000000UL',
+        '',
+        'static inline long diff_us(struct timespec a, struct timespec b) {',
+        '    return ((b.tv_sec - a.tv_sec) * NSECS_PER_SEC + (b.tv_nsec - a.tv_nsec)) / 1000;',
+        '}',
+        '',
+        'static void foo(void) {',
+        '    for (volatile long i = 0; i < 2000000; i++) ;',
+        '}',
+        '',
+        'static void bar(void) {',
+        '    for (volatile long i = 0; i < 1000000; i++) ;',
+        '}',
+        '',
+        'int main(void) {',
+        '    struct timespec t0, t1, t2;',
+        '    for (int round = 1; round <= 10; round++) {',
+        '        clock_gettime(CLOCK_MONOTONIC, &t0);',
+        '        foo();',
+        '        clock_gettime(CLOCK_MONOTONIC, &t1);',
+        '        /* 两个区间都可能包含等待；仅凭耗时无法确定切换发生的位置 */',
+        '        bar();',
+        '        clock_gettime(CLOCK_MONOTONIC, &t2);',
+        '        printf("round %2d | foo: %5ld us | bar: %5ld us | total: %5ld us\\n",',
+        '               round, diff_us(t0, t1), diff_us(t1, t2), diff_us(t0, t2));',
+        '    }',
+        '    return 0;',
+        '}'
+      ].join('\n')
+    };
+
+    let currentCodeKey = 'sched_c';
+
+    function switchCodeTab(key) {
+      currentCodeKey = key;
+      ['sched_c', 'run_exp4_sh', 'ctx_glitch_c'].forEach(function (k) {
+        const el = document.getElementById('code-tab-' + k);
+        if (k === key) {
+          el.className = 'code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition';
+        } else {
+          el.className = 'px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200';
+        }
+      });
+      document.getElementById('code-display').textContent = codeRepo[key];
+    }
+
+    let copyFeedbackTimer;
+
+    function copyCurrentCode() {
+      const text = codeRepo[currentCodeKey];
+      const btn = document.getElementById('copy-code-btn');
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      let copied = false;
+      try {
+        ta.select();
+        copied = document.execCommand('copy');
+      } catch {
+        copied = false;
+      } finally {
+        document.body.removeChild(ta);
+      }
+      if (copied) {
+        btn.textContent = '✅ 已复制到剪贴板';
+        btn.className = 'rounded-lg border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-semibold text-accentEmerald transition';
+      } else {
+        btn.textContent = '⚠️ 请手动选择复制';
+        btn.className = 'rounded-lg border border-accentGold/50 bg-accentGold/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentGold transition';
+      }
+      clearTimeout(copyFeedbackTimer);
+      copyFeedbackTimer = setTimeout(function () {
+        btn.textContent = '📋 一键复制代码';
+        btn.className = 'rounded-lg border border-accentCyan/40 bg-accentCyan/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/20';
+      }, 2000);
+    }
+
+    // =========================================================================
+    // MODULE 4.5 Part C: 5 题互动测验
+    // =========================================================================
+    const quizData = [
+      {
+        q: '1. 在单个逻辑 CPU 上同时运行 4 个纯 CPU 消耗进程（各需 100ms 算力），关于图表②进度曲线的正确描述是？',
+        options: [
+          'A. 4 个进程并行推进，全部在 100ms 时同时完工',
+          'B. 进度曲线呈锯齿阶梯状上升，单进程全程平均推进速率是独自运行时的 1/4，全部完工约需 400ms',
+          'C. 进程 0 跑完 100ms 后才轮到进程 1，以此类推',
+          'D. 4 个进程总耗时会缩短到 25ms'
+        ],
+        ans: 1,
+        exp: '单核任意时刻只能跑 1 个进程，4 个进程按时间片轮流推进，拿到 CPU 时前进、等待时停滞，呈现锯齿阶梯且总耗时放大为约 400ms。'
+      },
+      {
+        q: '2. 实验 4-A 至 4-C 用 taskset -c 0 ./sched ... 启动程序，目的是什么？',
+        options: [
+          'A. 为了把 sched 进程的优先级设为最高',
+          'B. 为了关闭 Linux 的虚拟内存功能',
+          'C. 将进程限定在单个逻辑 CPU（CPU 0）上，排除多核负载均衡跨核迁移对实验的干扰',
+          'D. 因为 sched.c 只能在 0 号核心上编译'
+        ],
+        ans: 2,
+        exp: '实验进程及其子进程只在 CPU 0 上运行，这样就能观察多个进程如何分享同一个逻辑 CPU。'
+      },
+      {
+        q: '3. 线上排查时发现同一段代码中紧挨着的 foo() 与 bar() 之间偶尔出现 15ms 异常延迟，本章演示了哪种可能原因？',
+        options: [
+          'A. C 语言编译器随机插入了 15ms 的 sleep()',
+          'B. foo() 执行完时恰好耗尽时间片，触发了上下文切换，CPU 先去执行了其他就绪进程再切回来跑 bar()',
+          'C. CPU 主频在两行代码之间突然降为 0',
+          'D. 只要代码写在一起就不可能出现延迟，一定是时钟坏了'
+        ],
+        ans: 1,
+        exp: 'foo() 返回后，CPU 可能先运行其他就绪进程。等当前进程恢复执行时，才轮到 bar()。'
+      },
+      {
+        q: '4. 在本章 sched.c 中，loops_per_msec() 函数的核心作用是什么？',
+        options: [
+          'A. 统计当前系统上正在运行的进程总数',
+          'B. 用 CLOCK_MONOTONIC 测量一批计数循环，估算约 1ms 对应的工作量',
+          'C. 强制触发内核的 OOM Killer',
+          'D. 向父进程发送 SIGINT 信号'
+        ],
+        ans: 1,
+        exp: '不同机器 CPU 性能不同，loops_per_msec() 先测量一批循环的耗时，再估算约 1ms 对应多少次循环。'
+      },
+      {
+        q: '5. 既然时间片越短看起来越像“同时运行”，为什么 Linux 不把时间片设成极短（如 0.05ms）？',
+        options: [
+          'A. 因为硬件时钟芯片不支持小于 10ms 的计时',
+          'B. 因为上下文切换本身有保存与恢复执行状态的开销，还可能影响缓存命中率，时间片过短会导致切换开销吞噬大量有效算力',
+          'C. 因为时间片越短，单个进程的总耗时越短',
+          'D. 因为 Linux 调度器不支持小于 1 秒的时间片'
+        ],
+        ans: 1,
+        exp: '时间片过短会引发“切换风暴”，CPU 用于任务交接的时间占比随之上升，有效算力占比暴跌；因此需要在吞吐与响应间取黄金平衡。'
+      }
+    ];
+
+    const quizAnswered = {};
+
+    function renderQuiz() {
+      const container = document.getElementById('quiz-container');
+      container.innerHTML = '';
+      quizData.forEach(function (item, qIdx) {
+        const card = document.createElement('div');
+        card.className = 'rounded-xl border border-borderDark bg-cardDark p-4';
+
+        const qTitle = document.createElement('div');
+        qTitle.className = 'mb-3 text-sm font-semibold text-white';
+        qTitle.textContent = item.q;
+        card.appendChild(qTitle);
+
+        const optsWrap = document.createElement('div');
+        optsWrap.className = 'space-y-2';
+
+        const fb = document.createElement('div');
+        fb.className = 'mt-3 hidden rounded-lg border p-3 text-xs leading-relaxed';
+
+        item.options.forEach(function (optText, oIdx) {
+          const btn = document.createElement('button');
+          btn.className = 'w-full rounded-lg border border-borderDark bg-panelDark px-3.5 py-2.5 text-left text-xs text-gray-300 transition hover:border-accentCyan/60 hover:text-white';
+          btn.textContent = optText;
+          btn.onclick = function () {
+            if (quizAnswered[qIdx] !== undefined) return;
+            quizAnswered[qIdx] = (oIdx === item.ans);
+
+            const siblings = optsWrap.querySelectorAll('button');
+            siblings.forEach(function (b, bi) {
+              b.disabled = true;
+              if (bi === item.ans) {
+                b.className = 'w-full rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentEmerald';
+              } else if (bi === oIdx && oIdx !== item.ans) {
+                b.className = 'w-full rounded-lg border border-accentCoral bg-accentCoral/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentCoral';
+              } else {
+                b.className = 'w-full rounded-lg border border-borderDark/60 bg-panelDark/50 px-3.5 py-2.5 text-left text-xs text-gray-500';
+              }
+            });
+
+            fb.classList.remove('hidden');
+            if (oIdx === item.ans) {
+              fb.className = 'mt-3 rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-3 text-xs leading-relaxed text-emerald-200';
+              fb.textContent = '✅ 回答正确！' + item.exp;
+            } else {
+              fb.className = 'mt-3 rounded-lg border border-accentCoral/40 bg-accentCoral/10 p-3 text-xs leading-relaxed text-red-200';
+              fb.textContent = '❌ 回答有误。解析：' + item.exp;
+            }
+
+            const score = Object.values(quizAnswered).filter(Boolean).length;
+            const scoreBadge = document.getElementById('quiz-score-badge');
+            scoreBadge.textContent = '得分: ' + score + ' / ' + quizData.length;
+            if (score === quizData.length) {
+              scoreBadge.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3.5 py-1 font-mono text-xs font-bold text-accentEmerald';
+            }
+          };
+          optsWrap.appendChild(btn);
+        });
+
+        card.appendChild(optsWrap);
+        card.appendChild(fb);
+        container.appendChild(card);
+      });
+    }
+
+    // =========================================================================
+    // 主动画循环与全量初始化
+    // =========================================================================
+    let previousFrame;
+    function mainLoop(now) {
+      const elapsed = previousFrame === undefined ? 0 : Math.min(now - previousFrame, 100);
+      previousFrame = now;
+      if (m41Playing) {
+        // 各实验使用相同的慢放速度：每秒播放 40 ms 模拟时间。
+        m41Time = Math.min(m41Schedule.length, m41Time + elapsed * 0.04);
+        if (m41Time === m41Schedule.length) {
+          m41Playing = false;
+          document.getElementById('m41-play-btn').textContent = '▶ 重新播放';
+        }
+        updateM41Readouts();
+        drawCanvas41A();
+        drawCanvas41B();
+      }
+
+      // 4.2 核绑定动画
+      m42Tick = (m42Tick + 1) % 10000;
+      if (m42Tick % 3 === 0) {
+        drawCanvas42();
+      }
+
+      // 4.3 切换红色脉冲
+      m43Pulse = (m43Pulse + 1) % 10000;
+      if (m43Mode === 'real' && m43Neighbors > 0 && m43Pulse % 3 === 0) {
+        drawCanvas43();
+      }
+
+      requestAnimationFrame(mainLoop);
+    }
+
+    function redrawAllCanvases() {
+      drawCanvas41A();
+      drawCanvas41B();
+      drawCanvas42();
+      drawCanvas43();
+      updateM44();
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+      setM41N(1);
+      setM42Mode('unbound');
+      setM43Mode('myth');
+      updateM44();
+      runCliCmd('expA');
+      switchCodeTab('sched_c');
+      renderQuiz();
+      redrawAllCanvases();
+      requestAnimationFrame(mainLoop);
+
+      window.addEventListener('resize', function () {
+        redrawAllCanvases();
+      });
+    });
+  </script>
+</body>
+</html>

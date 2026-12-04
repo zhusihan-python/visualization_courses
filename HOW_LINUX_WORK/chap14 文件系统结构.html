@@ -1,0 +1,1995 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>L14：文件系统结构、元数据与设备文件 | How Linux Works 可视化互动课程</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            bgDark: '#0d1117',
+            cardDark: '#141b26',
+            panelDark: '#0f1622',
+            termDark: '#070a0f',
+            borderDark: '#233044',
+            accentCyan: '#58c4dd',
+            accentGold: '#f0b429',
+            accentEmerald: '#4ade80',
+            accentCoral: '#ff6b6b',
+            accentViolet: '#c084fc'
+          },
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+            mono: ['JetBrains Mono', 'Fira Code', 'Consolas', 'ui-monospace', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      background-color: #0d1117;
+      color: #c9d1d9;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    }
+    /* 自定义 8px 暗色细滚动条 */
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0d1117;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #233044;
+      border-radius: 4px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #334663;
+    }
+    .glow-cyan { box-shadow: 0 0 18px rgba(88, 196, 221, 0.16); }
+    .glow-gold { box-shadow: 0 0 18px rgba(240, 180, 41, 0.16); }
+    .glow-emerald { box-shadow: 0 0 18px rgba(74, 222, 128, 0.18); }
+    .glow-violet { box-shadow: 0 0 18px rgba(192, 132, 252, 0.16); }
+    .glow-coral { box-shadow: 0 0 18px rgba(255, 107, 107, 0.18); }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.25); }
+    }
+    .pulse-dot {
+      animation: pulseDot 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    }
+    canvas {
+      min-width: 800px;
+      display: block;
+      width: 100%;
+    }
+    .tab-btn-active {
+      background-color: rgba(88, 196, 221, 0.16);
+      border-color: #58c4dd;
+      color: #58c4dd;
+    }
+    .code-tab-active {
+      background-color: #141b26;
+      color: #58c4dd;
+      border-bottom: 2px solid #58c4dd;
+    }
+    input[type="range"] {
+      accent-color: #c084fc;
+    }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-accentCyan/30 selection:text-white">
+
+  <!-- ===================================================================== -->
+  <!-- 1. 吸顶导航栏 (Sticky Header)                                          -->
+  <!-- ===================================================================== -->
+  <header class="sticky top-0 z-50 border-b border-borderDark bg-bgDark/90 backdrop-blur-md">
+    <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+      <div class="flex items-center gap-3">
+        <span class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-2.5 py-0.5 font-mono text-xs font-bold tracking-wider text-accentCyan">
+          L14
+        </span>
+        <span class="text-sm font-bold text-white sm:text-base">
+          文件系统结构、元数据与设备文件
+        </span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 sm:gap-4">
+        <nav class="hidden items-center gap-3 text-xs font-medium text-gray-400 md:flex">
+          <a href="#sec-14-1" class="transition hover:text-accentCyan">14.1 文件系统</a>
+          <a href="#sec-14-2" class="transition hover:text-accentCyan">14.2 元数据与配额</a>
+          <a href="#sec-14-3" class="transition hover:text-accentCyan">14.3 字符设备</a>
+          <a href="#sec-14-4" class="transition hover:text-accentCyan">14.4 块设备透视</a>
+          <a href="#sec-14-5" class="transition hover:text-accentCyan">14.5 实战测验</a>
+        </nav>
+        <div id="header-mission-pill" class="flex items-center gap-1.5 rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold transition-all duration-300">
+          <span id="header-mission-dot" class="h-2 w-2 rounded-full bg-accentGold"></span>
+          <span id="header-mission-text">实验任务: 0 / 3</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ===================================================================== -->
+  <!-- 2. 首屏概览区 (Hero Section)                                           -->
+  <!-- ===================================================================== -->
+  <section class="relative overflow-hidden border-b border-borderDark bg-gradient-to-b from-[#111927] via-bgDark to-bgDark">
+    <!-- 2 个低透明度径向模糊光斑 -->
+    <div class="pointer-events-none absolute -left-24 -top-24 h-80 w-80 rounded-full bg-accentViolet/10 blur-3xl"></div>
+    <div class="pointer-events-none absolute -right-24 top-10 h-80 w-80 rounded-full bg-accentEmerald/10 blur-3xl"></div>
+
+    <div class="relative mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16">
+      <div class="mb-4 inline-flex items-center gap-2 rounded-full border border-borderDark bg-cardDark/80 px-3.5 py-1.5 font-mono text-xs text-accentViolet">
+        <span class="pulse-dot h-2 w-2 rounded-full bg-accentViolet"></span>
+        <span>第五篇 · 文件系统与外部存储器 · 第 1 讲（原书 7.1 ~ 7.3 &amp; 7.9 ~ 7.11 节）</span>
+      </div>
+
+      <h1 class="mb-4 text-3xl font-extrabold tracking-tight text-white sm:text-4xl lg:text-5xl">
+        文件系统结构、元数据与设备文件
+        <span class="mt-2 block bg-gradient-to-r from-accentCyan via-accentViolet to-accentEmerald bg-clip-text text-xl font-bold text-transparent sm:text-2xl lg:text-3xl">
+          —— 剥开树状目录的外衣，直击磁盘原生字节
+        </span>
+      </h1>
+      <p class="mb-8 max-w-3xl text-sm leading-relaxed text-gray-300 sm:text-base">
+        第四篇我们见证了内存与外存之间靠 Page Cache 提速的魔法。但外部存储器本质上只是一块巨大的原始字节数组——Linux 如何用<strong>文件系统</strong>为我们构建出直观的树状目录？为什么原书实验中，10 万个空目录占用了约 393 MiB？而在“万物皆文件”的哲学下，我们甚至能向有写权限的终端 <span class="font-mono text-accentCyan">/dev/pts/10</span> 写字，或直接用 <span class="font-mono text-accentGold">dd</span> 修改临时 ext4 镜像中的文件内容！
+      </p>
+
+      <!-- 4 张 KPI 黄金胶囊卡片 -->
+      <div class="mb-8 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="glow-gold rounded-xl border border-accentGold/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentGold">Unified Syscall API</div>
+          <div class="text-lg font-bold text-white">open / read / write / ioctl</div>
+          <p class="mt-1 text-xs text-gray-400">无论底层是 ext4、XFS 还是 Btrfs，进程都可通过同一套接口打开、读写普通文件</p>
+        </div>
+        <div class="glow-violet rounded-xl border border-accentViolet/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentViolet">Metadata Overhead</div>
+          <div class="text-lg font-bold text-white">10 万空目录 → 约 +393 MiB</div>
+          <p class="mt-1 text-xs text-gray-400">原书实验中，目录自身的存储开销也体现在 df 已用空间里</p>
+        </div>
+        <div class="glow-cyan rounded-xl border border-accentCyan/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentCyan">Everything Is a File</div>
+          <div class="text-lg font-bold text-white">/dev 字符(c) &amp; 块(b)设备</div>
+          <p class="mt-1 text-xs text-gray-400">终端按字符流传输，磁盘支持按偏移读写；设备权限决定谁能访问</p>
+        </div>
+        <div class="glow-coral rounded-xl border border-accentCoral/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentCoral">Critical Safety Rule</div>
+          <div class="text-lg font-bold text-white">严禁挂载态直改块设备</div>
+          <p class="mt-1 text-xs text-gray-400">绕过已挂载的文件系统直写底层设备，可能读到旧内容，甚至造成数据损坏</p>
+        </div>
+      </div>
+
+      <!-- 5 步快速导航条 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark/90 p-3">
+        <div class="mb-2 flex items-center justify-between px-1">
+          <span class="font-mono text-xs text-gray-400">本讲探索路线（点击直达对应实验模块）</span>
+          <span class="font-mono text-xs text-accentCyan">4 个高分屏画布 · 3 项自动通关任务</span>
+        </div>
+        <div class="grid grid-cols-2 gap-2 sm:grid-cols-5">
+          <a href="#sec-14-1" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCyan/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCyan/15 font-mono font-bold text-accentCyan">1</span>
+            <span class="truncate text-gray-200 group-hover:text-white">文件系统与 VFS</span>
+          </a>
+          <a href="#sec-14-2" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentViolet/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentViolet/15 font-mono font-bold text-accentViolet">2</span>
+            <span class="truncate text-gray-200 group-hover:text-white">元数据与配额</span>
+          </a>
+          <a href="#sec-14-3" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentGold/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentGold/15 font-mono font-bold text-accentGold">3</span>
+            <span class="truncate text-gray-200 group-hover:text-white">字符设备与终端</span>
+          </a>
+          <a href="#sec-14-4" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCoral/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCoral/15 font-mono font-bold text-accentCoral">4</span>
+            <span class="truncate text-gray-200 group-hover:text-white">块设备直改字节</span>
+          </a>
+          <a href="#sec-14-5" class="col-span-2 group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentEmerald/60 sm:col-span-1">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentEmerald/15 font-mono font-bold text-accentEmerald">5</span>
+            <span class="truncate text-gray-200 group-hover:text-white">CLI 源码与测验</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- 主体实验模块容器                                                        -->
+  <!-- ===================================================================== -->
+  <main class="mx-auto max-w-6xl space-y-10 px-4 py-10 sm:px-6">
+
+    <!-- =================================================================== -->
+    <!-- Module 14.1: 为什么需要文件系统？—— 从手动记偏移到树状目录与统一接口   -->
+    <!-- =================================================================== -->
+    <section id="sec-14-1" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentCyan/15 px-2 py-0.5 font-mono text-xs font-bold text-accentCyan">MODULE 14.1</span>
+          <span class="font-mono text-xs text-gray-400">原书 7.0 ~ 7.1 节 · 图 7-1 ~ 图 7-6</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">为什么需要文件系统？—— 从手动记偏移到树状目录与统一接口</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          外部存储器本身只懂得“把指定大小的数据写到指定偏移地址”。如果没有文件系统，每次存文档你都要拿小本本手记起止位置和空闲区。切换下方 3 种视图，见证文件系统如何一步步解放人类！
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Canvas 3 模式对比 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap gap-2">
+            <button id="m141-mode-nofs" onclick="setM141Mode('nofs')" class="rounded-lg border border-accentCoral bg-accentCoral/15 px-3 py-2 text-xs font-bold text-accentCoral transition">
+              ❌ 无文件系统（图 7-1/7-2）
+            </button>
+            <button id="m141-mode-simple" onclick="setM141Mode('simple')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentCyan/60">
+              📋 简单文件系统（图 7-3/7-4）
+            </button>
+            <button id="m141-mode-tree" onclick="setM141Mode('tree')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentViolet/60">
+              🌳 Linux 树状目录（图 7-5）
+            </button>
+          </div>
+          <button id="m141-action-btn" onclick="runM141Action()" class="rounded-lg border border-accentCoral/60 bg-accentCoral/20 px-3.5 py-2 font-mono text-xs font-bold text-white shadow transition hover:bg-accentCoral/30 active:scale-95">
+            💥 尝试保存 25GB 新文件（手记偏移出错）
+          </button>
+        </div>
+
+        <!-- Canvas #1 -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-14-1" class="h-[320px]"></canvas>
+        </div>
+
+        <div id="m141-desc-bar" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300"></div>
+      </div>
+
+      <!-- Part B: VFS 统一系统调用接口路由卡片（图 7-6） -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part B · VFS 统一系统调用接口路由（图 7-6：ext4 / XFS / Btrfs 共存）</h3>
+            <p class="text-xs text-gray-400">点击选择下方任意一种底层文件系统，观察同一套文件访问接口如何分派到不同文件系统。</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button id="m141-fs-ext4" onclick="selectM141Fs('ext4')" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-1.5 font-mono text-xs font-bold transition">ext4 (外存 A)</button>
+            <button id="m141-fs-xfs" onclick="selectM141Fs('xfs')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentViolet">XFS (外存 B)</button>
+            <button id="m141-fs-btrfs" onclick="selectM141Fs('btrfs')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentEmerald">Btrfs (外存 C)</button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 gap-3 md:grid-cols-12 font-mono text-xs">
+          <!-- 左：用户进程 + 统一系统调用 -->
+          <div class="rounded-xl border border-accentCyan/40 bg-cardDark p-3.5 md:col-span-4">
+            <div class="mb-1.5 text-[11px] font-bold text-accentCyan">1. 用户进程（无关编程语言）</div>
+            <div class="rounded bg-termDark p-2.5 text-[11px] leading-relaxed text-accentGold">
+              creat() / unlink()<br />
+              open() / close()<br />
+              read() / write() / lseek()<br />
+              ioctl() <span class="text-gray-500">/* 特殊操作 */</span>
+            </div>
+          </div>
+
+          <!-- 中：VFS 通用处理层 -->
+          <div class="flex flex-col justify-center rounded-xl border border-accentViolet/40 bg-accentViolet/10 p-3.5 md:col-span-4">
+            <div class="mb-1 text-[11px] font-bold text-accentViolet">2. 内核通用处理层 (VFS)</div>
+            <p class="font-sans text-xs leading-relaxed text-gray-200">
+              判断目标文件位于哪个文件系统，再自动分发给对应的专属处理模块 → 屏蔽底层磁盘格式差异！
+            </p>
+          </div>
+
+          <!-- 右：选中底层 FS 专属处理 -->
+          <div id="m141-fs-detail" class="rounded-xl border border-accentEmerald/40 bg-accentEmerald/10 p-3.5 md:col-span-4"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 14.2: 数据、元数据膨胀与磁盘配额（Quota）防爆盘                  -->
+    <!-- =================================================================== -->
+    <section id="sec-14-2" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentViolet/15 px-2 py-0.5 font-mono text-xs font-bold text-accentViolet">MODULE 14.2</span>
+          <span class="font-mono text-xs text-gray-400">原书 7.2 ~ 7.3 节 · 10 万空目录实验 &amp; 图 7-7 / 7-8</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">数据、元数据膨胀与磁盘配额（Quota）防爆盘</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          文件系统不仅存用户数据，还存海量<strong>元数据（Metadata）</strong>。拖动滑块复刻原书创建 10 万个空目录的实验（中间值按比例估算）：没有新增普通文件内容，<span class="font-mono text-accentViolet">df</span> 的已用空间却增加了约 393 MiB！
+        </p>
+      </div>
+
+      <!-- Part A: 10 万空目录元数据膨胀实验室 (Canvas #2 + df 实时输出) -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-3">
+            <label for="m142-dir-slider" class="font-mono text-xs text-gray-300">创建空目录数量:</label>
+            <input id="m142-dir-slider" type="range" min="0" max="100000" step="10000" value="0" oninput="setM142Dirs(this.value)" class="w-36 sm:w-48 cursor-pointer" />
+            <span id="m142-dir-val" class="w-24 text-right font-mono text-xs font-bold text-accentViolet">0 个</span>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button onclick="setM142Dirs(0)" class="rounded border border-borderDark bg-cardDark px-2.5 py-1 font-mono text-xs text-gray-300 hover:border-accentCyan">0 (初始)</button>
+            <button onclick="setM142Dirs(10000)" class="rounded border border-borderDark bg-cardDark px-2.5 py-1 font-mono text-xs text-gray-300 hover:border-accentViolet">1 万个</button>
+            <button onclick="setM142Dirs(50000)" class="rounded border border-borderDark bg-cardDark px-2.5 py-1 font-mono text-xs text-gray-300 hover:border-accentViolet">5 万个</button>
+            <button onclick="setM142Dirs(100000)" class="rounded border border-accentViolet/60 bg-accentViolet/15 px-2.5 py-1 font-mono text-xs font-bold text-accentViolet hover:bg-accentViolet/25">10 万个 (原书实测!)</button>
+          </div>
+        </div>
+
+        <!-- Canvas #2 -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-14-2" class="h-[250px]"></canvas>
+        </div>
+
+        <!-- 模拟 df 输出 + Btrfs 工程注记 -->
+        <div class="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-12">
+          <div class="rounded-xl border border-borderDark bg-termDark p-3.5 font-mono text-xs lg:col-span-7">
+            <div class="mb-1.5 flex items-center justify-between text-gray-500">
+              <span>$ df /mnt  (单位：1K-blocks)</span>
+              <span id="m142-df-delta" class="text-accentViolet">已用空间增量: +0 KiB</span>
+            </div>
+            <pre id="m142-df-out" class="overflow-x-auto leading-relaxed text-gray-200"></pre>
+          </div>
+          <div class="rounded-xl border border-accentGold/35 bg-accentGold/5 p-3.5 text-xs leading-relaxed text-gray-300 lg:col-span-5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">Btrfs 的空间统计（原书 7.2 节注）</div>
+            <p>
+              <span class="font-mono text-white">df</span> 报告整个文件系统的空间使用情况。要看 <strong>Btrfs</strong> 为数据和元数据分别分配了多少空间，可运行 <span class="font-mono font-bold text-accentGold">btrfs filesystem usage /mnt</span>（替换为实际挂载点）。
+            </p>
+          </div>
+        </div>
+
+        <!-- 元数据四大分类微卡片 -->
+        <div class="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          <div class="rounded-lg border border-accentViolet/30 bg-cardDark p-2.5">
+            <div class="font-mono text-[11px] font-bold text-accentViolet">① 名称 / 位置 / 大小</div>
+            <p class="mt-0.5 text-[11px] text-gray-400">以 ext4 为例，目录项将名称映射到 inode 编号，inode 记录大小和数据块位置</p>
+          </div>
+          <div class="rounded-lg border border-accentViolet/30 bg-cardDark p-2.5">
+            <div class="font-mono text-[11px] font-bold text-accentViolet">② 文件种类</div>
+            <p class="mt-0.5 text-[11px] text-gray-400">区分普通文件、目录、字符设备 (c) 或块设备 (b)</p>
+          </div>
+          <div class="rounded-lg border border-accentViolet/30 bg-cardDark p-2.5">
+            <div class="font-mono text-[11px] font-bold text-accentViolet">③ 时间信息</div>
+            <p class="mt-0.5 text-[11px] text-gray-400">最后访问 (atime)、内容修改 (mtime)、状态变更 (ctime)</p>
+          </div>
+          <div class="rounded-lg border border-accentViolet/30 bg-cardDark p-2.5">
+            <div class="font-mono text-[11px] font-bold text-accentViolet">④ 权限信息</div>
+            <p class="mt-0.5 text-[11px] text-gray-400">所有者 UID/GID 与 rwx 访问控制权限位</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Part B: 故障注入诊所 —— 磁盘配额 (Quota) 防爆盘 -->
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part B · 故障注入诊所：磁盘配额（Quota）防爆盘（图 7-7 vs 图 7-8）</h3>
+            <p class="text-xs text-gray-400">本模型中，用途 A 和其他业务共享同一文件系统。观察 A 写满可分配空间与 A 先达到自身限额时，其他业务各剩多少空间。</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button id="m142-q-off" onclick="setM142Quota(false)" class="rounded-lg border border-accentCoral bg-accentCoral/15 px-3 py-1.5 font-mono text-xs font-bold text-accentCoral transition">
+              ❌ 无配额限制（图 7-7）
+            </button>
+            <button id="m142-q-on" onclick="setM142Quota(true)" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentEmerald">
+              ✅ 启用磁盘配额（图 7-8 · 限 50%）
+            </button>
+          </div>
+        </div>
+
+        <!-- 配额类型选择 + 注入按钮 -->
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-borderDark bg-cardDark p-3">
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <span class="font-mono text-gray-400">配额粒度:</span>
+            <button onclick="setQuotaType('user')" id="qt-user" class="tab-btn-active rounded border border-accentCyan px-2 py-1 font-mono text-[11px]">用户配额 (ext4/XFS)</button>
+            <button onclick="setQuotaType('dir')" id="qt-dir" class="rounded border border-borderDark bg-panelDark px-2 py-1 font-mono text-[11px] text-gray-300">目录树项目配额 (ext4/XFS)</button>
+            <button onclick="setQuotaType('subvol')" id="qt-subvol" class="rounded border border-borderDark bg-panelDark px-2 py-1 font-mono text-[11px] text-gray-300">子卷配额 (Btrfs)</button>
+          </div>
+          <div class="flex gap-2">
+            <button onclick="injectRunawayLog()" class="rounded-lg border border-accentCoral/60 bg-accentCoral/20 px-3.5 py-1.5 font-mono text-xs font-bold text-white shadow transition hover:bg-accentCoral/30 active:scale-95">
+              🔥 注入用途 A 失控写入日志
+            </button>
+            <button onclick="resetQuotaSim()" class="rounded-lg border border-borderDark bg-panelDark px-2.5 py-1.5 font-mono text-xs text-gray-400 hover:text-white">↺ 重置</button>
+          </div>
+        </div>
+
+        <!-- 可视化容量进度条 -->
+        <div class="relative mb-3 h-12 w-full overflow-hidden rounded-xl border border-borderDark bg-termDark flex">
+          <div id="quota-bar-a" class="flex h-full items-center justify-center bg-accentGold/35 border-r border-accentGold font-mono text-xs font-bold text-white transition-all duration-500" style="width: 25%;">
+            用途 A (25%)
+          </div>
+          <div id="quota-bar-free" class="flex h-full flex-1 items-center justify-center font-mono text-xs text-gray-400 transition-all duration-500">
+            可用空间 (55%)
+          </div>
+          <div id="quota-bar-other" class="flex h-full items-center justify-center bg-accentCyan/30 border-l border-accentCyan font-mono text-xs font-bold text-accentCyan transition-all duration-500" style="width: 20%;">
+            其他业务 / root (20%)
+          </div>
+          <!-- 50% 配额硬红线 -->
+          <div id="quota-limit-line" class="pointer-events-none absolute bottom-0 top-0 hidden border-r-2 border-dashed border-accentEmerald" style="left: 50%;">
+            <span class="absolute -right-1 top-0.5 translate-x-full whitespace-nowrap rounded bg-accentEmerald px-1.5 py-0.5 font-mono text-[10px] font-bold text-bgDark">配额上限 50%</span>
+          </div>
+        </div>
+
+        <div id="quota-status-box" class="rounded-lg border border-borderDark bg-termDark p-3 font-mono text-xs leading-relaxed text-gray-300">
+          // 点击「🔥 注入用途 A 失控写入日志」，对比无配额时空间耗尽与启用配额精准拦截！
+        </div>
+      </div>
+
+      <!-- 随堂实验任务 1 -->
+      <div id="mission-1-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">1</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #1：见证元数据膨胀与配额防爆盘</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请将空目录数拉到 <strong>10 万个</strong> 观测 <span class="font-mono text-accentViolet">df</span> 的 Used 从 61,104 升至 463,180 KiB，并分别在<strong>无配额</strong>与<strong>启用配额</strong>下各注入一次失控日志写入！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m1-step-a" class="text-gray-400">○ ① 创建 10 万空目录观测元数据膨胀</span>
+              <span id="m1-step-b" class="text-gray-400">○ ② 无配额下写满可用空间</span>
+              <span id="m1-step-c" class="text-gray-400">○ ③ 启用配额下触发精准拦截</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-1-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/3)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 14.3: 万物皆文件 —— 字符设备与跨终端写入实验室                   -->
+    <!-- =================================================================== -->
+    <section id="sec-14-3" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentGold/15 px-2 py-0.5 font-mono text-xs font-bold text-accentGold">MODULE 14.3</span>
+          <span class="font-mono text-xs text-gray-400">原书 7.9 ~ 7.10 节 · /dev 字符设备与 /dev/pts 实验</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">万物皆文件 —— 字符设备与跨终端写入实验室</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          Linux 把终端、磁盘等设备呈现为 <span class="font-mono text-accentCyan">/dev</span> 下的设备文件，同样用 <span class="font-mono text-accentGold">open / read / write / ioctl</span> 操作。亲手拆解 <span class="font-mono text-white">ls -l /dev</span> 的秘密，并体验向有写权限的终端输出文字！
+        </p>
+      </div>
+
+      <!-- Part A: /dev 元数据检视器 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part A · /dev 设备文件元数据检视器（点击下方字段标签高亮解析）</h3>
+          <div class="flex flex-wrap gap-1.5">
+            <button onclick="highlightDevField('type')" id="dev-f-type" class="tab-btn-active rounded border border-accentCyan px-2.5 py-1 font-mono text-xs font-bold">首字母 c / b</button>
+            <button onclick="highlightDevField('major')" id="dev-f-major" class="rounded border border-borderDark bg-cardDark px-2.5 py-1 font-mono text-xs text-gray-300 hover:border-accentGold">主设备号 (5 / 8)</button>
+            <button onclick="highlightDevField('minor')" id="dev-f-minor" class="rounded border border-borderDark bg-cardDark px-2.5 py-1 font-mono text-xs text-gray-300 hover:border-accentViolet">次设备号 (0)</button>
+          </div>
+        </div>
+
+        <div class="mb-3 overflow-x-auto rounded-lg border border-borderDark bg-termDark p-3.5 font-mono text-xs leading-loose">
+          <div class="text-gray-500">$ ls -l /dev/tty /dev/sda</div>
+          <div>
+            <span id="dev-c-char" class="rounded bg-accentCyan/25 px-1 font-bold text-accentCyan">c</span>rw-rw-rw- 1 root tty &nbsp;&nbsp;<span id="dev-c-maj" class="rounded px-1 text-accentGold">5</span>, <span id="dev-c-min" class="rounded px-1 text-accentViolet">0</span> Dec 18 11:39 <span class="font-bold text-white">/dev/tty</span> <span class="text-gray-500">← 字符设备 (终端)</span>
+          </div>
+          <div>
+            <span id="dev-b-char" class="rounded bg-accentEmerald/25 px-1 font-bold text-accentEmerald">b</span>rw-rw---- 1 root disk &nbsp;<span id="dev-b-maj" class="rounded px-1 text-accentGold">8</span>, <span id="dev-b-min" class="rounded px-1 text-accentViolet">0</span> Dec 17 09:49 <span class="font-bold text-white">/dev/sda</span> <span class="text-gray-500">← 块设备 (硬盘)</span>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 gap-3 md:grid-cols-12">
+          <div id="dev-field-explain" class="rounded-lg border border-borderDark bg-cardDark p-3 text-xs leading-relaxed text-gray-300 md:col-span-8"></div>
+          <div class="rounded-lg border border-accentCoral/50 bg-accentCoral/10 p-3 text-xs leading-relaxed text-red-100 md:col-span-4">
+            <strong class="font-mono text-accentCoral">网卡如何访问？</strong><br />
+            普通网络接口通常通过套接字收发数据，在 <span class="font-mono text-white">/sys/class/net</span> 下可查看接口信息。
+          </div>
+        </div>
+      </div>
+
+      <!-- Part B: 跨终端写入实验室 (High-DPI Canvas #3 + 双终端模拟器) -->
+      <div class="mb-5 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part B · 跨终端写入实验室（复刻原书 /dev/pts/9 → /dev/pts/10）</h3>
+            <p class="text-xs text-gray-400">交互式 shell 的标准输出通常连着当前终端。将输出重定向到另一个有写权限的终端，文字就会显示在那里。</p>
+          </div>
+          <button onclick="tryCharLseek()" class="rounded-lg border border-accentCoral/60 bg-accentCoral/15 px-3 py-1.5 font-mono text-xs font-bold text-accentCoral transition hover:bg-accentCoral/25 active:scale-95">
+            ⚡ 尝试对终端执行 lseek() 随机跳转
+          </button>
+        </div>
+
+        <!-- 输入与发送控制条 -->
+        <div class="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-borderDark bg-cardDark p-3">
+          <span class="font-mono text-xs text-accentCyan"># printf '%s\n'</span>
+          <input id="m143-msg-input" oninput="this.setCustomValidity('')" type="text" value="hello" maxlength="28" class="w-40 rounded border border-borderDark bg-termDark px-2.5 py-1.5 font-mono text-xs text-white focus:border-accentCyan focus:outline-none" />
+          <span class="font-mono text-xs text-accentGold">&gt; /dev/pts/10</span>
+          <button onclick="sendToPts10()" class="rounded-lg bg-accentCyan px-3.5 py-1.5 font-mono text-xs font-bold text-bgDark shadow transition hover:bg-cyan-300 active:scale-95">
+            ▶ 发送到终端 2 (/dev/pts/10)
+          </button>
+        </div>
+
+        <!-- Canvas #3: 内核字符设备路由动画 -->
+        <div class="mb-4 overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-14-3" class="h-[220px]"></canvas>
+        </div>
+
+        <!-- 双终端模拟器 -->
+        <div class="grid grid-cols-1 gap-3 md:grid-cols-2 font-mono text-xs">
+          <div class="rounded-xl border border-accentCyan/40 bg-termDark p-3.5">
+            <div class="mb-2 flex items-center justify-between border-b border-borderDark pb-1.5 text-[11px]">
+              <span class="font-bold text-accentCyan">终端 1 · /dev/pts/9 (PID 6417 bash)</span>
+              <span class="text-gray-500">发送方 (root)</span>
+            </div>
+            <pre id="m143-term1" class="min-h-[84px] whitespace-pre-wrap leading-relaxed text-gray-300">$ ps ax | grep bash
+ 6417 pts/9  Ss  0:00 -bash
+ 6648 pts/10 Ss  0:00 -bash
+# </pre>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/40 bg-termDark p-3.5">
+            <div class="mb-2 flex items-center justify-between border-b border-borderDark pb-1.5 text-[11px]">
+              <span class="font-bold text-accentEmerald">终端 2 · /dev/pts/10 (PID 6648 bash)</span>
+              <span class="text-gray-500">接收方 (未敲任何键)</span>
+            </div>
+            <pre id="m143-term2" class="min-h-[84px] whitespace-pre-wrap leading-relaxed text-emerald-300">$ </pre>
+          </div>
+        </div>
+      </div>
+
+      <!-- 随堂实验任务 2 -->
+      <div id="mission-2-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">2</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #2：实操跨终端写入并验证终端流式特性</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请向 <span class="font-mono text-accentGold">/dev/pts/10</span> 发送一条消息观察终端 2 凭空输出，并点击「<strong>⚡ 尝试对终端执行 lseek()</strong>」触发 <span class="font-mono text-accentCoral">ESPIPE</span> 报错！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m2-step-a" class="text-gray-400">○ ① 成功向 /dev/pts/10 跨终端写入数据</span>
+              <span id="m2-step-b" class="text-gray-400">○ ② 测试终端 lseek() 报错 (ESPIPE)</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-2-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 14.4: 块设备透视 —— 剥开 ext4 外衣，用 strings + dd 直改磁盘字节 -->
+    <!-- =================================================================== -->
+    <section id="sec-14-4" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentCoral/15 px-2 py-0.5 font-mono text-xs font-bold text-accentCoral">MODULE 14.4</span>
+          <span class="font-mono text-xs text-gray-400">原书 7.11 节 · 在临时 ext4 镜像中观察原始字节</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">块设备透视 —— 剥开 ext4 外衣，用 strings + dd 直改磁盘字节</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          块设备支持按偏移访问。这个实验用一个普通文件模拟磁盘：先创建 ext4 镜像并写入 testfile，再在未挂载的镜像中定位其内容、替换等长字节，最后通过文件名读回验证。
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Canvas 4 步剧场 + 自动播放 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap gap-2">
+            <button id="m144-s1" onclick="setM144Step(1)" class="tab-btn-active rounded-lg border border-accentCyan px-2.5 py-1.5 font-mono text-xs font-semibold transition">
+              ① mkfs.ext4
+            </button>
+            <button id="m144-s2" onclick="setM144Step(2)" class="rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentEmerald">
+              ② 写入 testfile
+            </button>
+            <button id="m144-s3" onclick="setM144Step(3)" class="rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentViolet">
+              ③ strings -t x 定位偏移
+            </button>
+            <button id="m144-s4" onclick="setM144Step(4)" class="rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentGold">
+              ④ dd 覆写并读回
+            </button>
+          </div>
+          <div class="flex gap-2">
+            <button id="m144-auto-btn" onclick="toggleM144Auto()" class="rounded-lg border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-bold text-accentEmerald transition hover:bg-accentEmerald/25">
+              ▶ 自动播放
+            </button>
+            <button id="m144-danger-btn" onclick="triggerM144Danger()" class="rounded-lg border border-accentCoral/60 bg-accentCoral/20 px-3 py-1.5 font-mono text-xs font-bold text-white shadow transition hover:bg-accentCoral/30 active:scale-95">
+              ⚡ 危险模拟：已挂载态直写 dd
+            </button>
+          </div>
+        </div>
+
+        <!-- Canvas #4 -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-14-4" class="h-[320px]"></canvas>
+        </div>
+
+        <div id="m144-desc-bar" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300"></div>
+      </div>
+
+      <!-- Part B: 3 条块设备铁律 + 5 大合法直访块设备场景 -->
+      <div class="mb-5 grid grid-cols-1 gap-4 md:grid-cols-12">
+        <div class="rounded-xl border border-accentCoral/40 bg-accentCoral/5 p-4 md:col-span-6">
+          <div class="mb-2 font-mono text-xs font-bold text-accentCoral">🚨 原书 7.11 节：直接操作块设备的 3 条安全铁律</div>
+          <ul class="space-y-1.5 text-xs leading-relaxed text-gray-300">
+            <li>• <strong class="text-white">偏移跟随文件分配：</strong>即使使用同一版本的 ext4，重新创建文件也可能改变它的数据位置。先确认目标文件对应的数据块。</li>
+            <li>• <strong class="text-white">只用临时镜像：</strong>配套脚本每次新建一个空镜像，在其中替换等长的测试文本。</li>
+            <li>• <strong class="text-accentCoral">保持未挂载：</strong>已挂载时绕过文件系统写入，可能与缓存和后台写回冲突。即使写入返回成功，也可能造成数据损坏。</li>
+          </ul>
+        </div>
+        <div class="rounded-xl border border-accentCyan/35 bg-panelDark p-4 md:col-span-6">
+          <div class="mb-2 font-mono text-xs font-bold text-accentCyan">🛠️ 日常运维中合法直接操作块设备的 5 大场景</div>
+          <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 font-mono text-xs">
+            <div class="rounded-lg border border-borderDark bg-cardDark p-2"><span class="text-accentGold">1. parted</span> <span class="font-sans text-gray-400">更新磁盘分区表</span></div>
+            <div class="rounded-lg border border-borderDark bg-cardDark p-2"><span class="text-accentGold">2. dd</span> <span class="font-sans text-gray-400">块设备级全盘备份还原</span></div>
+            <div class="rounded-lg border border-borderDark bg-cardDark p-2"><span class="text-accentGold">3. mkfs.*</span> <span class="font-sans text-gray-400">格式化创建文件系统</span></div>
+            <div class="rounded-lg border border-borderDark bg-cardDark p-2"><span class="text-accentGold">4. mount</span> <span class="font-sans text-gray-400">挂载文件系统到目录</span></div>
+            <div class="rounded-lg border border-borderDark bg-cardDark p-2 sm:col-span-2"><span class="text-accentGold">5. fsck</span> <span class="font-sans text-gray-400">卸载状态下检查并修复文件系统一致性</span></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 随堂实验任务 3 -->
+      <div id="mission-3-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">3</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #3：完成未挂载态字节覆写与挂载态红线警示</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              查看<strong>④ dd 覆写并读回</strong>，再点击「<strong>⚡ 危险模拟：已挂载态直写 dd</strong>」，比较两种情形。
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m3-step-a" class="text-gray-400">○ ① 到达步骤 ④ 完成未挂载态 dd 覆写</span>
+              <span id="m3-step-b" class="text-gray-400">○ ② 触发一次已挂载态直写危险诊所</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-3-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 14.5: 章末实战 CLI、完整源码库、5 题测验与 12 条总结矩阵         -->
+    <!-- =================================================================== -->
+    <section id="sec-14-5" class="scroll-mt-20 space-y-6 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div>
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentEmerald/15 px-2 py-0.5 font-mono text-xs font-bold text-accentEmerald">MODULE 14.5</span>
+          <span class="font-mono text-xs text-gray-400">CLI 实证 · 完整源码库 · 5 题测验 · 总结矩阵</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">离线 Linux 实证终端、完整源码库与随堂测验</h2>
+      </div>
+
+      <!-- Part A: 离线 CLI 终端模拟器 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part A · 离线 Linux 文件系统与设备实证终端（点击命令立即执行）</h3>
+          <span class="font-mono text-xs text-gray-500">root@how-linux-works:/mnt#</span>
+        </div>
+        <div class="mb-3 flex flex-wrap gap-2">
+          <button onclick="runCliCmd('df_dirs')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentViolet transition hover:border-accentViolet">
+            $ df (10 万空目录元数据实测)
+          </button>
+          <button onclick="runCliCmd('ls_dev')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentCyan transition hover:border-accentCyan">
+            $ ls -l /dev &amp;&amp; ps ax | grep bash
+          </button>
+          <button onclick="runCliCmd('mkfs_str')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentGold transition hover:border-accentGold">
+            $ strings -a -t x fs.img
+          </button>
+          <button onclick="runCliCmd('dd_hack')" class="rounded-lg border border-accentEmerald/50 bg-accentEmerald/10 px-3 py-1.5 font-mono text-xs text-accentEmerald transition hover:bg-accentEmerald/20">
+            $ dd 按本次偏移覆写并读回
+          </button>
+        </div>
+        <div class="rounded-xl border border-borderDark bg-termDark p-4 font-mono text-xs leading-relaxed">
+          <pre id="cli-output" class="overflow-x-auto whitespace-pre-wrap text-gray-200"></pre>
+          <div id="cli-explain" class="mt-3 border-t border-borderDark/80 pt-2.5 text-accentGold"></div>
+        </div>
+      </div>
+
+      <!-- Part B: 多标签完整源码库 (4 文件，数组 + textContent 安全渲染) -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part B · 完整实证脚本与 C 系统调用源码库</h3>
+          <button id="copy-code-btn" onclick="copyCurrentCode()" class="rounded-lg border border-accentCyan/40 bg-accentCyan/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/20">
+            📋 一键复制代码
+          </button>
+        </div>
+
+        <div class="flex flex-wrap rounded-t-lg border-b border-borderDark bg-termDark/70">
+          <button onclick="switchCodeTab('metadata_sh')" id="code-tab-metadata_sh" class="code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition">
+            metadata_flood.sh
+          </button>
+          <button onclick="switchCodeTab('pts_sh')" id="code-tab-pts_sh" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            pts_char_demo.sh
+          </button>
+          <button onclick="switchCodeTab('ext4_sh')" id="code-tab-ext4_sh" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            raw_ext4_hack.sh
+          </button>
+          <button onclick="switchCodeTab('fs_c')" id="code-tab-fs_c" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            fs_syscalls_demo.c
+          </button>
+        </div>
+        <div class="overflow-x-auto rounded-b-lg border border-t-0 border-borderDark bg-termDark p-4">
+          <pre class="font-mono text-xs leading-relaxed text-gray-200"><code id="code-display"></code></pre>
+        </div>
+      </div>
+
+      <!-- Part C: 5 题互动测验 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4 sm:p-5">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part C · 5 题随堂互动测验</h3>
+            <p class="text-xs text-gray-400">涵盖无 FS 痛点、10 万空目录 df 膨胀、/dev 首字母与网卡例外、字符 vs 块设备以及挂载态直写风险</p>
+          </div>
+          <div id="quiz-score-badge" class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-3.5 py-1 font-mono text-xs font-bold text-accentCyan">
+            得分: 0 / 5
+          </div>
+        </div>
+        <div id="quiz-container" class="space-y-4"></div>
+      </div>
+
+      <!-- Part D: 12 条核心要点总结矩阵 -->
+      <div>
+        <h3 class="mb-3 text-sm font-bold text-white">Part D · L14 核心要点速查矩阵（12 条）</h3>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">01 · 文件系统的存在价值</div>
+            <p class="text-xs text-gray-400">外存本质只接受按偏移读写字节；文件系统自动管理文件名、位置、大小与空闲区，避免人工记账覆盖。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">02 · 目录与树状结构</div>
+            <p class="text-xs text-gray-400">目录通过目录项记录名称与对应的文件，构成以 / 为根的树状层级，允许不同目录下存在同名文件。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">03 · 统一系统调用接口</div>
+            <p class="text-xs text-gray-400">ext4、XFS、Btrfs 可共存于 Linux，用户进程统一通过 open/read/write/lseek/ioctl 等系统调用访问。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">04 · 数据与四大元数据</div>
+            <p class="text-xs text-gray-400">元数据包含名称/位置/大小、文件种类、时间信息与权限信息，是文件系统管理的核心账本。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">05 · df 包含元数据占用</div>
+            <p class="text-xs text-gray-400">原书实验创建 10 万个空目录，df 已用空间增加约 393 MiB。实际增量取决于文件系统和配置。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">06 · 磁盘配额防爆盘</div>
+            <p class="text-xs text-gray-400">ext4/XFS 可按用户或项目限制用量，Btrfs 可限制子卷用量。先达到硬限额的业务会收到 EDQUOT 错误。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">07 · /dev 设备文件与网卡例外</div>
+            <p class="text-xs text-gray-400">终端和磁盘有对应的设备文件和主、次设备号。普通网络接口通过套接字收发数据。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">08 · 字符设备 (c) 与终端</div>
+            <p class="text-xs text-gray-400">终端传输字符流，lseek 会返回 ESPIPE。其他字符设备支持哪些操作取决于驱动。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">09 · 终端也是字符设备</div>
+            <p class="text-xs text-gray-400">shell 可将标准输出重定向到有写权限的终端。目标终端显示文字，shell 不会把它当作输入命令。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">10 · 块设备 (b) 随机访问</div>
+            <p class="text-xs text-gray-400">HDD/SSD 属块设备支持随机访问；parted、dd 备份、mkfs、mount、fsck 这 5 大场景需直接操作块设备。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">11 · 剥开文件系统见真容</div>
+            <p class="text-xs text-gray-400">在临时 ext4 镜像中定位 testfile 的数据块，等长替换 hello world，再按文件名读回 HELLO WORLD。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">12 · 严禁挂载态直写块设备</div>
+            <p class="text-xs text-gray-400">文件系统已挂载时，直接写其底层块设备可能与内核缓存冲突，导致更新丢失或文件系统损坏。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- 页脚 (Footer)                                                         -->
+  <!-- ===================================================================== -->
+  <footer class="border-t border-borderDark bg-panelDark/50 py-8 text-center">
+    <div class="mx-auto max-w-6xl px-4">
+      <div class="font-mono text-xs font-semibold text-accentCyan">
+        《How Linux Works》L14 · 3Blue1Brown 暗黑工程美学标准
+      </div>
+      <p class="mt-1.5 text-xs text-gray-500">
+        文件系统结构、元数据与设备文件（原书第 7 章 7.1~7.3 &amp; 7.9~7.11 节） · 下一讲：L15 崩溃一致性：日志、CoW 与 fsck
+      </p>
+    </div>
+  </footer>
+
+  <!-- ===================================================================== -->
+  <!-- 核心交互与高分屏 Retina Canvas 引擎脚本                                 -->
+  <!-- ===================================================================== -->
+  <script>
+    // =========================================================================
+    // 0. 通用工具函数：High-DPI Canvas 初始化 & 自定义圆角矩形 & 箭头
+    // =========================================================================
+    function setupCanvas(canvas) {
+      if (!canvas) return null;
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      const width = Math.max(rect.width || 600, 280);
+      const height = rect.height || 300;
+      const pixelsWide = Math.round(width * dpr);
+      const pixelsHigh = Math.round(height * dpr);
+      if (canvas.width !== pixelsWide) canvas.width = pixelsWide;
+      if (canvas.height !== pixelsHigh) canvas.height = pixelsHigh;
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.scale(dpr, dpr);
+      return { ctx, width, height };
+    }
+
+    function drawRoundedRect(ctx, x, y, w, h, r) {
+      const radius = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.lineTo(x + w - radius, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+      ctx.lineTo(x + w, y + h - radius);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+      ctx.lineTo(x + radius, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+      ctx.lineTo(x, y + radius);
+      ctx.quadraticCurveTo(x, y, x + radius, y);
+      ctx.closePath();
+    }
+
+    function drawArrow(ctx, x1, y1, x2, y2, color, lw) {
+      const headLen = 8;
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = lw || 1.8;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
+      ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // =========================================================================
+    // 全局 3 项随堂实验任务状态管理
+    // =========================================================================
+    const missions = {
+      m1Dirs100k: false,
+      m1NoQuotaCrash: false,
+      m1QuotaBlock: false,
+      m1Done: false,
+      m2PtsSent: false,
+      m2LseekErr: false,
+      m2Done: false,
+      m3DdStep4: false,
+      m3MountedDanger: false,
+      m3Done: false
+    };
+
+    function updateMissionUI() {
+      // Mission 1
+      if (missions.m1Dirs100k) {
+        const el = document.getElementById('m1-step-a');
+        el.textContent = '✅ ① 已创建 10 万空目录观测元数据膨胀 (+402,076 KiB)';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m1NoQuotaCrash) {
+        const el = document.getElementById('m1-step-b');
+        el.textContent = '✅ ② 已在无配额下写满可用空间';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m1QuotaBlock) {
+        const el = document.getElementById('m1-step-c');
+        el.textContent = '✅ ③ 已在启用配额下触发精准拦截';
+        el.className = 'text-accentEmerald';
+      }
+      const m1Cnt = (missions.m1Dirs100k ? 1 : 0) + (missions.m1NoQuotaCrash ? 1 : 0) + (missions.m1QuotaBlock ? 1 : 0);
+      const b1 = document.getElementById('mission-1-badge');
+      const c1 = document.getElementById('mission-1-card');
+      if (m1Cnt === 3) {
+        missions.m1Done = true;
+        b1.textContent = '✅ 任务 1 通关';
+        b1.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c1.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b1.textContent = '进行中 (' + m1Cnt + '/3)';
+      }
+
+      // Mission 2
+      if (missions.m2PtsSent) {
+        const el = document.getElementById('m2-step-a');
+        el.textContent = '✅ ① 已成功向 /dev/pts/10 跨终端写入数据';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m2LseekErr) {
+        const el = document.getElementById('m2-step-b');
+        el.textContent = '✅ ② 已验证终端 lseek() 报错 (ESPIPE)';
+        el.className = 'text-accentEmerald';
+      }
+      const m2Cnt = (missions.m2PtsSent ? 1 : 0) + (missions.m2LseekErr ? 1 : 0);
+      const b2 = document.getElementById('mission-2-badge');
+      const c2 = document.getElementById('mission-2-card');
+      if (m2Cnt === 2) {
+        missions.m2Done = true;
+        b2.textContent = '✅ 任务 2 通关';
+        b2.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c2.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b2.textContent = '进行中 (' + m2Cnt + '/2)';
+      }
+
+      // Mission 3
+      if (missions.m3DdStep4) {
+        const el = document.getElementById('m3-step-a');
+        el.textContent = '✅ ① 已完成步骤 ④ 未挂载态 dd 覆写';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m3MountedDanger) {
+        const el = document.getElementById('m3-step-b');
+        el.textContent = '✅ ② 已触发挂载态直写危险诊所';
+        el.className = 'text-accentEmerald';
+      }
+      const m3Cnt = (missions.m3DdStep4 ? 1 : 0) + (missions.m3MountedDanger ? 1 : 0);
+      const b3 = document.getElementById('mission-3-badge');
+      const c3 = document.getElementById('mission-3-card');
+      if (m3Cnt === 2) {
+        missions.m3Done = true;
+        b3.textContent = '✅ 任务 3 通关';
+        b3.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c3.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b3.textContent = '进行中 (' + m3Cnt + '/2)';
+      }
+
+      // Header Pill
+      const total = (missions.m1Done ? 1 : 0) + (missions.m2Done ? 1 : 0) + (missions.m3Done ? 1 : 0);
+      const pill = document.getElementById('header-mission-pill');
+      const dot = document.getElementById('header-mission-dot');
+      const txt = document.getElementById('header-mission-text');
+      txt.textContent = '实验任务: ' + total + ' / 3';
+      if (total === 3) {
+        pill.className = 'flex items-center gap-1.5 rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald glow-emerald transition-all duration-300';
+        dot.className = 'h-2 w-2 rounded-full bg-accentEmerald';
+      }
+    }
+
+    // =========================================================================
+    // MODULE 14.1: 无 FS / 简单 FS / Linux 树状目录 (Canvas #1) & VFS 路由
+    // =========================================================================
+    let m141Mode = 'nofs'; // 'nofs' | 'simple' | 'tree'
+    let m141ActionHit = false;
+
+    function setM141Mode(mode) {
+      m141Mode = mode;
+      m141ActionHit = false;
+      const bNo = document.getElementById('m141-mode-nofs');
+      const bSim = document.getElementById('m141-mode-simple');
+      const bTree = document.getElementById('m141-mode-tree');
+      const act = document.getElementById('m141-action-btn');
+
+      bNo.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentCoral/60';
+      bSim.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentCyan/60';
+      bTree.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentViolet/60';
+
+      if (mode === 'nofs') {
+        bNo.className = 'rounded-lg border border-accentCoral bg-accentCoral/15 px-3 py-2 text-xs font-bold text-accentCoral transition';
+        act.textContent = '💥 尝试保存 25GB 新文件（手记偏移出错）';
+        act.className = 'rounded-lg border border-accentCoral/60 bg-accentCoral/20 px-3.5 py-2 font-mono text-xs font-bold text-white shadow transition hover:bg-accentCoral/30 active:scale-95';
+        document.getElementById('m141-desc-bar').textContent = '图 7-1/7-2 [无文件系统]：用户必须自己死记每份文件的起止位置（0~10G 上周报告、30~40G 演示资料、70~90G 数据源）与空闲区。点击右上角体验手记偏移出错的惨剧！';
+      } else if (mode === 'simple') {
+        bSim.className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-2 text-xs font-semibold transition';
+        act.textContent = '▶ 打开「明天的演示资料」，读取前 5 GB';
+        act.className = 'rounded-lg border border-accentEmerald/60 bg-accentEmerald/15 px-3.5 py-2 font-mono text-xs font-bold text-accentEmerald shadow transition hover:bg-accentEmerald/25 active:scale-95';
+        document.getElementById('m141-desc-bar').textContent = '图 7-3/7-4 [简单文件系统]：0 GB 处自动保存文件清单（名称、位置、大小）。用户再也不用记偏移地址，只需提供文件名即可由内核精准定位读取！';
+      } else {
+        bTree.className = 'rounded-lg border border-accentViolet bg-accentViolet/20 px-3 py-2 text-xs font-bold text-accentViolet transition';
+        act.textContent = '🔍 高亮对比两个同名「周报」文件';
+        act.className = 'rounded-lg border border-accentViolet/60 bg-accentViolet/15 px-3.5 py-2 font-mono text-xs font-bold text-accentViolet shadow transition hover:bg-accentViolet/25 active:scale-95';
+        document.getElementById('m141-desc-bar').textContent = '图 7-5 [Linux 树状目录]：目录通过目录项记录名称与对应的文件，形成以根目录 / 为起点的树状结构，不同目录下的文件允许取完全相同的名称（如两份「周报」）！';
+      }
+      drawCanvas141();
+    }
+
+    function runM141Action() {
+      m141ActionHit = true;
+      const bar = document.getElementById('m141-desc-bar');
+      if (m141Mode === 'nofs') {
+        bar.textContent = '💥 灾难发生！用户误以为 10~35GB 全是空闲的，直接写入 25GB 新文件，瞬间把 30~40GB 处「明天的演示资料」前半段彻底覆盖毁掉！这就是没有文件系统的痛苦。';
+      } else if (m141Mode === 'simple') {
+        bar.textContent = '✅ 检索成功！内核在 0 GB 清单查到「明天的演示资料」位于 70 GB，自动从外存 70~75 GB 读取 5 GB 数据并转交给用户进程，全程无需人工计算地址！';
+      } else {
+        bar.textContent = '✅ 同名共存验证：/工作/12月第2周/周报 与 /工作/12月第3周/周报 路径完全独立，互不覆盖！';
+      }
+      drawCanvas141();
+    }
+
+    function drawCanvas141() {
+      const canvas = document.getElementById('canvas-14-1');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      if (m141Mode === 'nofs') {
+        const padL = 24, padR = 24, barW = Math.max(w - padL - padR, 200);
+        const barY = 78, barH = 74;
+        const xOf = function (gb) { return padL + (gb / 100) * barW; };
+
+        ctx.fillStyle = '#ff6b6b'; ctx.font = '700 12px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+        ctx.fillText('100 GB 外部存储器（无文件系统 · 全靠人脑记偏移！）', padL, 28);
+
+        drawRoundedRect(ctx, padL, barY, barW, barH, 8);
+        ctx.fillStyle = '#0f1622'; ctx.fill();
+        ctx.strokeStyle = '#334663'; ctx.lineWidth = 1.5; ctx.stroke();
+
+        const segs = [
+          { s: 0, e: 10, lbl: '上周报告', c: '#58c4dd', bg: 'rgba(88,196,221,0.25)' },
+          { s: 30, e: 40, lbl: m141ActionHit ? '💥已损毁' : '演示资料', c: m141ActionHit ? '#ff6b6b' : '#4ade80', bg: m141ActionHit ? 'rgba(255,107,107,0.35)' : 'rgba(74,222,128,0.24)' },
+          { s: 70, e: 90, lbl: '演示资料数据源 (20GB)', c: '#f0b429', bg: 'rgba(240,180,41,0.22)' }
+        ];
+        segs.forEach(function (sg) {
+          const x = xOf(sg.s), sw = xOf(sg.e) - x;
+          drawRoundedRect(ctx, x + 1, barY + 3, sw - 2, barH - 6, 5);
+          ctx.fillStyle = sg.bg; ctx.fill();
+          ctx.strokeStyle = sg.c; ctx.lineWidth = 1.6; ctx.stroke();
+          ctx.fillStyle = '#ffffff'; ctx.font = '700 10px Inter, sans-serif'; ctx.textAlign = 'center';
+          ctx.fillText(sg.lbl, x + sw / 2, barY + 41);
+        });
+
+        // 刻度
+        [0, 10, 30, 40, 70, 90, 100].forEach(function (g) {
+          ctx.fillStyle = '#9ca3af'; ctx.font = '10px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+          ctx.fillText(g + 'G', xOf(g), barY + barH + 18);
+        });
+
+        if (m141ActionHit) {
+          // 红色误写覆盖块：10~35GB
+          const nx = xOf(10), nw = xOf(35) - nx;
+          drawRoundedRect(ctx, nx, barY - 12, nw, barH + 24, 7);
+          ctx.fillStyle = 'rgba(255,107,107,0.28)'; ctx.fill();
+          ctx.strokeStyle = '#ff6b6b'; ctx.lineWidth = 2.4; ctx.setLineDash([5, 3]); ctx.stroke(); ctx.setLineDash([]);
+          ctx.fillStyle = '#ffffff'; ctx.font = '700 11.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+          ctx.fillText('新文件 25GB (10~35G) 💥 踩毁 30~35G!', nx + nw / 2, barY - 22);
+        } else {
+          ctx.fillStyle = '#9ca3af'; ctx.font = '12px Inter, sans-serif'; ctx.textAlign = 'center';
+          ctx.fillText('“我记得上周报告在 0~10G，演示资料在 30~40G... 等等，25GB 新文件该放哪？”', w / 2, 232);
+        }
+      } else if (m141Mode === 'simple') {
+        // 简单文件系统：左区清单表 4%~42% | 留白 | 右区 100GB 磁盘布局 48%~96%
+        const lX = w * 0.04, lW = w * 0.38;
+        const rX = w * 0.48, rW = w * 0.48;
+
+        ctx.fillStyle = '#c084fc'; ctx.font = '700 11.5px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+        ctx.fillText('0 GB 处：文件系统自动维护的清单（图 7-3）', lX, 26);
+
+        drawRoundedRect(ctx, lX, 42, lW, 180, 8);
+        ctx.fillStyle = '#141b26'; ctx.fill();
+        ctx.strokeStyle = '#c084fc'; ctx.lineWidth = 1.6; ctx.stroke();
+
+        const rows = [
+          ['名称', '位置', '大小', true],
+          ['上周的进度报告', '30 GB', '10 GB', false],
+          ['明天的演示资料', '70 GB', '10 GB', false],
+          ['演示资料数据源', '80 GB', '20 GB', false]
+        ];
+        rows.forEach(function (r, i) {
+          const y = 56 + i * 38;
+          if (i === 2 && m141ActionHit) {
+            drawRoundedRect(ctx, lX + 8, y - 10, lW - 16, 30, 5);
+            ctx.fillStyle = 'rgba(74,222,128,0.22)'; ctx.fill();
+            ctx.strokeStyle = '#4ade80'; ctx.stroke();
+          }
+          ctx.fillStyle = r[3] ? '#9ca3af' : (i === 2 && m141ActionHit ? '#4ade80' : '#e2e8f0');
+          ctx.font = (r[3] || (i === 2 && m141ActionHit) ? '700 ' : '500 ') + '10.5px "JetBrains Mono", monospace';
+          ctx.textAlign = 'left'; ctx.fillText(r[0], lX + 14, y + 8);
+          ctx.textAlign = 'center'; ctx.fillText(r[1], lX + lW * 0.65, y + 8);
+          ctx.textAlign = 'right'; ctx.fillText(r[2], lX + lW - 14, y + 8);
+        });
+
+        // 右区 100GB 磁盘块
+        ctx.fillStyle = '#4ade80'; ctx.font = '700 11.5px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+        ctx.fillText('100 GB 外存布局', rX, 26);
+
+        const dY = 78, dH = 74;
+        const dx = function (g) { return rX + (g / 100) * rW; };
+        drawRoundedRect(ctx, rX, dY, rW, dH, 7);
+        ctx.fillStyle = '#0f1622'; ctx.fill(); ctx.strokeStyle = '#334663'; ctx.stroke();
+
+        const dSegs = [
+          { s: 0, e: 12, lbl: '清单', c: '#c084fc', bg: 'rgba(192,132,252,0.28)' },
+          { s: 30, e: 40, lbl: '报告', c: '#58c4dd', bg: 'rgba(88,196,221,0.22)' },
+          { s: 70, e: 80, lbl: '演示', c: '#4ade80', bg: m141ActionHit ? 'rgba(74,222,128,0.42)' : 'rgba(74,222,128,0.22)' },
+          { s: 80, e: 100, lbl: '数据源', c: '#f0b429', bg: 'rgba(240,180,41,0.22)' }
+        ];
+        dSegs.forEach(function (sg) {
+          const x = dx(sg.s), sw = dx(sg.e) - x;
+          drawRoundedRect(ctx, x + 1, dY + 3, sw - 2, dH - 6, 4);
+          ctx.fillStyle = sg.bg; ctx.fill(); ctx.strokeStyle = sg.c; ctx.lineWidth = 1.5; ctx.stroke();
+          ctx.fillStyle = '#ffffff'; ctx.font = '700 9.5px Inter, sans-serif'; ctx.textAlign = 'center';
+          ctx.fillText(sg.lbl, x + sw / 2, dY + 41);
+        });
+        [0, 30, 70, 80, 100].forEach(function (g) {
+          ctx.fillStyle = '#9ca3af'; ctx.font = '9.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+          ctx.fillText(g + 'G', dx(g), dY + dH + 16);
+        });
+
+        // 底部进程系统调用连线
+        drawRoundedRect(ctx, rX, 206, rW, 56, 8);
+        ctx.fillStyle = m141ActionHit ? 'rgba(74,222,128,0.16)' : '#141b26'; ctx.fill();
+        ctx.strokeStyle = m141ActionHit ? '#4ade80' : '#58c4dd'; ctx.lineWidth = 1.6; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText(
+          m141ActionHit ? '✅ 已返回 70~75GB 数据给用户进程!' : 'open() 打开文件，循环 read(fd, buf, n) 读取',
+          rX + rW / 2,
+          238
+        );
+        if (m141ActionHit) {
+          drawArrow(ctx, lX + lW + 4, 136, dx(75), dY + dH + 4, '#4ade80', 2.2);
+          drawArrow(ctx, dx(75), dY + dH + 22, rX + rW / 2, 204, '#58c4dd', 2.2);
+        }
+      } else {
+        // Linux 树状目录 (图 7-5)
+        ctx.fillStyle = '#c084fc'; ctx.font = '700 12px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('图 7-5 · Linux 树状文件系统（紫=目录 · 绿=普通文件）', w / 2, 24);
+
+        const nodes = {
+          root: { x: w * 0.50, y: 58, lbl: '/ (根目录)', dir: true },
+          work: { x: w * 0.36, y: 124, lbl: '工作', dir: true },
+          fun:  { x: w * 0.78, y: 124, lbl: '娱乐', dir: true },
+          w2:   { x: w * 0.17, y: 196, lbl: '12月第2周', dir: true },
+          w3:   { x: w * 0.44, y: 196, lbl: '12月第3周', dir: true },
+          goal: { x: w * 0.68, y: 196, lbl: '设定目标', dir: false },
+          rep2: { x: w * 0.17, y: 268, lbl: '周报 ★', dir: false, dup: true },
+          rep3: { x: w * 0.36, y: 268, lbl: '周报 ★', dir: false, dup: true },
+          ppt:  { x: w * 0.55, y: 268, lbl: '演示资料', dir: false }
+        };
+        const edges = [
+          ['root', 'work'], ['root', 'fun'],
+          ['work', 'w2'], ['work', 'w3'], ['work', 'goal'],
+          ['w2', 'rep2'], ['w3', 'rep3'], ['w3', 'ppt']
+        ];
+
+        edges.forEach(function (e) {
+          const a = nodes[e[0]], b = nodes[e[1]];
+          ctx.strokeStyle = '#334663'; ctx.lineWidth = 1.6;
+          ctx.beginPath(); ctx.moveTo(a.x, a.y + 18); ctx.lineTo(b.x, b.y - 18); ctx.stroke();
+        });
+
+        Object.keys(nodes).forEach(function (k) {
+          const n = nodes[k];
+          const bw = Math.min(w * 0.16, 114), bh = 34;
+          const isDupHi = (m141ActionHit && n.dup);
+          drawRoundedRect(ctx, n.x - bw / 2, n.y - bh / 2, bw, bh, 6);
+          ctx.fillStyle = isDupHi ? 'rgba(240,180,41,0.32)' : (n.dir ? 'rgba(192,132,252,0.22)' : 'rgba(74,222,128,0.18)');
+          ctx.fill();
+          ctx.strokeStyle = isDupHi ? '#f0b429' : (n.dir ? '#c084fc' : '#4ade80');
+          ctx.lineWidth = isDupHi ? 2.5 : 1.5; ctx.stroke();
+
+          ctx.fillStyle = '#ffffff'; ctx.font = (isDupHi ? '700 ' : '600 ') + '10.5px Inter, sans-serif'; ctx.textAlign = 'center';
+          ctx.fillText(n.lbl, n.x, n.y + 4);
+        });
+
+        if (m141ActionHit) {
+          ctx.fillStyle = '#f0b429'; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+          ctx.fillText('★ 不同目录下允许同名文件「周报」和平共存！', w * 0.27, 306);
+        }
+      }
+    }
+
+    // Part B: VFS 文件系统切换
+    const fsInfoMap = {
+      ext4: { name: 'ext4 独有处理 → 外部存储器 A', desc: 'Linux 最经典的日志型文件系统，支持用户和项目配额，稳健成熟。' },
+      xfs:  { name: 'XFS 独有处理 → 外部存储器 B', desc: '高性能日志型文件系统，擅长大文件与高并发吞吐，广泛用于服务器。' },
+      btrfs:{ name: 'Btrfs 独有处理 → 外部存储器 C', desc: '现代写时复制（CoW）文件系统，原生支持子卷配额、快照、多盘存储池与校验和。' }
+    };
+
+    function selectM141Fs(fs) {
+      ['ext4', 'xfs', 'btrfs'].forEach(function (k) {
+        const b = document.getElementById('m141-fs-' + k);
+        if (k === fs) b.className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-1.5 font-mono text-xs font-bold transition';
+        else b.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan';
+      });
+      const d = fsInfoMap[fs];
+      document.getElementById('m141-fs-detail').innerHTML =
+        '<div class="mb-1 text-[11px] font-bold text-accentEmerald">3. ' + d.name + '</div>' +
+        '<p class="font-sans text-xs leading-relaxed text-gray-200">' + d.desc + '</p>';
+    }
+
+    // =========================================================================
+    // MODULE 14.2: 10 万空目录元数据膨胀 (Canvas #2) + 磁盘配额防爆盘
+    // =========================================================================
+    let m142Dirs = 0;
+    let m142QuotaOn = false;
+    let m142QuotaType = 'user';
+
+    function setM142Dirs(val) {
+      m142Dirs = parseInt(val, 10);
+      document.getElementById('m142-dir-slider').value = m142Dirs;
+      document.getElementById('m142-dir-val').textContent = m142Dirs.toLocaleString() + ' 个';
+
+      // 原书实测：0 目录 Used=61104 KB；100,000 空目录 Used=463180 KB（增量 402,076 KB）
+      const baseUsed = 61104;
+      const totalBlocks = 95990964;
+      const deltaKb = Math.round((m142Dirs / 100000) * 402076);
+      const curUsed = baseUsed + deltaKb;
+      const curAvail = 91030668 - deltaKb;
+
+      document.getElementById('m142-df-delta').textContent = '已用空间增量: +' + deltaKb.toLocaleString() + ' KiB (~' + (deltaKb / 1024).toFixed(0) + ' MiB)';
+      const pad = function (v, len) { const s = String(v); return s.length >= len ? s : ' '.repeat(len - s.length) + s; };
+      document.getElementById('m142-df-out').textContent = [
+        'Filesystem     1K-blocks      Used Available Use% Mounted on',
+        '/dev/sdc1       ' + totalBlocks + '  ' + pad(curUsed, 8) + '  ' + pad(curAvail, 8) + '   1% /mnt'
+      ].join('\n');
+
+      if (m142Dirs >= 100000) {
+        missions.m1Dirs100k = true;
+        updateMissionUI();
+      }
+      drawCanvas142(deltaKb);
+    }
+
+    function drawCanvas142(deltaKb) {
+      const canvas = document.getElementById('canvas-14-2');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 24, padR = 24, barW = Math.max(w - padL - padR, 200);
+      ctx.fillStyle = '#e2e8f0'; ctx.font = '700 12px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+      ctx.fillText('新建的普通文件内容为零；紫色条显示整个文件系统的已用空间。', padL, 26);
+
+      // 柱 1：用户数据量 (恒为 0 KB)
+      const y1 = 58, bh = 44;
+      ctx.fillStyle = '#4ade80'; ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.fillText('用户文件内容 (Data)', padL, y1 - 6);
+      drawRoundedRect(ctx, padL, y1, barW, bh, 6);
+      ctx.fillStyle = '#0f1622'; ctx.fill(); ctx.strokeStyle = '#233044'; ctx.stroke();
+      ctx.fillStyle = '#4ade80'; ctx.font = '700 12px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText('0 KB（全都是空目录，未存 1 字节用户文件！）', padL + barW / 2, y1 + 26);
+
+      // 柱 2：元数据占用量 (61,104 KB -> 463,180 KB)
+      const y2 = 142;
+      ctx.fillStyle = '#c084fc'; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+      ctx.fillText('文件系统已用空间 (df Used)', padL, y2 - 6);
+      drawRoundedRect(ctx, padL, y2, barW, bh, 6);
+      ctx.fillStyle = '#0f1622'; ctx.fill(); ctx.strokeStyle = '#c084fc'; ctx.lineWidth = 1.4; ctx.stroke();
+
+      const totalKb = 61104 + deltaKb;
+      const fillFrac = Math.min(1, totalKb / 500000);
+      drawRoundedRect(ctx, padL + 2, y2 + 2, Math.max(24, (barW - 4) * fillFrac), bh - 4, 5);
+      ctx.fillStyle = 'rgba(192,132,252,0.42)'; ctx.fill();
+
+      ctx.fillStyle = '#ffffff'; ctx.font = '700 12px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText(totalKb.toLocaleString() + ' KiB (~' + (totalKb / 1024).toFixed(1) + ' MiB)', padL + barW / 2, y2 + 26);
+
+      // 底部小提示
+      ctx.fillStyle = '#9ca3af'; ctx.font = '11px Inter, sans-serif'; ctx.textAlign = 'left';
+      ctx.fillText('结论：在海量小文件场景下，即便文件总内容不大，元数据（Inode/目录项）也会吞噬惊人的磁盘空间。', padL, h - 18);
+    }
+
+    // Part B: 磁盘配额诊所
+    function setM142Quota(on) {
+      m142QuotaOn = on;
+      const bOff = document.getElementById('m142-q-off');
+      const bOn = document.getElementById('m142-q-on');
+      const line = document.getElementById('quota-limit-line');
+      if (!on) {
+        bOff.className = 'rounded-lg border border-accentCoral bg-accentCoral/15 px-3 py-1.5 font-mono text-xs font-bold text-accentCoral transition';
+        bOn.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentEmerald';
+        line.classList.add('hidden');
+      } else {
+        bOff.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCoral';
+        bOn.className = 'rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-bold text-accentEmerald transition';
+        line.classList.remove('hidden');
+      }
+      resetQuotaSim();
+    }
+
+    function setQuotaType(t) {
+      if (m142QuotaType !== t) resetQuotaSim();
+      m142QuotaType = t;
+      ['user', 'dir', 'subvol'].forEach(function (k) {
+        const el = document.getElementById('qt-' + k);
+        if (k === t) el.className = 'tab-btn-active rounded border border-accentCyan px-2 py-1 font-mono text-[11px]';
+        else el.className = 'rounded border border-borderDark bg-panelDark px-2 py-1 font-mono text-[11px] text-gray-300';
+      });
+    }
+
+    function resetQuotaSim() {
+      const ba = document.getElementById('quota-bar-a');
+      const bf = document.getElementById('quota-bar-free');
+      ba.style.width = '25%';
+      ba.textContent = '用途 A (25%)';
+      ba.className = 'flex h-full items-center justify-center bg-accentGold/35 border-r border-accentGold font-mono text-xs font-bold text-white transition-all duration-500';
+      bf.textContent = '可用空间 (55%)';
+      document.getElementById('quota-status-box').textContent = '// 已重置：点击「🔥 注入用途 A 失控写入日志」测试当前配额策略。';
+      document.getElementById('quota-status-box').className = 'rounded-lg border border-borderDark bg-termDark p-3 font-mono text-xs leading-relaxed text-gray-300';
+    }
+
+    function injectRunawayLog() {
+      const ba = document.getElementById('quota-bar-a');
+      const bf = document.getElementById('quota-bar-free');
+      const box = document.getElementById('quota-status-box');
+      const qtNames = { user: '用户配额 (ext4/XFS)', dir: '目录树项目配额 (ext4/XFS)', subvol: '子卷配额 (Btrfs)' };
+
+      if (!m142QuotaOn) {
+        ba.style.width = '80%';
+        ba.textContent = '用途 A 失控吞满剩余空间! (80%)';
+        ba.className = 'flex h-full items-center justify-center bg-accentCoral/50 border-r border-accentCoral font-mono text-xs font-bold text-white transition-all duration-500';
+        bf.textContent = '';
+        box.className = 'rounded-lg border border-accentCoral/60 bg-accentCoral/15 p-3 font-mono text-xs font-bold leading-relaxed text-red-200';
+        box.textContent = '💥 [No space left on device] 用途 A 用完本文件系统的可分配空间；其他业务再申请新块也会失败。';
+        missions.m1NoQuotaCrash = true;
+      } else {
+        ba.style.width = '50%';
+        ba.textContent = '用途 A 达 50% 配额红线 (已拦截)';
+        ba.className = 'flex h-full items-center justify-center bg-accentGold/40 border-r border-accentEmerald font-mono text-xs font-bold text-white transition-all duration-500';
+        bf.textContent = '安全保留可用 (30%)';
+        box.className = 'rounded-lg border border-accentEmerald/60 bg-accentEmerald/15 p-3 font-mono text-xs font-bold leading-relaxed text-emerald-200';
+        box.textContent = '✅ [EDQUOT: Disk quota exceeded] ' + qtNames[m142QuotaType] + ' 生效！内核在 50% 上限精准拦截用途 A 的写入，本例中仍有 30% 空间可供其他业务使用。';
+        missions.m1QuotaBlock = true;
+      }
+      updateMissionUI();
+    }
+
+    // =========================================================================
+    // MODULE 14.3: /dev 元数据检视 + 跨终端写入实验室 (Canvas #3)
+    // =========================================================================
+    function highlightDevField(field) {
+      ['type', 'major', 'minor'].forEach(function (k) {
+        const b = document.getElementById('dev-f-' + k);
+        if (k === field) b.className = 'tab-btn-active rounded border border-accentCyan px-2.5 py-1 font-mono text-xs font-bold';
+        else b.className = 'rounded border border-borderDark bg-cardDark px-2.5 py-1 font-mono text-xs text-gray-300 hover:border-accentCyan';
+      });
+      const resetAll = function () {
+        ['dev-c-char', 'dev-b-char', 'dev-c-maj', 'dev-b-maj', 'dev-c-min', 'dev-b-min'].forEach(function (id) {
+          document.getElementById(id).className = 'rounded px-1 text-gray-300';
+        });
+      };
+      resetAll();
+      const exp = document.getElementById('dev-field-explain');
+      if (field === 'type') {
+        document.getElementById('dev-c-char').className = 'rounded bg-accentCyan/30 px-1 font-bold text-accentCyan';
+        document.getElementById('dev-b-char').className = 'rounded bg-accentEmerald/30 px-1 font-bold text-accentEmerald';
+        exp.innerHTML = '<strong class="text-accentCyan">首字母 c (字符设备) vs b (块设备)：</strong>c 表示字符设备（如终端、键盘、鼠标），具体操作取决于驱动，终端按字符流读写；b 表示块设备（如 HDD、SSD），支持按偏移随机访问。';
+      } else if (field === 'major') {
+        document.getElementById('dev-c-maj').className = 'rounded bg-accentGold/30 px-1 font-bold text-accentGold';
+        document.getElementById('dev-b-maj').className = 'rounded bg-accentGold/30 px-1 font-bold text-accentGold';
+        exp.innerHTML = '<strong class="text-accentGold">第 5 字段：主设备号（Major Number，如 5 / 8）：</strong>用于在内核中标识管理该类硬件的设备驱动程序（例如 8 代表 SCSI/SATA 磁盘驱动）。';
+      } else {
+        document.getElementById('dev-c-min').className = 'rounded bg-accentViolet/30 px-1 font-bold text-accentViolet';
+        document.getElementById('dev-b-min').className = 'rounded bg-accentViolet/30 px-1 font-bold text-accentViolet';
+        exp.innerHTML = '<strong class="text-accentViolet">第 6 字段：次设备号（Minor Number，如 0）：</strong>用于在同一驱动程序下区分具体的物理设备实例或分区编号（如 sda 为 0，sda1 为 1）。';
+      }
+    }
+
+    let m143Anim = { active: false, type: 'idle', t: 0, msg: 'hello' };
+
+    function sendToPts10() {
+      const input = document.getElementById('m143-msg-input');
+      const msg = input.value;
+      if (!msg.trim()) {
+        input.focus();
+        input.setCustomValidity('请输入要发送的文字');
+        input.reportValidity();
+        return;
+      }
+      m143Anim = { active: true, type: 'write', t: 0, msg: msg };
+      const quoted = "'" + msg.replaceAll("'", "'\"'\"'") + "'";
+      document.getElementById('m143-term1').textContent += "printf '%s\\n' " + quoted + " > /dev/pts/10\n# ";
+      setTimeout(function () {
+        document.getElementById('m143-term2').textContent += msg + '\n';
+        missions.m2PtsSent = true;
+        updateMissionUI();
+      }, 650);
+    }
+
+    function tryCharLseek() {
+      m143Anim = { active: true, type: 'lseek', t: 0, msg: 'lseek(fd, 100, SEEK_SET)' };
+      document.getElementById('m143-term1').textContent += 'lseek(tty_fd, 100, SEEK_SET) => -1 ESPIPE (Illegal seek)\n# ';
+      missions.m2LseekErr = true;
+      updateMissionUI();
+    }
+
+    function drawCanvas143() {
+      const canvas = document.getElementById('canvas-14-3');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      // 左终端1 (3%-28%) | 中内核字符设备驱动 (36%-64%) | 右终端2 (72%-97%)
+      const lX = w * 0.03, lW = w * 0.25;
+      const mX = w * 0.36, mW = w * 0.28;
+      const rX = w * 0.72, rW = w * 0.25;
+      const by = 52, bh = 122;
+
+      // 左盒
+      drawRoundedRect(ctx, lX, by, lW, bh, 8);
+      ctx.fillStyle = '#141b26'; ctx.fill();
+      ctx.strokeStyle = '#58c4dd'; ctx.lineWidth = 1.6; ctx.stroke();
+      ctx.fillStyle = '#58c4dd'; ctx.font = '700 11.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText('终端 1 (/dev/pts/9)', lX + lW / 2, by + 34);
+      ctx.fillStyle = '#e2e8f0'; ctx.font = '600 10.5px "JetBrains Mono", monospace';
+      ctx.fillText(m143Anim.type === 'lseek' ? 'lseek(tty_fd, 100, SEEK_SET)' : 'write(tty_fd, buf, len)', lX + lW / 2, by + 68);
+      ctx.fillStyle = '#9ca3af'; ctx.font = '10px Inter, sans-serif';
+      ctx.fillText('用户模式 (root)', lX + lW / 2, by + 98);
+
+      // 中盒：内核字符设备驱动
+      const isErr = (m143Anim.type === 'lseek');
+      drawRoundedRect(ctx, mX, by, mW, bh, 8);
+      ctx.fillStyle = isErr ? 'rgba(255,107,107,0.16)' : 'rgba(192,132,252,0.14)'; ctx.fill();
+      ctx.strokeStyle = isErr ? '#ff6b6b' : '#c084fc'; ctx.lineWidth = 1.8; ctx.stroke();
+      ctx.fillStyle = '#ffffff'; ctx.font = '700 11.5px Inter, sans-serif';
+      ctx.fillText('内核：字符设备驱动程序', mX + mW / 2, by + 34);
+      ctx.fillStyle = isErr ? '#ff6b6b' : '#f0b429'; ctx.font = '700 10.5px "JetBrains Mono", monospace';
+      ctx.fillText(isErr ? '⛔ 拒绝：ESPIPE (Illegal seek)' : '主/次设备号路由 → pts/10', mX + mW / 2, by + 68);
+      ctx.fillStyle = '#9ca3af'; ctx.font = '10px Inter, sans-serif';
+      ctx.fillText('终端按字符流读写', mX + mW / 2, by + 98);
+
+      // 右盒
+      drawRoundedRect(ctx, rX, by, rW, bh, 8);
+      ctx.fillStyle = '#141b26'; ctx.fill();
+      ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 1.6; ctx.stroke();
+      ctx.fillStyle = '#4ade80'; ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.fillText('终端 2 (/dev/pts/10)', rX + rW / 2, by + 34);
+      ctx.fillStyle = '#ffffff'; ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.fillText(m143Anim.type === 'write' && m143Anim.t > 0.7 ? '显示: "' + m143Anim.msg + '"' : '等待字符流...', rX + rW / 2, by + 68, rW - 10);
+      ctx.fillStyle = '#9ca3af'; ctx.font = '10px Inter, sans-serif';
+      ctx.fillText('未敲任何键即输出!', rX + rW / 2, by + 98);
+
+      // 箭头
+      drawArrow(ctx, lX + lW + 4, by + bh / 2, mX - 4, by + bh / 2, isErr ? '#ff6b6b' : '#58c4dd', 2);
+      drawArrow(ctx, mX + mW + 4, by + bh / 2, rX - 4, by + bh / 2, isErr ? '#334663' : '#4ade80', 2);
+
+      // 动画粒子
+      if (m143Anim.active) {
+        const y = by + bh / 2;
+        if (m143Anim.type === 'write') {
+          const px = (lX + lW) + (rX - (lX + lW)) * m143Anim.t;
+          ctx.save(); ctx.beginPath(); ctx.arc(px, y, 6.5, 0, Math.PI * 2);
+          ctx.fillStyle = '#4ade80'; ctx.shadowColor = '#4ade80'; ctx.shadowBlur = 12; ctx.fill(); ctx.restore();
+        } else if (m143Anim.type === 'lseek') {
+          const px = (lX + lW) + (mX - (lX + lW)) * Math.min(1, m143Anim.t * 2);
+          ctx.save(); ctx.beginPath(); ctx.arc(px, y, 6.5, 0, Math.PI * 2);
+          ctx.fillStyle = '#ff6b6b'; ctx.shadowColor = '#ff6b6b'; ctx.shadowBlur = 12; ctx.fill(); ctx.restore();
+        }
+      }
+
+      ctx.fillStyle = '#9ca3af'; ctx.font = '10.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText('系统调用通过打开的文件描述符访问目标终端', w / 2, h - 14);
+    }
+
+    // =========================================================================
+    // MODULE 14.4: 块设备透视 临时镜像 4 步剧场 (Canvas #4) & 挂载态危险诊所
+    // =========================================================================
+    let m144Step = 1; // 1..4, 5=danger mounted dd
+    let m144Timer = null;
+
+    function stopM144Auto() {
+      clearInterval(m144Timer);
+      m144Timer = null;
+      document.getElementById('m144-auto-btn').textContent = '▶ 自动播放';
+    }
+
+    function setM144Step(s, fromAuto = false) {
+      if (!fromAuto && m144Timer) stopM144Auto();
+      m144Step = s;
+      [1, 2, 3, 4].forEach(function (i) {
+        const b = document.getElementById('m144-s' + i);
+        if (i === s) b.className = 'tab-btn-active rounded-lg border border-accentCyan px-2.5 py-1.5 font-mono text-xs font-semibold transition';
+        else b.className = 'rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan/50';
+      });
+      const bar = document.getElementById('m144-desc-bar');
+      bar.className = 'mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300';
+
+      if (s === 1) {
+        bar.textContent = '步骤 ① 在新建的 64 MiB 镜像中创建 ext4 文件系统，块大小为 4096 字节。图中仅示意各类结构。';
+      } else if (s === 2) {
+        bar.textContent = '步骤 ② 在未挂载的镜像中，debugfs 创建 /testfile，内容为 hello world 加换行，共 12 字节。';
+      } else if (s === 3) {
+        bar.textContent = '步骤 ③ strings -a -t x 列出字符串及十六进制偏移，再用 debugfs 查询 /testfile 的首个数据块，两者应指向同一位置。';
+      } else if (s === 4) {
+        bar.textContent = '步骤 ④ dd 在刚确认的字节偏移写入 HELLO WORLD 加换行，共 12 字节。再通过 /testfile 读回，确认文件内容已改变。';
+        missions.m3DdStep4 = true;
+        updateMissionUI();
+      }
+      drawCanvas144();
+    }
+
+    function triggerM144Danger() {
+      stopM144Auto();
+      m144Step = 5;
+      [1, 2, 3, 4].forEach(function (i) {
+        document.getElementById('m144-s' + i).className = 'rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs font-semibold text-gray-300 transition';
+      });
+      const bar = document.getElementById('m144-desc-bar');
+      bar.className = 'mt-3 rounded-lg border border-accentCoral/60 bg-accentCoral/15 p-3 font-mono text-xs font-bold leading-relaxed text-red-200';
+      bar.textContent = '⚠️ 挂载态直写模拟：文件系统可能继续读到缓存中的旧内容，稍后的写回也可能覆盖底层修改。若误改元数据，还可能损坏文件系统。';
+      missions.m3MountedDanger = true;
+      updateMissionUI();
+      drawCanvas144();
+    }
+
+    function toggleM144Auto() {
+      const btn = document.getElementById('m144-auto-btn');
+      if (m144Timer) {
+        stopM144Auto();
+      } else {
+        if (m144Step >= 4) setM144Step(1);
+        btn.textContent = '⏸ 停止播放';
+        m144Timer = setInterval(function () {
+          setM144Step(m144Step + 1, true);
+          if (m144Step === 4) stopM144Auto();
+        }, 1800);
+      }
+    }
+
+    function drawCanvas144() {
+      const canvas = document.getElementById('canvas-14-4');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 24, padR = 24, barW = Math.max(w - padL - padR, 200);
+      const isDanger = (m144Step === 5);
+
+      ctx.fillStyle = isDanger ? '#ff6b6b' : '#58c4dd';
+      ctx.font = '700 12px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(
+        isDanger ? '⚠️ 挂载态直写可能与缓存冲突' : '临时 ext4 镜像结构示意（各区的位置与大小不按比例）',
+        padL,
+        26
+      );
+
+      // 裸块设备字节条带 (y=58, h=84)
+      const by = 58, bh = 84;
+      drawRoundedRect(ctx, padL, by, barW, bh, 8);
+      ctx.fillStyle = '#0f1622'; ctx.fill();
+      ctx.strokeStyle = isDanger ? '#ff6b6b' : '#334663'; ctx.lineWidth = isDanger ? 2.4 : 1.5; ctx.stroke();
+
+      const blocks = [
+        { s: 0.00, e: 0.18, lbl: 'Superblock', sub: '主超级块 0x400', c: '#c084fc', bg: 'rgba(192,132,252,0.20)' },
+        { s: 0.18, e: 0.44, lbl: '元数据区 (Inode/目录)', sub: m144Step >= 3 ? 'lost+found / testfile' : 'lost+found', c: '#c084fc', bg: m144Step === 3 ? 'rgba(192,132,252,0.34)' : 'rgba(192,132,252,0.16)' },
+        { s: 0.44, e: 0.62, lbl: 'Journal 日志', sub: 'Journal', c: '#f0b429', bg: 'rgba(240,180,41,0.14)' },
+        { s: 0.62, e: 1.00, lbl: m144Step === 1 ? '空闲数据块区' : (isDanger ? '内容可能不一致' : m144Step === 4 ? 'HELLO WORLD' : 'hello world'), sub: m144Step >= 3 ? '本次定位的数据块' : 'Data Blocks', c: isDanger ? '#ff6b6b' : (m144Step === 4 ? '#4ade80' : '#58c4dd'), bg: isDanger ? 'rgba(255,107,107,0.30)' : (m144Step === 4 ? 'rgba(74,222,128,0.28)' : 'rgba(88,196,221,0.18)') }
+      ];
+
+      blocks.forEach(function (b) {
+        const x = padL + b.s * barW;
+        const bw = (b.e - b.s) * barW;
+        drawRoundedRect(ctx, x + 2, by + 4, bw - 4, bh - 8, 6);
+        ctx.fillStyle = b.bg; ctx.fill();
+        ctx.strokeStyle = b.c; ctx.lineWidth = 1.6; ctx.stroke();
+
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText(b.lbl, x + bw / 2, by + 34);
+        ctx.fillStyle = b.c; ctx.font = '600 9.5px "JetBrains Mono", monospace';
+        ctx.fillText(b.sub, x + bw / 2, by + 58);
+      });
+
+      // 下半区：当前步骤命令与状态反馈框
+      const cardY = 170, cardH = 124;
+      drawRoundedRect(ctx, padL, cardY, barW, cardH, 10);
+
+      if (isDanger) {
+        ctx.fillStyle = 'rgba(255,107,107,0.14)'; ctx.fill();
+        ctx.strokeStyle = '#ff6b6b'; ctx.lineWidth = 2.4; ctx.stroke();
+        ctx.fillStyle = '#ff6b6b'; ctx.font = '700 13px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('挂载态直写可能与 Page Cache 冲突', w / 2, cardY + 42);
+        ctx.fillStyle = '#fecaca'; ctx.font = '12px Inter, sans-serif';
+        ctx.fillText('文件系统可能读到旧数据，后续写回也可能覆盖直接修改的内容。', w / 2, cardY + 76);
+        ctx.fillStyle = '#f0b429'; ctx.font = '700 11px "JetBrains Mono", monospace';
+        ctx.fillText('本实验仅在从未挂载的临时镜像上执行字节修改。', w / 2, cardY + 104);
+      } else {
+        ctx.fillStyle = '#141b26'; ctx.fill();
+        ctx.strokeStyle = m144Step === 4 ? '#4ade80' : '#233044'; ctx.lineWidth = 1.6; ctx.stroke();
+
+        const stepTitles = [
+          '',
+          '① mkfs.ext4 在新建的临时镜像中创建文件系统',
+          '② debugfs 将 hello world 写入镜像内的 /testfile',
+          '③ strings 扫描文本，debugfs 核对数据块',
+          '④ dd 按已核对的偏移写回 12 字节'
+        ];
+        const stepSubs = [
+          '',
+          '镜像大小 64 MiB，块大小 4 KiB',
+          '文件内容包含换行，镜像始终未挂载',
+          '字节偏移 = 数据块号 × 块大小',
+          '按文件名读回并逐字节验证：HELLO WORLD 加换行'
+        ];
+        ctx.fillStyle = m144Step === 4 ? '#4ade80' : '#58c4dd';
+        ctx.font = '700 12px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText(stepTitles[m144Step], w / 2, cardY + 46);
+        ctx.fillStyle = '#cbd5e1'; ctx.font = '12px Inter, sans-serif';
+        ctx.fillText(stepSubs[m144Step], w / 2, cardY + 84);
+
+        if (m144Step === 4) {
+          drawArrow(ctx, padL + barW * 0.81, cardY - 2, padL + barW * 0.81, by + bh + 4, '#4ade80', 2.6);
+        }
+      }
+    }
+
+    // =========================================================================
+    // MODULE 14.5 Part A: 离线 CLI 实证终端模拟器
+    // =========================================================================
+    const cliPresets = {
+      df_dirs: {
+        out: [
+          '$ df /mnt',
+          'Filesystem     1K-blocks   Used Available Use% Mounted on',
+          '/dev/sdc1       95990964  61104  91030668   1% /mnt',
+          '# 在此文件系统的独立实验目录中创建 100,000 个空目录后',
+          '# df /mnt',
+          'Filesystem     1K-blocks   Used Available Use% Mounted on',
+          '/dev/sdc1       95990964 463180  90628592   1% /mnt'
+        ].join('\n'),
+        exp: '💡 解读（原书 7.2 节）：10 万个空目录不含 1 字节用户文件内容，但维护目录和目录项也需要空间，df Used 增加了 402,076 KiB（约 393 MiB）。'
+      },
+      ls_dev: {
+        out: [
+          '$ ls -l /dev/tty /dev/sda',
+          'crw-rw-rw- 1 root tty  5, 0 Dec 18 11:39 /dev/tty',
+          'brw-rw---- 1 root disk 8, 0 Dec 17 09:49 /dev/sda',
+          '',
+          '$ ps ax | grep bash',
+          ' 6417 pts/9  Ss+ 0:00 -bash',
+          ' 6648 pts/10 Ss  0:00 -bash',
+          '# echo hello >/dev/pts/10   # 终端 2 立刻凭空输出 hello!'
+        ].join('\n'),
+        exp: '💡 解读（原书 7.9~7.10 节）：c 为字符设备，b 为块设备。图中的登录会话使用伪终端；写入有权限访问的 /dev/pts/N，文字就会显示在对应终端。'
+      },
+      mkfs_str: {
+        out: [
+          '$ strings -a -t x fs.img  # 节选；偏移随镜像而变',
+          '  811000 hello world',
+          '$ debugfs -R "bmap /testfile 0" fs.img',
+          '2065'
+        ].join('\n'),
+        exp: '这个例子中，数据块号乘以 4096 得到字节偏移，转换为十六进制后与 strings 输出相同。'
+      },
+      dd_hack: {
+        out: [
+          '$ dd if=replacement of=fs.img bs=1 seek="$offset" conv=notrunc',
+          '12+0 records in',
+          '12+0 records out',
+          '$ debugfs -R "cat /testfile" fs.img',
+          'HELLO WORLD'
+        ].join('\n'),
+        exp: '前一步核对了临时镜像中的偏移。替换 12 字节后，再按文件名读取，确认改动落在 testfile 的数据块。'
+      }
+    };
+
+    function runCliCmd(key) {
+      const d = cliPresets[key];
+      document.getElementById('cli-output').textContent = d.out;
+      document.getElementById('cli-explain').textContent = d.exp;
+    }
+
+    // =========================================================================
+    // MODULE 14.5 Part B: 安全代码库（字符串数组 + .textContent）
+    // =========================================================================
+    const codeRepo = {
+      metadata_sh: [
+        "#!/bin/bash",
+        "# 在当前文件系统创建独立实验目录；运行前可先 cd 到测试文件系统。",
+        "set -e",
+        "count=${1:-10000}",
+        "if [[ ! $count =~ ^[1-9][0-9]{0,4}$ && $count != 100000 ]]; then",
+        "    echo \"目录数量须为 1 到 100000 之间的整数\" >&2",
+        "    exit 1",
+        "fi",
+        "lab=$(mktemp -d \"${PWD}/fs_meta_lab.XXXXXXXX\")",
+        "trap 'rm -rf -- \"$lab\"' EXIT",
+        "",
+        "echo \"创建空目录前（1 KiB 块）\"",
+        "df -k \"$lab\"",
+        "for ((i=0; i<count; i++)); do",
+        "    mkdir \"$lab/$i\"",
+        "done",
+        "echo \"创建 $count 个空目录后（1 KiB 块）\"",
+        "df -k \"$lab\"",
+        "# 退出时自动清理本次新建的目录。"
+      ].join('\n'),
+      pts_sh: [
+        "#!/bin/bash",
+        "# 用法：在终端运行 bash pts_char_demo.sh，默认写自己的终端。",
+        "# 跨终端实验：先在自己的另一终端运行 tty，将所得 /dev/pts/N 作为参数。",
+        "set -eu",
+        "ls -l /dev/tty /dev/null",
+        "if [ -b /dev/sda ]; then ls -l /dev/sda; fi",
+        "if [ \"$#\" -eq 0 ]; then",
+        "    target=$(tty) || { echo \"请在终端运行，或指定自己的 /dev/pts/N\" >&2; exit 1; }",
+        "else",
+        "    target=$1",
+        "    if ! [[ $target =~ ^/dev/pts/[0-9]+$ && -O $target ]]; then",
+        "        echo \"请指定自己拥有的伪终端 /dev/pts/N\" >&2; exit 1",
+        "    fi",
+        "fi",
+        "[[ -c $target && -w $target ]] || { echo \"终端不可写\" >&2; exit 1; }",
+        "printf '正在写入 %s\\n' \"$target\"",
+        "printf '%s\\n' '[终端写入成功]' > \"$target\""
+      ].join('\n'),
+      ext4_sh: [
+        "#!/usr/bin/env bash",
+        "# Linux：需要 e2fsprogs、GNU binutils 与 coreutils。全程使用未挂载的临时镜像。",
+        "set -euo pipefail",
+        "export LC_ALL=C",
+        "work=$(mktemp -d)",
+        "trap 'rm -rf -- \"$work\"' EXIT",
+        "(",
+        "  cd \"$work\"",
+        "  truncate -s 64M fs.img",
+        "  mkfs.ext4 -q -b 4096 -O ^inline_data fs.img",
+        "",
+        "  printf 'hello world\\n' > original",
+        "  debugfs -w -R 'write original /testfile' fs.img",
+        "  # 找到完整字符串，并用 /testfile 的首个数据块确认它确实属于目标文件。",
+        "  hex=$(strings -a -t x fs.img | awk 'NF == 3 && $2 == \"hello\" && $3 == \"world\" {print $1}')",
+        "  block=$(debugfs -R 'bmap /testfile 0' fs.img)",
+        "  [[ $hex =~ ^[0-9a-f]+$ && $block =~ ^[0-9]+$ ]]",
+        "  offset=$((16#$hex))",
+        "  (( block > 0 && offset == block * 4096 ))",
+        "  printf '目标数据偏移 0x%s\\n' \"$hex\"",
+        "",
+        "  printf 'HELLO WORLD\\n' > replacement",
+        "  dd if=replacement of=fs.img bs=1 seek=\"$offset\" conv=notrunc status=none",
+        "  debugfs -R 'dump /testfile result' fs.img",
+        "  cmp replacement result",
+        "  cat result",
+        ")"
+      ].join('\n'),
+      fs_c: [
+        "/* cc -std=c11 -Wall -Wextra -o fs_demo fs_syscalls_demo.c && ./fs_demo */",
+        "#define _XOPEN_SOURCE 600",
+        "#include <errno.h>",
+        "#include <fcntl.h>",
+        "#include <stdio.h>",
+        "#include <stdlib.h>",
+        "#include <unistd.h>",
+        "",
+        "int main(void)",
+        "{",
+        "    FILE *file = tmpfile();",
+        "    if (!file) { perror(\"tmpfile\"); return EXIT_FAILURE; }",
+        "    int fd = fileno(file);",
+        "    char buf[6] = {0};",
+        "    if (write(fd, \"hello linux\", 11) != 11 ||",
+        "        lseek(fd, 6, SEEK_SET) != 6 || read(fd, buf, 5) != 5) {",
+        "        fputs(\"普通文件读写或定位失败\\n\", stderr);",
+        "        fclose(file);",
+        "        return EXIT_FAILURE;",
+        "    }",
+        "    fclose(file);",
+        "    printf(\"[普通文件] 从偏移 6 读出 %s\\n\", buf);",
+        "",
+        "    /* 新建自己的伪终端主端，所以重定向标准输入输出也能运行。 */",
+        "    int tty_fd = posix_openpt(O_RDWR | O_NOCTTY);",
+        "    if (tty_fd < 0) { perror(\"posix_openpt\"); return EXIT_FAILURE; }",
+        "    int stream = lseek(tty_fd, 10, SEEK_SET) == -1 && errno == ESPIPE;",
+        "    close(tty_fd);",
+        "    puts(stream ? \"[终端] lseek 返回 ESPIPE\" : \"[终端] 定位结果异常\");",
+        "    return stream ? EXIT_SUCCESS : EXIT_FAILURE;",
+        "}"
+      ].join('\n')
+    };
+
+    let currentCodeKey = 'metadata_sh';
+
+    let copyTimer;
+    function resetCopyFeedback() {
+      clearTimeout(copyTimer);
+      document.getElementById('copy-code-btn').textContent = '📋 一键复制代码';
+    }
+
+    function switchCodeTab(key) {
+      resetCopyFeedback();
+      currentCodeKey = key;
+      ['metadata_sh', 'pts_sh', 'ext4_sh', 'fs_c'].forEach(function (k) {
+        const el = document.getElementById('code-tab-' + k);
+        if (k === key) el.className = 'code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition';
+        else el.className = 'px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200';
+      });
+      document.getElementById('code-display').textContent = codeRepo[key];
+    }
+
+    function copyCurrentCode() {
+      const text = codeRepo[currentCodeKey];
+      const btn = document.getElementById('copy-code-btn');
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        if (!document.execCommand('copy')) throw new Error('Copy failed');
+        btn.textContent = '✅ 已复制到剪贴板';
+      } catch (e) {
+        btn.textContent = '⚠️ 请手动选择复制';
+      }
+      document.body.removeChild(ta);
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(resetCopyFeedback, 2000);
+    }
+
+    // =========================================================================
+    // MODULE 14.5 Part C: 5 题互动测验
+    // =========================================================================
+    const quizData = [
+      {
+        q: '1. 如果外部存储器上没有文件系统，用户程序直接保存多份文档时会面临什么核心痛点？',
+        options: [
+          'A. 外部存储器完全无法通电启动',
+          'B. 用户必须亲自记住每份数据的保存地址、大小与用途，还要手动管理磁盘空闲区域，极易发生地址覆盖损坏',
+          'C. CPU 无法对内存中的数据进行运算',
+          'D. 所有文档都会被自动加密无法读取'
+        ],
+        ans: 1,
+        exp: '外部存储器本质只支持按指定地址写入规定大小的数据；文件系统将繁杂的地址与空闲区管理抽象为文件名与树状目录。'
+      },
+      {
+        q: '2. 【实验排障】在 /mnt 下连续创建 10 万个空目录（没有写入任何文件内容），执行 df 后却发现已用空间增加了约 393 MiB，原因是什么？',
+        options: [
+          'A. Linux 为每个空目录预填充了 4 KB 的随机垃圾文本',
+          'B. 空目录也需要目录项等管理结构，创建这些目录会占用文件系统空间',
+          'C. 硬盘发生了物理坏道',
+          'D. df 命令把系统内存也算进了磁盘空间'
+        ],
+        ans: 1,
+        exp: '原书 7.2 节实测：创建目录需要记录名称和 inode 等信息。比较前后两次 df 的 Used，可以观察这些目录带来的空间增量。'
+      },
+      {
+        q: '3. 关于 Linux 中“万物皆文件”的设备文件（/dev）规则，以下哪项描述完全正确？',
+        options: [
+          'A. ls -l /dev 中首字母 c 代表块设备，b 代表字符设备',
+          'B. 包括网络适配器在内的所有硬件在 /dev 下都有对应的设备文件',
+          'C. 首字母 c 代表字符设备，b 代表块设备；普通网卡通常通过套接字收发数据',
+          'D. 普通用户默认可以随意直接读写 /dev/sda 整块硬盘'
+        ],
+        ans: 2,
+        exp: 'c 和 b 表示设备类型。谁能打开设备文件取决于访问权限，普通用户通常就能写自己的终端。'
+      },
+      {
+        q: '4. 在本章的终端和磁盘实验中，哪种访问方式正确？',
+        options: [
+          'A. 字符设备只能读不能写，块设备只能写不能读',
+          'B. 终端不支持随机定位，lseek 报 ESPIPE；磁盘块设备可以按偏移读写',
+          'C. 字符设备必须格式化为 ext4 才能使用',
+          'D. 块设备只能通过 echo 命令访问'
+        ],
+        ans: 1,
+        exp: '终端传输连续字符，没有可跳转的文件位置。其他字符设备能否定位由驱动决定。'
+      },
+      {
+        q: '5. 为什么要避免绕过已挂载的文件系统，直接写其底层块设备？',
+        options: [
+          'A. 因为已挂载时 dd 命令无法编译运行',
+          'B. 因为挂载状态下内核 Page Cache 与文件系统元数据仍在内存中维护，直写底层块设备可能造成更新丢失或数据损坏',
+          'C. 因为挂载后磁盘会变成只读光盘',
+          'D. 因为已挂载时块设备文件会自动从 /dev 中消失'
+        ],
+        ans: 1,
+        exp: '原书 7.11 节铁律：绝对不要在文件系统已挂载的状态下绕过文件系统直接写底层块设备，否则极易破坏一致性并损坏数据。'
+      }
+    ];
+
+    const quizAnswered = {};
+
+    function renderQuiz() {
+      const container = document.getElementById('quiz-container');
+      container.innerHTML = '';
+      quizData.forEach(function (item, qIdx) {
+        const card = document.createElement('div');
+        card.className = 'rounded-xl border border-borderDark bg-cardDark p-4';
+
+        const qTitle = document.createElement('div');
+        qTitle.className = 'mb-3 text-sm font-semibold text-white';
+        qTitle.textContent = item.q;
+        card.appendChild(qTitle);
+
+        const optsWrap = document.createElement('div');
+        optsWrap.className = 'space-y-2';
+
+        const fb = document.createElement('div');
+        fb.className = 'mt-3 hidden rounded-lg border p-3 text-xs leading-relaxed';
+
+        item.options.forEach(function (optText, oIdx) {
+          const btn = document.createElement('button');
+          btn.className = 'w-full rounded-lg border border-borderDark bg-panelDark px-3.5 py-2.5 text-left text-xs text-gray-300 transition hover:border-accentCyan/60 hover:text-white';
+          btn.textContent = optText;
+          btn.onclick = function () {
+            if (quizAnswered[qIdx] !== undefined) return;
+            quizAnswered[qIdx] = (oIdx === item.ans);
+
+            const siblings = optsWrap.querySelectorAll('button');
+            siblings.forEach(function (b, bi) {
+              b.disabled = true;
+              if (bi === item.ans) {
+                b.className = 'w-full rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentEmerald';
+              } else if (bi === oIdx && oIdx !== item.ans) {
+                b.className = 'w-full rounded-lg border border-accentCoral bg-accentCoral/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentCoral';
+              } else {
+                b.className = 'w-full rounded-lg border border-borderDark/60 bg-panelDark/50 px-3.5 py-2.5 text-left text-xs text-gray-500';
+              }
+            });
+
+            fb.classList.remove('hidden');
+            if (oIdx === item.ans) {
+              fb.className = 'mt-3 rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-3 text-xs leading-relaxed text-emerald-200';
+              fb.textContent = '✅ 回答正确！' + item.exp;
+            } else {
+              fb.className = 'mt-3 rounded-lg border border-accentCoral/40 bg-accentCoral/10 p-3 text-xs leading-relaxed text-red-200';
+              fb.textContent = '❌ 回答有误。解析：' + item.exp;
+            }
+
+            const score = Object.values(quizAnswered).filter(Boolean).length;
+            const scoreBadge = document.getElementById('quiz-score-badge');
+            scoreBadge.textContent = '得分: ' + score + ' / ' + quizData.length;
+            if (score === quizData.length) {
+              scoreBadge.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3.5 py-1 font-mono text-xs font-bold text-accentEmerald';
+            }
+          };
+          optsWrap.appendChild(btn);
+        });
+
+        card.appendChild(optsWrap);
+        card.appendChild(fb);
+        container.appendChild(card);
+      });
+    }
+
+    // =========================================================================
+    // 主动画循环与 DOMContentLoaded 全量初始化
+    // =========================================================================
+    function animateLoop() {
+      if (m143Anim.active) {
+        m143Anim.t += 0.025;
+        drawCanvas143();
+        if (m143Anim.t >= 1) {
+          m143Anim.active = false;
+          drawCanvas143();
+        }
+      }
+      requestAnimationFrame(animateLoop);
+    }
+
+    function redrawAllCanvases() {
+      drawCanvas141();
+      setM142Dirs(m142Dirs);
+      drawCanvas143();
+      drawCanvas144();
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+      setM141Mode('nofs');
+      selectM141Fs('ext4');
+      setM142Dirs(0);
+      setM142Quota(false);
+      highlightDevField('type');
+      setM144Step(1);
+      runCliCmd('df_dirs');
+      switchCodeTab('metadata_sh');
+      renderQuiz();
+      redrawAllCanvases();
+      requestAnimationFrame(animateLoop);
+
+      window.addEventListener('resize', function () {
+        redrawAllCanvases();
+      });
+    });
+  </script>
+</body>
+</html>

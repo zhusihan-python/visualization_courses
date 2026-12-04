@@ -1,0 +1,2141 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>L11：CPU 高速缓存、局部性与 cache.c | How Linux Works 可视化互动课程</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            bgDark: '#0d1117',
+            cardDark: '#141b26',
+            panelDark: '#0f1622',
+            termDark: '#070a0f',
+            borderDark: '#233044',
+            accentCyan: '#58c4dd',
+            accentGold: '#f0b429',
+            accentEmerald: '#4ade80',
+            accentCoral: '#ff6b6b',
+            accentViolet: '#c084fc'
+          },
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+            mono: ['JetBrains Mono', 'Fira Code', 'Consolas', 'ui-monospace', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      background-color: #0d1117;
+      color: #c9d1d9;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      overflow-wrap: anywhere;
+    }
+    /* 自定义暗黑细滚动条 */
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0d1117;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #233044;
+      border-radius: 4px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #334663;
+    }
+    .glow-cyan { box-shadow: 0 0 18px rgba(88, 196, 221, 0.16); }
+    .glow-gold { box-shadow: 0 0 18px rgba(240, 180, 41, 0.16); }
+    .glow-emerald { box-shadow: 0 0 18px rgba(74, 222, 128, 0.18); }
+    .glow-violet { box-shadow: 0 0 18px rgba(192, 132, 252, 0.16); }
+    .glow-coral { box-shadow: 0 0 18px rgba(255, 107, 107, 0.18); }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.25); }
+    }
+    .pulse-dot {
+      animation: pulseDot 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      min-width: 800px;
+    }
+    .tab-btn-active {
+      background-color: rgba(88, 196, 221, 0.16);
+      border-color: #58c4dd;
+      color: #58c4dd;
+    }
+    .code-tab-active {
+      background-color: #141b26;
+      color: #58c4dd;
+      border-bottom: 2px solid #58c4dd;
+    }
+    input[type="range"] {
+      accent-color: #58c4dd;
+    }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-accentCyan/30 selection:text-white">
+
+  <!-- ===================================================================== -->
+  <!-- 1. 吸顶导航栏 (Sticky Header)                                          -->
+  <!-- ===================================================================== -->
+  <header class="sticky top-0 z-50 border-b border-borderDark bg-bgDark/90 backdrop-blur-md">
+    <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+      <div class="flex items-center gap-3">
+        <span class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-2.5 py-0.5 font-mono text-xs font-bold tracking-wider text-accentCyan">
+          L11
+        </span>
+        <span class="text-sm font-bold text-white sm:text-base">
+          CPU 高速缓存、局部性与 cache.c
+        </span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 sm:gap-4">
+        <nav class="hidden items-center gap-3 text-xs font-medium text-gray-400 md:flex">
+          <a href="#sec-11-1" class="transition hover:text-accentCyan">11.1</a>
+          <a href="#sec-11-2" class="transition hover:text-accentCyan">11.2</a>
+          <a href="#sec-11-3" class="transition hover:text-accentCyan">11.3</a>
+          <a href="#sec-11-4" class="transition hover:text-accentCyan">11.4</a>
+          <a href="#sec-11-5" class="transition hover:text-accentCyan">11.5 实战测验</a>
+        </nav>
+        <div id="header-mission-pill" class="flex items-center gap-1.5 rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold transition-all duration-300">
+          <span id="header-mission-dot" class="h-2 w-2 rounded-full bg-accentGold"></span>
+          <span id="header-mission-text">实验任务: 0 / 3</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ===================================================================== -->
+  <!-- 2. 首屏概览区 (Hero Section)                                           -->
+  <!-- ===================================================================== -->
+  <section class="relative overflow-hidden border-b border-borderDark bg-gradient-to-b from-[#111927] via-bgDark to-bgDark">
+    <div class="pointer-events-none absolute -left-24 -top-24 h-80 w-80 rounded-full bg-accentCyan/10 blur-3xl"></div>
+    <div class="pointer-events-none absolute -right-24 top-10 h-80 w-80 rounded-full bg-accentViolet/10 blur-3xl"></div>
+
+    <div class="relative mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16">
+      <div class="mb-4 inline-flex items-center gap-2 rounded-full border border-borderDark bg-cardDark/80 px-3.5 py-1.5 font-mono text-xs text-accentViolet">
+        <span class="pulse-dot h-2 w-2 rounded-full bg-accentViolet"></span>
+        <span>第四篇 · 存储层次与缓存加速（原书 6.1 ~ 6.6 节）</span>
+      </div>
+
+      <h1 class="mb-4 text-3xl font-extrabold tracking-tight text-white sm:text-4xl lg:text-5xl">
+        CPU 高速缓存、局部性与 cache.c
+        <span class="mt-2 block bg-gradient-to-r from-accentCyan via-accentViolet to-accentGold bg-clip-text text-xl font-bold text-transparent sm:text-2xl lg:text-3xl">
+          —— 寄存器与内存之间的速度鸿沟如何被逐级抹平？
+        </span>
+      </h1>
+      <p class="mb-8 max-w-3xl text-sm leading-relaxed text-gray-300 sm:text-base">
+        寄存器运算不到 1 纳秒，访问内存却要几十纳秒。如果 CPU 每次运算都苦等内存，算力全被浪费。硬件工程师如何在 CPU 内部藏下 <span class="font-mono text-accentViolet">L1 / L2 / L3</span> 多级高速缓存，我们又该如何用 <span class="font-mono text-accentCyan">cache.c</span> 亲手测出三级缓存的“性能悬崖”？
+      </p>
+
+      <!-- 4 张 KPI 黄金胶囊卡片 -->
+      <div class="mb-8 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="glow-cyan rounded-xl border border-accentCyan/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentCyan">Speed Chasm</div>
+          <div class="text-lg font-bold text-white">&lt; 1 ns vs 几十 ns</div>
+          <p class="mt-1 text-xs text-gray-400">频繁等待主存会拖慢程序。缓存可以让常用的指令和数据靠近核心。</p>
+        </div>
+        <div class="glow-gold rounded-xl border border-accentGold/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentGold">Cache Line Unit</div>
+          <div class="text-lg font-bold text-white">64 Bytes</div>
+          <p class="mt-1 text-xs text-gray-400">这台机器每条缓存行包含 64 B。一次载入就能带来多个相邻元素。</p>
+        </div>
+        <div class="glow-violet rounded-xl border border-accentViolet/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentViolet">Multi-Level Cache</div>
+          <div class="text-lg font-bold text-white">32KB / 512KB / 8MB</div>
+          <p class="mt-1 text-xs text-gray-400">Ryzen 1800X 实测 L1d / L2 / L3 阶梯容量，越近核心越快但越小</p>
+        </div>
+        <div class="glow-coral rounded-xl border border-accentCoral/30 bg-cardDark p-4">
+          <div class="mb-1 font-mono text-xs uppercase tracking-wider text-accentCoral">cache.c Cliff</div>
+          <div class="text-lg font-bold text-white">约 19 倍平均耗时差</div>
+          <p class="mt-1 text-xs text-gray-400">每隔 64 B 写一次，32 KB 工作集平均 0.28 ns/次，16 MB 时为 5.41 ns/次</p>
+        </div>
+      </div>
+
+      <!-- 5 步快速导航条 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark/90 p-3">
+        <div class="mb-2 flex items-center justify-between px-1">
+          <span class="font-mono text-xs text-gray-400">本讲探索路线（点击直达对应实验模块）</span>
+          <span class="font-mono text-xs text-accentCyan">4 个高分屏画布 · 3 项自动通关任务</span>
+        </div>
+        <div class="grid grid-cols-2 gap-2 sm:grid-cols-5">
+          <a href="#sec-11-1" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentViolet/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentViolet/15 font-mono font-bold text-accentViolet">1</span>
+            <span class="truncate text-gray-200 group-hover:text-white">11.1 存储金字塔</span>
+          </a>
+          <a href="#sec-11-2" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentGold/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentGold/15 font-mono font-bold text-accentGold">2</span>
+            <span class="truncate text-gray-200 group-hover:text-white">11.2 缓存块与脏回写</span>
+          </a>
+          <a href="#sec-11-3" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCoral/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCoral/15 font-mono font-bold text-accentCoral">3</span>
+            <span class="truncate text-gray-200 group-hover:text-white">11.3 cache.c 阶梯实验</span>
+          </a>
+          <a href="#sec-11-4" class="group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentEmerald/60">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentEmerald/15 font-mono font-bold text-accentEmerald">4</span>
+            <span class="truncate text-gray-200 group-hover:text-white">11.4 访问局部性</span>
+          </a>
+          <a href="#sec-11-5" class="col-span-2 group flex items-center gap-2 rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs transition hover:border-accentCyan/60 sm:col-span-1">
+            <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accentCyan/15 font-mono font-bold text-accentCyan">5</span>
+            <span class="truncate text-gray-200 group-hover:text-white">11.5 源码与测验</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- 主体实验模块容器                                                        -->
+  <!-- ===================================================================== -->
+  <main class="mx-auto max-w-6xl space-y-10 px-4 py-10 sm:px-6">
+
+    <!-- =================================================================== -->
+    <!-- Module 11.1: 存储层次金字塔与多级缓存拓扑（Canvas 1）                 -->
+    <!-- =================================================================== -->
+    <section id="sec-11-1" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentViolet/15 px-2 py-0.5 font-mono text-xs font-bold text-accentViolet">MODULE 11.1</span>
+          <span class="font-mono text-xs text-gray-400">原书第 6 章开篇 &amp; 6.3 节 · 图 6-1 &amp; sysfs</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">存储层次金字塔与多级缓存拓扑</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          越靠近 CPU 顶层，存储器容量越小、价格越贵、但访问速度越快。点击下方层级或右侧多级缓存按钮，查看原书 8 核 Ryzen 1800X 的 <span class="font-mono text-accentViolet">/sys/devices/system/cpu/cpu0/cache/index*</span> 拓扑示例。图中每个物理核只列一个逻辑 CPU，具体编号以本机为准。
+        </p>
+      </div>
+
+      <!-- Part A: High-DPI Canvas 1 + sysfs 拓扑 Tab -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap gap-2">
+            <button id="m111-tab-l1d" onclick="selectM111Cache('l1d')" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-1.5 font-mono text-xs font-semibold transition">
+              index0 · L1d (32KB 独享)
+            </button>
+            <button id="m111-tab-l1i" onclick="selectM111Cache('l1i')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan/60">
+              index1 · L1i (64KB 独享)
+            </button>
+            <button id="m111-tab-l2" onclick="selectM111Cache('l2')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentViolet/60">
+              index2 · L2 (512KB 独享)
+            </button>
+            <button id="m111-tab-l3" onclick="selectM111Cache('l3')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentGold/60">
+              index3 · L3 (8MB 分组共享)
+            </button>
+          </div>
+          <span class="font-mono text-xs text-gray-400">点击左侧金字塔层级亦可互动</span>
+        </div>
+
+        <!-- Canvas #1 (左 4%~47% 金字塔 | 留白 47%~55% | 右 55%~96% 8 核缓存拓扑 + 延迟标尺) -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-11-1" class="h-[340px] cursor-pointer"></canvas>
+        </div>
+
+        <!-- sysfs 实时参数检视卡 -->
+        <div id="m111-sysfs-card" class="mt-4 grid grid-cols-1 gap-3 rounded-xl border border-accentViolet/30 bg-cardDark p-3.5 sm:grid-cols-4 font-mono text-xs"></div>
+      </div>
+
+      <!-- Part B: 原书 6.3 节实机参数对照表 + 缓存组与 CPU 亲和性 -->
+      <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark lg:col-span-8">
+          <table class="w-full text-left font-mono text-xs">
+            <thead>
+              <tr class="border-b border-borderDark bg-panelDark text-gray-400">
+                <th class="px-3.5 py-2.5">sysfs 目录</th>
+                <th class="px-3.5 py-2.5">名称</th>
+                <th class="px-3.5 py-2.5">type (类型)</th>
+                <th class="px-3.5 py-2.5">shared_cpu_list</th>
+                <th class="px-3.5 py-2.5">size (容量)</th>
+                <th class="px-3.5 py-2.5">缓存块大小</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-borderDark/60 text-gray-300">
+              <tr>
+                <td class="px-3.5 py-2 text-accentCyan">index0</td>
+                <td class="px-3.5 py-2 font-bold text-white">L1d</td>
+                <td class="px-3.5 py-2">Data (仅数据)</td>
+                <td class="px-3.5 py-2 text-accentEmerald">0</td>
+                <td class="px-3.5 py-2 font-bold text-accentCyan">32 KB</td>
+                <td class="px-3.5 py-2 text-accentGold">64 B</td>
+              </tr>
+              <tr>
+                <td class="px-3.5 py-2 text-accentCyan">index1</td>
+                <td class="px-3.5 py-2 font-bold text-white">L1i</td>
+                <td class="px-3.5 py-2">Instruction (仅指令)</td>
+                <td class="px-3.5 py-2 text-accentEmerald">0</td>
+                <td class="px-3.5 py-2 font-bold text-accentCyan">64 KB</td>
+                <td class="px-3.5 py-2 text-accentGold">64 B</td>
+              </tr>
+              <tr>
+                <td class="px-3.5 py-2 text-accentViolet">index2</td>
+                <td class="px-3.5 py-2 font-bold text-white">L2</td>
+                <td class="px-3.5 py-2">Unified (数据+指令)</td>
+                <td class="px-3.5 py-2 text-accentEmerald">0</td>
+                <td class="px-3.5 py-2 font-bold text-accentViolet">512 KB</td>
+                <td class="px-3.5 py-2 text-accentGold">64 B</td>
+              </tr>
+              <tr>
+                <td class="px-3.5 py-2 text-accentGold">index3</td>
+                <td class="px-3.5 py-2 font-bold text-white">L3</td>
+                <td class="px-3.5 py-2">Unified (数据+指令)</td>
+                <td class="px-3.5 py-2 font-bold text-accentGold">0-3（CPU 0 所在组）</td>
+                <td class="px-3.5 py-2 font-bold text-accentGold">8192 KB (8 MB)</td>
+                <td class="px-3.5 py-2 text-accentGold">64 B</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 lg:col-span-4">
+          <div class="mb-1.5 font-mono text-xs font-bold text-accentGold">如何让两个进程使用不同的 L3？</div>
+          <p class="text-xs leading-relaxed text-gray-300">
+            在图示编号中，CPU 0 和 4 分属不同的 L3 共享组。若要分别固定两个进程，可分别用 <code>taskset -c 0 ./程序A</code> 和 <code>taskset -c 4 ./程序B</code> 启动。只给进程设置 <code>-c 0,4</code> 则允许它在两个 CPU 中任选一个。
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 11.2: Cache Line、回写脏标记与脏块淘汰剧场（Canvas 2）      -->
+    <!-- =================================================================== -->
+    <section id="sec-11-2" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentGold/15 px-2 py-0.5 font-mono text-xs font-bold text-accentGold">MODULE 11.2</span>
+          <span class="font-mono text-xs text-gray-400">原书 6.1 ~ 6.2 节 · 复刻图 6-2 ~ 6-9</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">Cache Line、回写脏标记与脏块淘汰剧场</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          为了方便理解，原书构建了一个 50 B 高速缓存（5 个 10 B 缓存块）与双寄存器 <span class="font-mono text-accentCyan">R0 / R1</span> 的教学模型。图中省略其他缓存层，直接连接主存。每次示例读写 10 B，地址范围不含右端点。比较淘汰干净块与脏块时的数据传输。
+        </p>
+      </div>
+
+      <!-- Part A: 步进控制 + High-DPI Canvas 2 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap gap-2">
+            <button id="m112-s1" onclick="setM112Step(1)" class="tab-btn-active rounded-lg border border-accentCyan px-2.5 py-1.5 font-mono text-xs font-semibold transition">
+              ① 读 300→R0 (Miss)
+            </button>
+            <button id="m112-s2" onclick="setM112Step(2)" class="rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentEmerald">
+              ② 再读 300→R1 (Hit!)
+            </button>
+            <button id="m112-s3" onclick="setM112Step(3)" class="rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentGold">
+              ③ 改写地址 300
+            </button>
+            <button id="m112-s4" onclick="setM112Step(4)" class="rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentViolet">
+              ④ 满载读 350 (淘汰)
+            </button>
+          </div>
+          <button id="m112-auto-btn" onclick="toggleM112Auto()" class="rounded-lg border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1.5 font-mono text-xs font-bold text-accentEmerald transition hover:bg-accentEmerald/25">
+            ▶ 自动播放
+          </button>
+        </div>
+
+        <!-- Canvas #2 (左：主存 300~360 | 中：5 槽高速缓存含脏标记 | 右：寄存器 R0/R1) -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-11-2" class="h-[340px]"></canvas>
+        </div>
+
+        <div id="m112-desc-bar" class="mt-3 rounded-lg border border-borderDark bg-cardDark p-3 font-mono text-xs leading-relaxed text-gray-300"></div>
+
+        <!-- Part B: Write-back vs Write-through 对比 + 脏块淘汰对照 -->
+        <div class="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <div class="rounded-xl border border-borderDark bg-cardDark p-3.5 lg:col-span-6">
+            <div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+              <span class="font-mono text-xs font-bold text-accentGold">写入策略对比：回写 vs 直写</span>
+              <div class="flex gap-1.5">
+                <button id="m112-wp-wb" onclick="setM112WritePolicy('wb')" class="tab-btn-active rounded border border-accentCyan px-2.5 py-1 font-mono text-[11px] font-bold transition">Write-back (回写)</button>
+                <button id="m112-wp-wt" onclick="setM112WritePolicy('wt')" class="rounded border border-borderDark bg-panelDark px-2.5 py-1 font-mono text-[11px] font-semibold text-gray-300 transition hover:border-accentCoral">Write-through (直写)</button>
+              </div>
+            </div>
+            <p id="m112-wp-desc" class="text-xs leading-relaxed text-gray-300"></p>
+          </div>
+
+          <div class="flex flex-col justify-between rounded-xl border border-accentCoral/40 bg-accentCoral/5 p-3.5 lg:col-span-6">
+            <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <span class="font-mono text-xs font-bold text-accentCoral">对照实验 · 淘汰脏块</span>
+              <button id="m112-dirty-demo" onclick="triggerM112Thrashing()" class="rounded-lg border border-accentCoral/60 bg-accentCoral/20 px-3 py-1.5 font-mono text-xs font-bold text-white shadow transition hover:bg-accentCoral/30 active:scale-95">
+                演示脏块淘汰（回写）
+              </button>
+            </div>
+            <p id="m112-thrash-note" class="text-xs leading-relaxed text-gray-300">
+              在回写模式下，淘汰脏块时需要保留修改过的数据。点击按钮，对照步骤④观察额外的写回。
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <!-- 随堂实验任务 1 -->
+      <div id="mission-1-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">1</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #1：观察命中、脏标记和脏块淘汰</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请体验步骤②的缓存命中，在回写模式下观察步骤③的脏标记，并点击「演示脏块淘汰」追踪被替换数据的去向。
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m1-step-a" class="text-gray-400">○ ① 体验缓存命中 (步骤 ②)</span>
+              <span id="m1-step-b" class="text-gray-400">○ ② 体验脏标记回写 (步骤 ③)</span>
+              <span id="m1-step-c" class="text-gray-400">○ ③ 观察脏块淘汰</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-1-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/3)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 11.3: cache.c 阶梯悬崖实证实验室（Canvas 3 + 实验任务 2）        -->
+    <!-- =================================================================== -->
+    <section id="sec-11-3" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentCoral/15 px-2 py-0.5 font-mono text-xs font-bold text-accentCoral">MODULE 11.3</span>
+          <span class="font-mono text-xs text-gray-400">原书 6.4 节 · 复刻图 6-10 / 6-11 &amp; cache.c 14 组实测数据</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">cache.c 阶梯悬崖实证实验室</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          程序反复扫描同一片内存，每隔 64 B 写一个字节。图中每一点是<strong>总耗时 ÷ 写入次数</strong>。拖动滑块，把原书样机从 4 KB 到 32 MB 的测量结果与各级缓存容量对照。
+        </p>
+      </div>
+
+      <!-- Part A: 纵轴切换 + 工作集滑块 + High-DPI Canvas 3 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap gap-2">
+            <button id="m113-y-lin" onclick="setM113Scale('linear')" class="tab-btn-active rounded-lg border border-accentCyan px-3 py-2 text-xs font-semibold transition">
+              📈 线性纵轴（图 6-10）
+            </button>
+            <button id="m113-y-log" onclick="setM113Scale('log')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentViolet/60">
+              🔬 对数纵轴 lg(平均耗时/ns)（图 6-11 · 清晰看阶梯）
+            </button>
+          </div>
+          <div class="flex items-center gap-3 rounded-lg border border-borderDark bg-cardDark px-3 py-1.5">
+            <label for="m113-slider" class="font-mono text-xs text-gray-300">工作集 2<sup>x</sup>:</label>
+            <input id="m113-slider" type="range" min="0" max="13" step="1" value="0" oninput="setM113Idx(this.value)" class="w-32 sm:w-44 cursor-pointer" />
+            <span id="m113-size-val" class="w-20 text-right font-mono text-xs font-bold text-accentCyan">4 KB</span>
+          </div>
+        </div>
+
+        <!-- Canvas #3 -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-11-3" class="h-[320px]"></canvas>
+        </div>
+
+        <!-- 实时探针读数卡 -->
+        <div class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div class="rounded-lg border border-accentCyan/30 bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">当前测试工作集</div>
+            <div id="m113-kpi-size" class="mt-1 font-mono text-base font-bold text-accentCyan">4 KB (2<sup>2</sup> KB)</div>
+          </div>
+          <div class="rounded-lg border border-accentViolet/30 bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">工作集与样机缓存容量对照</div>
+            <div id="m113-kpi-tier" class="mt-1 font-mono text-base font-bold text-accentEmerald">L1d 缓存内</div>
+          </div>
+          <div class="rounded-lg border border-accentGold/30 bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">每次写入的平均耗时</div>
+            <div id="m113-kpi-ns" class="mt-1 font-mono text-base font-bold text-accentGold">0.477 ns/次</div>
+          </div>
+          <div class="rounded-lg border border-accentCoral/30 bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">相对 32 KB 工作集的耗时</div>
+            <div id="m113-kpi-mult" class="mt-1 font-mono text-base font-bold text-accentEmerald">1.70×</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Part B: -O3 编译说明 + 原书 3 点实验细节解析 -->
+      <div class="mb-5 grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div class="rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 lg:col-span-5">
+          <div class="mb-1.5 font-mono text-xs font-bold text-accentGold">⚙️ 为什么这个实验使用 -O3？</div>
+          <p class="text-xs leading-relaxed text-gray-300">
+            <span class="font-mono text-white">cc -O3 -o cache cache.c</span><br />
+            开启优化可减少循环计数等开销，让工作集大小带来的差异更容易观察。比较不同工作集时，应使用同一个可执行文件。
+          </p>
+        </div>
+        <div class="rounded-xl border border-borderDark bg-panelDark p-4 lg:col-span-7">
+          <div class="mb-2 font-mono text-xs font-bold text-accentCyan">🔬 读懂实验数据的 3 点严谨说明（原书 6.4 节）</div>
+          <ul class="space-y-1.5 text-xs leading-relaxed text-gray-300">
+            <li>• <strong class="text-white">为何 4 KB (0.477ns) 反比 32 KB (0.280ns) 略慢？</strong> 工作集越小，完成相同写入次数时就要多执行几轮外层循环。循环开销和测量波动都可能影响结果。</li>
+            <li>• <strong class="text-white">如何理解 0.280 ns/次？</strong>CPU 可以让多次写入重叠进行，这个平均数反映整段循环的写入吞吐。单次独立访存等待多久，需要另做测量。</li>
+            <li>• <strong class="text-white">重形态、轻绝对值：</strong>工作集增大时，原有缓存能留住的数据比例可能降低。图中色带按样机容量划分，单靠耗时无法确定每次访问命中了哪一级。</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- 随堂实验任务 2 -->
+      <div id="mission-2-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">2</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #2：用对数轴捕获 19× 缓存悬崖</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请切换至「<strong>🔬 对数纵轴 lg(平均耗时/ns)</strong>」，并拖动滑块分别探测 <strong>32 KB 工作集</strong> 与 <strong>16 MB 工作集</strong> 验证 ~19× 落差！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m2-step-a" class="text-gray-400">○ ① 切换至对数纵轴 lg(平均耗时/ns)</span>
+              <span id="m2-step-b" class="text-gray-400">○ ② 探测 32 KB 工作集</span>
+              <span id="m2-step-c" class="text-gray-400">○ ③ 探测 16 MB 工作集</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-2-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/3)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 11.4: 访问局部性（时间 & 空间局部性）对比沙盒（Canvas 4）        -->
+    <!-- =================================================================== -->
+    <section id="sec-11-4" class="scroll-mt-20 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div class="mb-5">
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentEmerald/15 px-2 py-0.5 font-mono text-xs font-bold text-accentEmerald">MODULE 11.4</span>
+          <span class="font-mono text-xs text-gray-400">原书 6.5 ~ 6.6 节 · Bad vs. Good 局部性对比</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">访问局部性（时间局部性 &amp; 空间局部性）对比沙盒</h2>
+        <p class="mt-1 text-sm text-gray-400">
+          本模型从空缓存开始，一次只容纳一条 64 B 缓存行。对齐的数组每项占 4 B，按指定顺序访问 32 次，不考虑预取。切换访问模式与步长，对比 <span class="font-mono text-accentEmerald">93.75%</span> 与 <span class="font-mono text-accentCoral">0%</span> 命中率的天壤之别！
+        </p>
+      </div>
+
+      <!-- Part A: 访问模式与步长控制 + High-DPI Canvas 4 -->
+      <div class="mb-6 rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap gap-2">
+            <button id="m114-mode-seq" onclick="setM114Mode('seq')" class="rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3 py-2 text-xs font-bold text-accentEmerald transition">
+              ✅ 顺序访问（高空间局部性 · 步长 4B）
+            </button>
+            <button id="m114-mode-jump" onclick="setM114Mode('jump')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentCoral/60">
+              ❌ 跨步跳跃（步长 64B / 每次跨一行）
+            </button>
+            <button id="m114-mode-temp" onclick="setM114Mode('temp')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentCyan/60">
+              🔁 时间局部性（循环热点复用）
+            </button>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="font-mono text-xs text-gray-400">步长:</span>
+            <button id="m114-st-4" onclick="setM114Stride(4)" class="tab-btn-active rounded border border-accentCyan px-2 py-1 font-mono text-xs font-bold">4B</button>
+            <button id="m114-st-16" onclick="setM114Stride(16)" class="rounded border border-borderDark bg-cardDark px-2 py-1 font-mono text-xs text-gray-300 hover:border-accentGold">16B</button>
+            <button id="m114-st-64" onclick="setM114Stride(64)" class="rounded border border-borderDark bg-cardDark px-2 py-1 font-mono text-xs text-gray-300 hover:border-accentCoral">64B</button>
+            <button id="m114-play-btn" onclick="playM114Anim()" class="rounded-lg bg-accentCyan px-3.5 py-1.5 font-mono text-xs font-bold text-bgDark shadow transition hover:bg-cyan-300 active:scale-95">
+              ▶ 播放访问动画
+            </button>
+          </div>
+        </div>
+
+        <!-- Canvas #4: 8 行 × 16 个 4B int (每行 = 1 条 64B Cache Line) -->
+        <div class="overflow-x-auto rounded-xl border border-borderDark bg-termDark">
+          <canvas id="canvas-11-4" class="h-[310px]"></canvas>
+        </div>
+
+        <!-- 实时统计面板 -->
+        <div class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div class="rounded-lg border border-accentEmerald/30 bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">Cache Hit (命中)</div>
+            <div id="m114-stat-hit" class="mt-1 font-mono text-lg font-bold text-accentEmerald">0 次</div>
+          </div>
+          <div class="rounded-lg border border-accentCoral/30 bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">Cache Miss (未命中)</div>
+            <div id="m114-stat-miss" class="mt-1 font-mono text-lg font-bold text-accentCoral">0 次</div>
+          </div>
+          <div class="rounded-lg border border-accentCyan/30 bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">实时缓存命中率</div>
+            <div id="m114-stat-rate" class="mt-1 font-mono text-lg font-bold text-accentCyan">0.0%</div>
+          </div>
+          <div class="rounded-lg border border-accentGold/30 bg-cardDark p-3">
+            <div class="font-mono text-[11px] text-gray-400">模型总耗时（假设命中 0.5 ns、未命中 50 ns）</div>
+            <div id="m114-stat-time" class="mt-1 font-mono text-lg font-bold text-accentGold">0.0 ns</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Part B: 工程优化启示卡（原书 6.5 & 6.6 节） -->
+      <div class="mb-5 grid grid-cols-1 gap-4 md:grid-cols-2">
+        <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-4">
+          <div class="mb-1.5 font-mono text-xs font-bold text-accentEmerald">🚀 高性能软件设计铁律（原书 6.6 节）</div>
+          <p class="text-xs leading-relaxed text-gray-300">
+            要想吃满 CPU 高速缓存，核心是在<strong>数据结构与算法</strong>上减小单位时间的内存访问范围：优先使用连续数组而非指针四处乱跳的链表，尽量顺序遍历让每条 64 B Cache Line 里的 16 个 <span class="font-mono text-white">int</span> 全部物尽其用，并将热点工作集控制在 L1/L2/L3 容量之内。
+          </p>
+        </div>
+        <div class="rounded-xl border border-accentGold/30 bg-panelDark p-4">
+          <div class="mb-1.5 font-mono text-xs font-bold text-accentGold">🩺 线上性能骤降排障视角</div>
+          <p class="text-xs leading-relaxed text-gray-300">
+            如果仅仅修改了某个配置参数（如增大哈希表桶数或增大批处理 Buffer），程序性能却突然断崖式暴跌，可以对照<strong>调整前后的工作集大小、缓存未命中次数和运行时间</strong>，判断缓存是否成了瓶颈。
+          </p>
+        </div>
+      </div>
+
+      <!-- 随堂实验任务 3 -->
+      <div id="mission-3-card" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentGold/40 bg-accentGold/5 p-4 transition-all duration-300">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accentGold/20 font-mono text-xs font-bold text-accentGold">3</span>
+          <div>
+            <div class="text-sm font-bold text-white">随堂实验任务 #3：亲眼见证 93.75% vs 0% 命中率天堑</div>
+            <p class="mt-0.5 text-xs text-gray-300">
+              请分别播放一次「<strong>✅ 顺序访问（步长 4B）</strong>」与一次「<strong>❌ 跨步跳跃（步长 64B）</strong>」，对比两者的命中率与总耗时！
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 font-mono text-[11px]">
+              <span id="m3-step-a" class="text-gray-400">○ ① 播放顺序访问 (步长 4B → 93.8% 命中)</span>
+              <span id="m3-step-b" class="text-gray-400">○ ② 播放跨步跳跃 (步长 64B → 0% 命中)</span>
+            </div>
+          </div>
+        </div>
+        <span id="mission-3-badge" class="rounded-full border border-accentGold/40 bg-accentGold/10 px-3 py-1 font-mono text-xs font-semibold text-accentGold">
+          进行中 (0/2)
+        </span>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- Module 11.5: 章末实战 CLI、完整源码库、5 题测验与 12 条总结矩阵         -->
+    <!-- =================================================================== -->
+    <section id="sec-11-5" class="scroll-mt-20 space-y-6 rounded-2xl border border-borderDark bg-cardDark p-5 sm:p-7">
+      <div>
+        <div class="mb-1 flex items-center gap-2">
+          <span class="rounded-md bg-accentCyan/15 px-2 py-0.5 font-mono text-xs font-bold text-accentCyan">MODULE 11.5</span>
+          <span class="font-mono text-xs text-gray-400">CLI 排障 · 原书代码清单 6-1 · 5 题测验 · 总结矩阵</span>
+        </div>
+        <h2 class="text-xl font-bold text-white sm:text-2xl">离线 Linux 实证终端、完整源码库与随堂测验</h2>
+      </div>
+
+      <!-- Part A: 离线 CLI 排障终端模拟器 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part A · 离线 Linux 缓存探查与压测终端（点击查看示例输出）</h3>
+          <span class="font-mono text-xs text-gray-500">ubuntu@how-linux-works:~/ch06$</span>
+        </div>
+        <div class="mb-3 flex flex-wrap gap-2">
+          <button onclick="runCliCmd('sysfs')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentViolet transition hover:border-accentViolet">
+            $ 查看 L1/L2/L3 缓存拓扑 (sysfs)
+          </button>
+          <button onclick="runCliCmd('run_o3')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentEmerald transition hover:border-accentEmerald">
+            $ 编译并运行 cache.c (-O3)
+          </button>
+          <button onclick="runCliCmd('no_o3')" class="rounded-lg border border-accentCoral/50 bg-accentCoral/10 px-3 py-1.5 font-mono text-xs text-accentCoral transition hover:bg-accentCoral/20">
+            $ 对比 -O0 编译
+          </button>
+          <button onclick="runCliCmd('l3_iso')" class="rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs text-accentGold transition hover:border-accentGold">
+            $ 检查 0 号与 4 号核 L3 隔离
+          </button>
+        </div>
+        <div class="rounded-xl border border-borderDark bg-termDark p-4 font-mono text-xs leading-relaxed">
+          <pre id="cli-output" class="overflow-x-auto whitespace-pre-wrap text-gray-200"></pre>
+          <div id="cli-explain" class="mt-3 border-t border-borderDark/80 pt-2.5 text-accentGold"></div>
+        </div>
+      </div>
+
+      <!-- Part B: 多标签完整代码库 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-bold text-white">Part B · 缓存压测示例（改编自代码清单 6-1）、拓扑脚本与局部性实验</h3>
+          <button id="copy-code-btn" onclick="copyCurrentCode()" class="rounded-lg border border-accentCyan/40 bg-accentCyan/10 px-3 py-1.5 font-mono text-xs font-semibold text-accentCyan transition hover:bg-accentCyan/20">
+            📋 一键复制代码
+          </button>
+        </div>
+
+        <div class="flex flex-wrap rounded-t-lg border-b border-borderDark bg-termDark/70">
+          <button onclick="switchCodeTab('cache_c')" id="code-tab-cache_c" class="code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition">
+            cache.c
+          </button>
+          <button onclick="switchCodeTab('inspect_sh')" id="code-tab-inspect_sh" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            inspect_cache_sysfs.sh
+          </button>
+          <button onclick="switchCodeTab('locality_c')" id="code-tab-locality_c" class="px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200">
+            locality_bench.c
+          </button>
+        </div>
+        <div class="overflow-x-auto rounded-b-lg border border-t-0 border-borderDark bg-termDark p-4">
+          <pre class="font-mono text-xs leading-relaxed text-gray-200"><code id="code-display"></code></pre>
+        </div>
+      </div>
+
+      <!-- Part C: 5 题互动测验 -->
+      <div class="rounded-xl border border-borderDark bg-panelDark p-4 sm:p-5">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">Part C · 5 题随堂互动测验（含真实数据与排障题）</h3>
+            <p class="text-xs text-gray-400">巩固存储层次、Write-back 脏块淘汰、cache.c 阶梯规律与空间/时间局部性</p>
+          </div>
+          <div id="quiz-score-badge" class="rounded-full border border-accentCyan/40 bg-accentCyan/10 px-3.5 py-1 font-mono text-xs font-bold text-accentCyan">
+            得分: 0 / 5
+          </div>
+        </div>
+        <div id="quiz-container" class="space-y-4"></div>
+      </div>
+
+      <!-- Part D: 12 条核心要点总结矩阵 -->
+      <div>
+        <h3 class="mb-3 text-sm font-bold text-white">Part D · L11 核心要点速查矩阵（12 条）</h3>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">01 · 存储金字塔三向权衡</div>
+            <p class="text-xs text-gray-400">寄存器 → 高速缓存 → 主存 → 外存：越靠近顶层容量越小、单价越高，但访问速度越快。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">02 · 高速缓存是硬件自动机制</div>
+            <p class="text-xs text-gray-400">CPU 内置高速缓存用于抹平寄存器（&lt;1ns）与主存（几十 ns）的鸿沟，常规读写由硬件透明完成。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">03 · 64 B Cache Line 粒度</div>
+            <p class="text-xs text-gray-400">内存数据按缓存块（x86_64 为 64 字节）整条载入缓存，读取 1 个字节会顺带把相邻字节一起拉进来。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">04 · 回写 (Write-back) 与脏标记</div>
+            <p class="text-xs text-gray-400">写命中时更新缓存行并标脏。该行可以接收更多修改，淘汰脏行时需要向下一级写回最新数据。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">05 · 脏块淘汰与缓存抖动</div>
+            <p class="text-xs text-gray-400">淘汰脏块带来额外写流量。缓存抖动是常用行被反复逐出、再次访问又频繁未命中，干净的行也可能发生抖动。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">06 · L1 / L2 / L3 多级分层</div>
+            <p class="text-xs text-gray-400">本例中 L1 分 L1d（数据）与 L1i（指令）单核独享，L2 单核独享，L3 容量最大（如 8MB）常由多核分组共享。</p>
+          </div>
+          <div class="rounded-xl border border-accentViolet/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentViolet">07 · sysfs 查看本机缓存规格</div>
+            <p class="text-xs text-gray-400">读取 /sys/devices/system/cpu/cpu0/cache/index*/ 下的 type、size、shared_cpu_list 与 coherency_line_size。</p>
+          </div>
+          <div class="rounded-xl border border-accentCoral/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCoral">08 · cache.c 的工作集曲线</div>
+            <p class="text-xs text-gray-400">样机上，工作集从 32 KB 增至 16 MB 时，每次写入的平均耗时增加到约 19 倍。</p>
+          </div>
+          <div class="rounded-xl border border-accentGold/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentGold">09 · -O3 编译与对数纵轴技巧</div>
+            <p class="text-xs text-gray-400">用 -O3 减少循环本身的开销。对数轴把相同倍数的耗时变化画成相同的高度差。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">10 · 时间局部性</div>
+            <p class="text-xs text-gray-400">刚被访问过的数据近期大概率会被再次访问（如循环体代码与高频累加变量），提高缓存复用的机会。</p>
+          </div>
+          <div class="rounded-xl border border-accentEmerald/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentEmerald">11 · 空间局部性</div>
+            <p class="text-xs text-gray-400">访问某地址后大概率继续访问其相邻地址（如顺序遍历数组），在本模型中，按 4 B 步长依次读取时，每载入一行就能再命中 15 次。</p>
+          </div>
+          <div class="rounded-xl border border-accentCyan/30 bg-panelDark p-3.5">
+            <div class="mb-1 font-mono text-xs font-bold text-accentCyan">12 · 算法数据结构与缓存排障</div>
+            <p class="text-xs text-gray-400">控制工作集落在缓存容量内可大幅提速；修改系统配置后若性能骤降，可用实际的访问模式与未命中统计检查缓存的影响。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- 页脚 (Footer)                                                         -->
+  <!-- ===================================================================== -->
+  <footer class="border-t border-borderDark bg-panelDark/50 py-8 text-center">
+    <div class="mx-auto max-w-6xl px-4">
+      <div class="font-mono text-xs font-semibold text-accentCyan">
+        《How Linux Works》L11 · 3Blue1Brown 工程美学标准
+      </div>
+      <p class="mt-1.5 text-xs text-gray-500">
+        CPU 高速缓存、局部性与 cache.c（原书第 6 章 6.1~6.6 节） · 下一讲：L12 TLB 快表与超线程（Hyper-Threading）
+      </p>
+    </div>
+  </footer>
+
+  <!-- ===================================================================== -->
+  <!-- 核心交互与高分屏 Retina Canvas 引擎脚本                                 -->
+  <!-- ===================================================================== -->
+  <script>
+    // =========================================================================
+    // 0. 通用工具函数：High-DPI Canvas 初始化 & 兼容圆角矩形 & 箭头
+    // =========================================================================
+    function setupCanvas(canvas) {
+      if (!canvas) return null;
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      const width = Math.max(rect.width || 600, 280);
+      const height = rect.height || 300;
+      canvas.width = width * dpr;
+      canvas.height = height * dpr;
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.scale(dpr, dpr);
+      return { ctx, width, height };
+    }
+
+    function drawRoundedRect(ctx, x, y, w, h, r) {
+      const radius = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.lineTo(x + w - radius, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+      ctx.lineTo(x + w, y + h - radius);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+      ctx.lineTo(x + radius, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+      ctx.lineTo(x, y + radius);
+      ctx.quadraticCurveTo(x, y, x + radius, y);
+      ctx.closePath();
+    }
+
+    function drawArrow(ctx, x1, y1, x2, y2, color, lw) {
+      const headLen = 8;
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = lw || 1.8;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
+      ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // =========================================================================
+    // 全局 3 项随堂实验任务状态管理
+    // =========================================================================
+    const missions = {
+      m1Hit: false,
+      m1Dirty: false,
+      m1Thrash: false,
+      m1Done: false,
+      m2Log: false,
+      m2L1: false,
+      m2Ram: false,
+      m2Done: false,
+      m3Seq: false,
+      m3Jump: false,
+      m3Done: false
+    };
+
+    function updateMissionUI() {
+      // Mission 1
+      if (missions.m1Hit) {
+        const el = document.getElementById('m1-step-a');
+        el.textContent = '✅ ① 已体验缓存命中 (步骤 ②)';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m1Dirty) {
+        const el = document.getElementById('m1-step-b');
+        el.textContent = '✅ ② 已体验脏标记回写 (步骤 ③)';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m1Thrash) {
+        const el = document.getElementById('m1-step-c');
+        el.textContent = '✅ ③ 已观察脏块淘汰';
+        el.className = 'text-accentEmerald';
+      }
+      const m1Cnt = (missions.m1Hit ? 1 : 0) + (missions.m1Dirty ? 1 : 0) + (missions.m1Thrash ? 1 : 0);
+      const b1 = document.getElementById('mission-1-badge');
+      const c1 = document.getElementById('mission-1-card');
+      if (m1Cnt === 3) {
+        missions.m1Done = true;
+        b1.textContent = '✅ 任务 1 通关';
+        b1.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c1.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b1.textContent = '进行中 (' + m1Cnt + '/3)';
+      }
+
+      // Mission 2
+      if (missions.m2Log) {
+        const el = document.getElementById('m2-step-a');
+        el.textContent = '✅ ① 已切换至对数纵轴 lg(平均耗时/ns)';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m2L1) {
+        const el = document.getElementById('m2-step-b');
+        el.textContent = '✅ ② 已探测 32 KB 工作集';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m2Ram) {
+        const el = document.getElementById('m2-step-c');
+        el.textContent = '✅ ③ 已探测 16 MB 工作集';
+        el.className = 'text-accentEmerald';
+      }
+      const m2Cnt = (missions.m2Log ? 1 : 0) + (missions.m2L1 ? 1 : 0) + (missions.m2Ram ? 1 : 0);
+      const b2 = document.getElementById('mission-2-badge');
+      const c2 = document.getElementById('mission-2-card');
+      if (m2Cnt === 3) {
+        missions.m2Done = true;
+        b2.textContent = '✅ 任务 2 通关';
+        b2.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c2.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b2.textContent = '进行中 (' + m2Cnt + '/3)';
+      }
+
+      // Mission 3
+      if (missions.m3Seq) {
+        const el = document.getElementById('m3-step-a');
+        el.textContent = '✅ ① 已播放顺序访问 (步长 4B → 93.8% 命中)';
+        el.className = 'text-accentEmerald';
+      }
+      if (missions.m3Jump) {
+        const el = document.getElementById('m3-step-b');
+        el.textContent = '✅ ② 已播放跨步跳跃 (步长 64B → 0% 命中)';
+        el.className = 'text-accentEmerald';
+      }
+      const m3Cnt = (missions.m3Seq ? 1 : 0) + (missions.m3Jump ? 1 : 0);
+      const b3 = document.getElementById('mission-3-badge');
+      const c3 = document.getElementById('mission-3-card');
+      if (m3Cnt === 2) {
+        missions.m3Done = true;
+        b3.textContent = '✅ 任务 3 通关';
+        b3.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald';
+        c3.className = 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accentEmerald/40 bg-accentEmerald/5 p-4 transition-all duration-300';
+      } else {
+        b3.textContent = '进行中 (' + m3Cnt + '/2)';
+      }
+
+      // Header progress pill
+      const total = (missions.m1Done ? 1 : 0) + (missions.m2Done ? 1 : 0) + (missions.m3Done ? 1 : 0);
+      const pill = document.getElementById('header-mission-pill');
+      const dot = document.getElementById('header-mission-dot');
+      const txt = document.getElementById('header-mission-text');
+      txt.textContent = '实验任务: ' + total + ' / 3';
+      if (total === 3) {
+        pill.className = 'flex items-center gap-1.5 rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3 py-1 font-mono text-xs font-bold text-accentEmerald glow-emerald transition-all duration-300';
+        dot.className = 'h-2 w-2 rounded-full bg-accentEmerald';
+      }
+    }
+
+    // =========================================================================
+    // MODULE 11.1: 存储层次金字塔与多级缓存拓扑 (Canvas #1)
+    // =========================================================================
+    let m111SelectedCache = 'l1d';
+    let m111PyramidTier = 1; // 0=Reg, 1=Cache, 2=RAM, 3=Disk
+    let m111TierRects = [];
+
+    const m111CacheSpecs = {
+      l1d: { path: '.../cpu0/cache/index0/', type: 'Data (仅数据)', size: '32 KB', line: '64 B', share: '0' },
+      l1i: { path: '.../cpu0/cache/index1/', type: 'Instruction (仅指令)', size: '64 KB', line: '64 B', share: '0' },
+      l2: { path: '.../cpu0/cache/index2/', type: 'Unified (数据+指令)', size: '512 KB', line: '64 B', share: '0' },
+      l3: { path: '.../cpu0/cache/index3/', type: 'Unified (数据+指令)', size: '8192 KB (8 MB)', line: '64 B', share: '0-3' }
+    };
+
+    function selectM111Cache(key) {
+      m111SelectedCache = key;
+      m111PyramidTier = 1;
+      ['l1d', 'l1i', 'l2', 'l3'].forEach(function (k) {
+        const b = document.getElementById('m111-tab-' + k);
+        if (k === key) b.className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-1.5 font-mono text-xs font-semibold transition';
+        else b.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan/50';
+      });
+      const sp = m111CacheSpecs[key];
+      document.getElementById('m111-sysfs-card').innerHTML =
+        '<div><div class="text-gray-500">sysfs 路径</div><div class="mt-0.5 text-accentCyan font-bold">' + sp.path + '</div></div>' +
+        '<div><div class="text-gray-500">类型 / 缓存块</div><div class="mt-0.5 text-white font-bold">' + sp.type + ' · ' + sp.line + '</div></div>' +
+        '<div><div class="text-gray-500">缓存容量</div><div class="mt-0.5 text-accentGold font-bold">' + sp.size + '</div></div>' +
+        '<div><div class="text-gray-500">shared_cpu_list</div><div class="mt-0.5 text-accentEmerald font-bold">' + sp.share + '</div></div>';
+      drawCanvas111();
+    }
+
+    function drawCanvas111() {
+      const canvas = document.getElementById('canvas-11-1');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+      m111TierRects = [];
+
+      // 左区 4%~47% 存储金字塔 | 缓冲 47%~55% | 右区 55%~96% 8 核多级缓存拓扑
+      const lX = w * 0.04, lW = w * 0.43;
+      const rX = w * 0.55, rW = w * 0.41;
+
+      // ---- 左区：4 层存储金字塔 (图 6-1) ----
+      ctx.fillStyle = '#58c4dd';
+      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('① 计算机存储层次金字塔（图 6-1）', lX + lW / 2, 22);
+
+      const tiers = [
+        { name: '寄存器 (Register)', sub: '< 1 ns · 几百 B', wFrac: 0.36, c: '#58c4dd', bg: 'rgba(88,196,221,0.24)' },
+        { name: '高速缓存 (L1 / L2 / L3)', sub: '片上 · KB~MB', wFrac: 0.56, c: '#c084fc', bg: 'rgba(192,132,252,0.24)' },
+        { name: '主存 (RAM)', sub: '几十 ns · GB 级', wFrac: 0.76, c: '#4ade80', bg: 'rgba(74,222,128,0.20)' },
+        { name: '外部存储器 (SSD / HDD)', sub: 'μs ~ ms · TB 级', wFrac: 0.94, c: '#f0b429', bg: 'rgba(240,180,41,0.18)' }
+      ];
+
+      const pyrCenterX = lX + lW * 0.52;
+      const usableW = lW * 0.80;
+      const startY = 44, tierH = 54, gap = 12;
+
+      tiers.forEach(function (t, i) {
+        const bw = usableW * t.wFrac;
+        const bx = pyrCenterX - bw / 2;
+        const by = startY + i * (tierH + gap);
+        const sel = (i === m111PyramidTier);
+        m111TierRects.push({ x: bx, y: by, w: bw, h: tierH, idx: i });
+
+        drawRoundedRect(ctx, bx, by, bw, tierH, 7);
+        ctx.fillStyle = sel ? t.bg : 'rgba(20,27,38,0.9)';
+        ctx.fill();
+        ctx.strokeStyle = sel ? t.c : '#2a3a52';
+        ctx.lineWidth = sel ? 2.4 : 1.2;
+        ctx.stroke();
+
+        ctx.fillStyle = sel ? '#ffffff' : '#cbd5e1';
+        ctx.font = (sel ? '700 ' : '600 ') + '11.5px Inter, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(t.name, pyrCenterX, by + 23);
+        ctx.fillStyle = t.c;
+        ctx.font = '600 10px "JetBrains Mono", monospace';
+        ctx.fillText(t.sub, pyrCenterX, by + 42);
+      });
+
+      // 左侧竖向趋势标注（速度/价格 ↑，容量 ↓）
+      drawArrow(ctx, lX + 12, 286, lX + 12, 54, '#58c4dd', 1.6);
+      ctx.fillStyle = '#58c4dd';
+      ctx.font = '700 9.5px Inter, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText('快/贵', lX + 2, 42);
+      ctx.fillStyle = '#f0b429';
+      ctx.fillText('大容量', lX + 2, 304);
+
+      // 中间分隔竖线
+      ctx.save();
+      ctx.strokeStyle = '#233044';
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(w * 0.51, 18);
+      ctx.lineTo(w * 0.51, h - 18);
+      ctx.stroke();
+      ctx.restore();
+
+      // ---- 右区：Ryzen 1800X 8 核多级缓存拓扑 ----
+      ctx.fillStyle = '#c084fc';
+      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('② 8 核 CPU 多级缓存共享拓扑（Ryzen 1800X）', rX + rW / 2, 22);
+
+      // 两个 CCX 簇：Core 0~3 (左半) 与 Core 4~7 (右半)
+      const clusterGap = 14;
+      const clusterW = (rW - clusterGap) / 2;
+
+      for (let cl = 0; cl < 2; cl++) {
+        const cx = rX + cl * (clusterW + clusterGap);
+        drawRoundedRect(ctx, cx, 42, clusterW, 206, 9);
+        ctx.fillStyle = 'rgba(20,27,38,0.75)';
+        ctx.fill();
+        ctx.strokeStyle = '#233044';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+
+        // 4 个核心横向排列
+        const coreGap = 5;
+        const coreW = (clusterW - 16 - coreGap * 3) / 4;
+        for (let k = 0; k < 4; k++) {
+          const coreId = cl * 4 + k;
+          const kx = cx + 8 + k * (coreW + coreGap);
+          const isTaskset = (coreId === 0 || coreId === 4);
+
+          // Core 标签
+          drawRoundedRect(ctx, kx, 52, coreW, 24, 4);
+          ctx.fillStyle = isTaskset ? 'rgba(88,196,221,0.26)' : '#0f1622';
+          ctx.fill();
+          ctx.strokeStyle = isTaskset ? '#58c4dd' : '#334663';
+          ctx.stroke();
+          ctx.fillStyle = isTaskset ? '#ffffff' : '#9ca3af';
+          ctx.font = '700 9.5px "JetBrains Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText('C' + coreId, kx + coreW / 2, 68);
+
+          // L1d/L1i 独享块
+          const l1Hi = (m111SelectedCache === 'l1d' || m111SelectedCache === 'l1i');
+          drawRoundedRect(ctx, kx, 84, coreW, 38, 4);
+          ctx.fillStyle = l1Hi ? 'rgba(88,196,221,0.28)' : 'rgba(88,196,221,0.10)';
+          ctx.fill();
+          ctx.strokeStyle = l1Hi ? '#58c4dd' : '#2a435a';
+          ctx.lineWidth = l1Hi ? 1.8 : 1;
+          ctx.stroke();
+          ctx.fillStyle = l1Hi ? '#ffffff' : '#9ca3af';
+          ctx.font = '700 8.5px "JetBrains Mono", monospace';
+          ctx.fillText('L1', kx + coreW / 2, 106);
+
+          // L2 独享块
+          const l2Hi = (m111SelectedCache === 'l2');
+          drawRoundedRect(ctx, kx, 130, coreW, 42, 4);
+          ctx.fillStyle = l2Hi ? 'rgba(192,132,252,0.32)' : 'rgba(192,132,252,0.12)';
+          ctx.fill();
+          ctx.strokeStyle = l2Hi ? '#c084fc' : '#3b2d54';
+          ctx.lineWidth = l2Hi ? 1.8 : 1;
+          ctx.stroke();
+          ctx.fillStyle = l2Hi ? '#ffffff' : '#cbd5e1';
+          ctx.fillText('L2', kx + coreW / 2, 154);
+        }
+
+        // 底部 L3 共享块 (8MB)
+        const l3Hi = (m111SelectedCache === 'l3');
+        drawRoundedRect(ctx, cx + 8, 184, clusterW - 16, 52, 6);
+        ctx.fillStyle = l3Hi ? 'rgba(240,180,41,0.26)' : 'rgba(240,180,41,0.10)';
+        ctx.fill();
+        ctx.strokeStyle = l3Hi ? '#f0b429' : '#4a3d1f';
+        ctx.lineWidth = l3Hi ? 2.2 : 1.2;
+        ctx.stroke();
+        ctx.fillStyle = l3Hi ? '#ffffff' : '#f0b429';
+        ctx.font = '700 10.5px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('共享 L3 (8 MB)', cx + clusterW / 2, 206);
+        ctx.fillStyle = '#fde68a';
+        ctx.font = '600 9.5px "JetBrains Mono", monospace';
+        ctx.fillText(cl === 0 ? 'Core 0~3 共享' : 'Core 4~7 共享', cx + clusterW / 2, 224);
+      }
+
+      // 底部：系统总线与主存 RAM
+      drawRoundedRect(ctx, rX, 266, rW, 44, 8);
+      ctx.fillStyle = m111PyramidTier === 2 ? 'rgba(74,222,128,0.26)' : 'rgba(74,222,128,0.12)';
+      ctx.fill();
+      ctx.strokeStyle = '#4ade80';
+      ctx.lineWidth = m111PyramidTier === 2 ? 2.2 : 1.4;
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('主存 RAM (32 GB · 延迟几十 ns · 全核共享)', rX + rW / 2, 292);
+    }
+
+    document.getElementById('canvas-11-1').addEventListener('click', function (ev) {
+      const rect = this.getBoundingClientRect();
+      const mx = ev.clientX - rect.left;
+      const my = ev.clientY - rect.top;
+      for (let i = 0; i < m111TierRects.length; i++) {
+        const b = m111TierRects[i];
+        if (mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h) {
+          m111PyramidTier = b.idx;
+          drawCanvas111();
+          break;
+        }
+      }
+    });
+
+    // =========================================================================
+    // MODULE 11.2: Cache Line、脏标记回写与脏块淘汰剧场 (Canvas #2)
+    // =========================================================================
+    let m112Step = 1; // 1, 2, 3, 4, 5(脏块淘汰)
+    let m112WritePolicy = 'wb'; // 'wb' | 'wt'
+    let m112Timer = null;
+
+    function setM112WritePolicy(pol) {
+      m112WritePolicy = pol;
+      const bWb = document.getElementById('m112-wp-wb');
+      const bWt = document.getElementById('m112-wp-wt');
+      const desc = document.getElementById('m112-wp-desc');
+      if (pol === 'wb') {
+        bWb.className = 'tab-btn-active rounded border border-accentCyan px-2.5 py-1 font-mono text-[11px] font-bold transition';
+        bWt.className = 'rounded border border-borderDark bg-panelDark px-2.5 py-1 font-mono text-[11px] font-semibold text-gray-300 transition hover:border-accentCoral';
+        desc.innerHTML = '<strong class="text-accentEmerald">回写（Write-back）：</strong>写命中时修改缓存行并标脏。该行被淘汰时，要把最新内容写回下一级；本模型的下一级是主存。';
+      } else {
+        bWb.className = 'rounded border border-borderDark bg-panelDark px-2.5 py-1 font-mono text-[11px] font-semibold text-gray-300 transition hover:border-accentCyan';
+        bWt.className = 'rounded border border-accentCoral bg-accentCoral/20 px-2.5 py-1 font-mono text-[11px] font-bold text-accentCoral transition';
+        desc.innerHTML = '<strong class="text-accentCoral">🐢 直写模式（Write-through）：</strong>每次写命中都更新缓存并将写入传给下一级。写缓冲可让处理器继续执行；本图显示写入完成后的状态。';
+      }
+      const dirtyDemo = document.getElementById('m112-dirty-demo');
+      dirtyDemo.disabled = pol === 'wt';
+      dirtyDemo.style.opacity = dirtyDemo.disabled ? '0.5' : '1';
+      setM112Step(pol === 'wt' && m112Step === 5 ? 4 : m112Step);
+    }
+
+    function stopM112Auto() {
+      clearInterval(m112Timer);
+      m112Timer = null;
+      document.getElementById('m112-auto-btn').textContent = '▶ 自动播放';
+    }
+
+    function setM112Step(s, auto = false) {
+      if (!auto) stopM112Auto();
+      m112Step = s;
+      [1, 2, 3, 4].forEach(function (i) {
+        const b = document.getElementById('m112-s' + i);
+        if (i === s) b.className = 'tab-btn-active rounded-lg border border-accentCyan px-2.5 py-1.5 font-mono text-xs font-semibold transition';
+        else b.className = 'rounded-lg border border-borderDark bg-cardDark px-2.5 py-1.5 font-mono text-xs font-semibold text-gray-300 transition hover:border-accentCyan/50';
+      });
+
+      const bar = document.getElementById('m112-desc-bar');
+      if (s === 1) {
+        bar.textContent = '步骤 ① [读地址 300 → R0 · Cache Miss]：缓存为空！CPU 以缓存块（10 B）为单位把主存 300~310 (○○○○○) 整块加载到高速缓存，再送入寄存器 R0（图 6-2）。';
+      } else if (s === 2) {
+        bar.textContent = '步骤 ② [再读地址 300 → R1 · Cache Hit!]：地址 300~310 已在高速缓存中！直接以极速翠绿路径送入 R1，完全无需访问慢速主存（图 6-3）。';
+        missions.m1Hit = true;
+      } else if (s === 3) {
+        bar.textContent = m112WritePolicy === 'wb'
+          ? '步骤 ③ [改写 R0=△△△△△ 并写回地址 300 · Write-back]：缓存中是新值，主存保留旧值，Dirty 表示这行有尚未写回的修改（图 6-4 ~ 6-6）。'
+          : '步骤 ③ [改写 R0=△△△△△ 并写回地址 300 · Write-through]：将新值写入缓存并送往主存，图示写入完成后，该行保持干净。';
+        if (m112WritePolicy === 'wb') missions.m1Dirty = true;
+      } else if (s === 4) {
+        bar.textContent = '步骤 ④ [缓存满载后读地址 350 · 淘汰替换]：假设随后读了 310、320、330、340，缓存已满。本例选中干净的 340~350 作为替换对象，直接腾出槽位载入 350~360（图 6-7 ~ 6-9）。';
+      } else if (s === 5) {
+        bar.textContent = '与步骤④对照：假设此前还改写了 340~350。淘汰这行时，将新值 ★★★★★ 写回主存，同时为请求读入 350~360。图中显示替换完成后的内容。';
+        missions.m1Thrash = true;
+      }
+      document.getElementById('m112-thrash-note').textContent = m112WritePolicy === 'wt'
+        ? '切换至回写模式可体验脏块淘汰。直写模式已经向下一级传送了每次修改。'
+        : (s === 5 ? '主存的 340~350 已更新，缓存最后一个槽位现在是干净的新行。' : '在回写模式下，对照步骤④，观察淘汰脏块时额外的数据传输。');
+      updateMissionUI();
+      drawCanvas112();
+    }
+
+    function triggerM112Thrashing() {
+      if (m112WritePolicy === 'wb') setM112Step(5);
+    }
+
+    function toggleM112Auto() {
+      if (m112Timer !== null) {
+        stopM112Auto();
+        return;
+      }
+      if (m112Step >= 4) setM112Step(1);
+      document.getElementById('m112-auto-btn').textContent = '⏸ 暂停播放';
+      m112Timer = setInterval(function () {
+        setM112Step(m112Step + 1, true);
+        if (m112Step === 4) stopM112Auto();
+      }, 1600);
+    }
+
+    function drawCanvas112() {
+      const canvas = document.getElementById('canvas-11-2');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      // 三列清晰留白：左主存 3%~27%，中缓存 34%~68%，右寄存器 75%~97%
+      const lX = w * 0.03, lW = w * 0.24;
+      const mX = w * 0.34, mW = w * 0.34;
+      const rX = w * 0.75, rW = w * 0.22;
+
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#4ade80'; ctx.fillText('主存 RAM (每块 10B)', lX + lW / 2, 20);
+      ctx.fillStyle = '#c084fc'; ctx.fillText('高速缓存 (50B · 5 槽)', mX + mW / 2, 20);
+      ctx.fillStyle = '#58c4dd'; ctx.fillText('CPU 寄存器', rX + rW / 2, 20);
+
+      // 1. 左列：主存 6 块 (300~360)
+      const ramData = [
+        { a: '300~310', v: (m112Step >= 3 && m112WritePolicy === 'wt') ? '△△△△△' : '○○○○○' },
+        { a: '310~320', v: '◇◇◇◇◇' },
+        { a: '320~330', v: '◎◎◎◎◎' },
+        { a: '330~340', v: '▲▲▲▲▲' },
+        { a: '340~350', v: m112Step === 5 ? '★★★★★' : '●●●●●' },
+        { a: '350~360', v: '□□□□□' }
+      ];
+      ramData.forEach(function (d, i) {
+        const y = 36 + i * 47;
+        const hi = (m112Step === 1 && i === 0) || (m112Step >= 4 && i === 5) || (m112Step === 5 && i === 4) || (m112Step === 3 && m112WritePolicy === 'wt' && i === 0);
+        drawRoundedRect(ctx, lX, y, lW, 40, 5);
+        ctx.fillStyle = hi ? 'rgba(240,180,41,0.18)' : '#0f1622';
+        ctx.fill();
+        ctx.strokeStyle = hi ? '#f0b429' : '#233044';
+        ctx.lineWidth = hi ? 1.8 : 1;
+        ctx.stroke();
+
+        ctx.fillStyle = '#9ca3af'; ctx.font = '600 9.5px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+        ctx.fillText(d.a, lX + 8, y + 24);
+        ctx.fillStyle = '#ffffff'; ctx.textAlign = 'right';
+        ctx.fillText(d.v, lX + lW - 8, y + 24);
+      });
+
+      // 2. 中列：5 个缓存槽
+      let slots = [];
+      if (m112Step <= 2) {
+        slots = [
+          { a: '300~310', v: '○○○○○', dirty: false, hi: true },
+          { a: '(空闲槽)', v: '-', dirty: false },
+          { a: '(空闲槽)', v: '-', dirty: false },
+          { a: '(空闲槽)', v: '-', dirty: false },
+          { a: '(空闲槽)', v: '-', dirty: false }
+        ];
+      } else if (m112Step === 3) {
+        slots = [
+          { a: '300~310', v: '△△△△△', dirty: (m112WritePolicy === 'wb'), hi: true },
+          { a: '(空闲槽)', v: '-', dirty: false },
+          { a: '(空闲槽)', v: '-', dirty: false },
+          { a: '(空闲槽)', v: '-', dirty: false },
+          { a: '(空闲槽)', v: '-', dirty: false }
+        ];
+      } else {
+        slots = [
+          { a: '300~310', v: '△△△△△', dirty: m112WritePolicy === 'wb' },
+          { a: '310~320', v: '◇◇◇◇◇', dirty: false },
+          { a: '320~330', v: '◎◎◎◎◎', dirty: false },
+          { a: '330~340', v: '▲▲▲▲▲', dirty: false },
+          { a: '350~360', v: '□□□□□', dirty: false, hi: true }
+        ];
+      }
+
+      slots.forEach(function (sl, i) {
+        const y = 44 + i * 54;
+        drawRoundedRect(ctx, mX, y, mW, 44, 6);
+        if (sl.hi && m112Step === 2) ctx.fillStyle = 'rgba(74,222,128,0.24)';
+        else if (sl.dirty) ctx.fillStyle = 'rgba(240,180,41,0.16)';
+        else if (sl.hi) ctx.fillStyle = 'rgba(88,196,221,0.20)';
+        else ctx.fillStyle = '#141b26';
+        ctx.fill();
+
+        ctx.strokeStyle = sl.hi && m112Step === 2 ? '#4ade80' : (sl.dirty ? '#f0b429' : (sl.hi ? '#58c4dd' : '#233044'));
+        ctx.lineWidth = sl.hi ? 2.2 : 1.1;
+        ctx.stroke();
+
+        ctx.fillStyle = sl.a === '(空闲槽)' ? '#475569' : '#e2e8f0';
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.textAlign = 'left';
+        ctx.fillText(sl.a, mX + 8, y + 18);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(sl.v, mX + 8, y + 35);
+
+        // 右侧 Dirty 指示灯
+        if (sl.dirty) {
+          drawRoundedRect(ctx, mX + mW - 58, y + 11, 50, 22, 4);
+          ctx.fillStyle = '#f0b429';
+          ctx.fill();
+          ctx.fillStyle = '#0d1117';
+          ctx.font = '700 9.5px "JetBrains Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText('DIRTY', mX + mW - 33, y + 25);
+        }
+      });
+
+      // 3. 右列：寄存器 R0 / R1
+      const r0Val = m112Step >= 3 ? '△△△△△' : '○○○○○';
+      const r1Val = m112Step >= 2 ? '○○○○○' : '(空)';
+      [ { name: 'R0 (10B)', val: r0Val, y: 78, hi: m112Step === 1 || m112Step === 3 }, { name: 'R1 (10B)', val: r1Val, y: 176, hi: m112Step === 2 } ].forEach(function (reg) {
+        drawRoundedRect(ctx, rX, reg.y, rW, 64, 8);
+        ctx.fillStyle = reg.hi ? 'rgba(88,196,221,0.24)' : '#141b26';
+        ctx.fill();
+        ctx.strokeStyle = reg.hi ? (m112Step === 2 ? '#4ade80' : '#58c4dd') : '#334663';
+        ctx.lineWidth = reg.hi ? 2 : 1.3;
+        ctx.stroke();
+
+        ctx.fillStyle = '#58c4dd'; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText(reg.name, rX + rW / 2, reg.y + 24);
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 12px "JetBrains Mono", monospace';
+        ctx.fillText(reg.val, rX + rW / 2, reg.y + 48);
+      });
+
+      // 4. 动态连接飞线
+      if (m112Step === 1) {
+        drawArrow(ctx, lX + lW + 4, 56, mX - 4, 66, '#ff6b6b', 2.2);
+        drawArrow(ctx, mX + mW + 4, 66, rX - 4, 108, '#58c4dd', 2.2);
+        ctx.fillStyle = '#ff6b6b'; ctx.font = '700 9.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('Miss 加载', (lX + lW + mX) / 2, 46);
+      } else if (m112Step === 2) {
+        ctx.save(); ctx.shadowColor = '#4ade80'; ctx.shadowBlur = 10;
+        drawArrow(ctx, mX + mW + 4, 66, rX - 4, 206, '#4ade80', 2.8);
+        ctx.restore();
+        ctx.fillStyle = '#4ade80'; ctx.font = '700 10.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('命中', (mX + mW + rX) / 2, 128);
+      } else if (m112Step === 3) {
+        drawArrow(ctx, rX - 4, 108, mX + mW + 4, 66, '#f0b429', 2.4);
+        if (m112WritePolicy === 'wt') {
+          drawArrow(ctx, mX - 4, 66, lX + lW + 4, 56, '#ff6b6b', 2.4);
+          ctx.fillStyle = '#ff6b6b'; ctx.font = '700 9.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+          ctx.fillText('传给主存', (lX + lW + mX) / 2, 46);
+        } else {
+          ctx.fillStyle = '#f0b429'; ctx.font = '700 9.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+          ctx.fillText('只写缓存(快)', (mX + mW + rX) / 2, 76);
+        }
+      } else if (m112Step === 4) {
+        drawArrow(ctx, lX + lW + 4, 290, mX - 4, 282, '#c084fc', 2.4);
+        ctx.fillStyle = '#c084fc'; ctx.font = '700 9.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('淘汰载入', (lX + lW + mX) / 2, 272);
+      } else if (m112Step === 5) {
+        drawArrow(ctx, mX - 4, 272, lX + lW + 4, 244, '#ff6b6b', 2.4);
+        drawArrow(ctx, lX + lW + 4, 292, mX - 4, 292, '#f0b429', 2.4);
+        ctx.fillStyle = '#ff6b6b'; ctx.font = '700 9.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('1.写回脏块', (lX + lW + mX) / 2, 244);
+        ctx.fillStyle = '#f0b429';
+        ctx.fillText('2.再读新块', (lX + lW + mX) / 2, 312);
+      }
+    }
+
+    // =========================================================================
+    // MODULE 11.3: cache.c 14 组实测数据阶梯悬崖图 (Canvas #3)
+    // =========================================================================
+    const cacheData = [
+      { exp: 2, kb: 4, label: '4 KB', ns: 0.477 },
+      { exp: 3, kb: 8, label: '8 KB', ns: 0.363 },
+      { exp: 4, kb: 16, label: '16 KB', ns: 0.303 },
+      { exp: 5, kb: 32, label: '32 KB', ns: 0.280 },
+      { exp: 6, kb: 64, label: '64 KB', ns: 0.505 },
+      { exp: 7, kb: 128, label: '128 KB', ns: 0.503 },
+      { exp: 8, kb: 256, label: '256 KB', ns: 0.504 },
+      { exp: 9, kb: 512, label: '512 KB', ns: 0.602 },
+      { exp: 10, kb: 1024, label: '1 MB', ns: 0.726 },
+      { exp: 11, kb: 2048, label: '2 MB', ns: 0.730 },
+      { exp: 12, kb: 4096, label: '4 MB', ns: 0.729 },
+      { exp: 13, kb: 8192, label: '8 MB', ns: 1.899 },
+      { exp: 14, kb: 16384, label: '16 MB', ns: 5.413 },
+      { exp: 15, kb: 32768, label: '32 MB', ns: 5.282 }
+    ];
+
+    let m113Scale = 'linear'; // 'linear' | 'log'
+    let m113Idx = 0;
+
+    function setM113Scale(sc) {
+      m113Scale = sc;
+      const bLin = document.getElementById('m113-y-lin');
+      const bLog = document.getElementById('m113-y-log');
+      if (sc === 'linear') {
+        bLin.className = 'tab-btn-active rounded-lg border border-accentCyan px-3 py-2 text-xs font-semibold transition';
+        bLog.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentViolet/60';
+      } else {
+        bLin.className = 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentCyan/60';
+        bLog.className = 'rounded-lg border border-accentViolet bg-accentViolet/20 px-3 py-2 text-xs font-bold text-accentViolet transition';
+        missions.m2Log = true;
+        updateMissionUI();
+      }
+      drawCanvas113();
+    }
+
+    function setM113Idx(val) {
+      m113Idx = parseInt(val, 10);
+      const d = cacheData[m113Idx];
+      document.getElementById('m113-size-val').textContent = d.label;
+      document.getElementById('m113-kpi-size').innerHTML = d.label + ' (2<sup>' + d.exp + '</sup> KB)';
+      document.getElementById('m113-kpi-ns').textContent = d.ns.toFixed(3) + ' ns/次';
+
+      const mult = d.ns / 0.280;
+      const multEl = document.getElementById('m113-kpi-mult');
+      multEl.textContent = mult.toFixed(2) + '×';
+
+      const tierEl = document.getElementById('m113-kpi-tier');
+      if (d.kb <= 32) {
+        tierEl.textContent = 'L1d 缓存内 (≤32KB)';
+        tierEl.className = 'mt-1 font-mono text-base font-bold text-accentEmerald';
+        multEl.className = 'mt-1 font-mono text-base font-bold text-accentEmerald';
+        if (d.kb === 32) missions.m2L1 = true;
+      } else if (d.kb <= 512) {
+        tierEl.textContent = 'L2 缓存区 (≤512KB)';
+        tierEl.className = 'mt-1 font-mono text-base font-bold text-accentCyan';
+        multEl.className = 'mt-1 font-mono text-base font-bold text-accentCyan';
+      } else if (d.kb <= 8192) {
+        tierEl.textContent = 'L3 共享缓存区 (≤8MB)';
+        tierEl.className = 'mt-1 font-mono text-base font-bold text-accentGold';
+        multEl.className = 'mt-1 font-mono text-base font-bold text-accentGold';
+      } else {
+        tierEl.textContent = '超过 L3 容量 (>8MB)';
+        tierEl.className = 'mt-1 font-mono text-base font-bold text-accentCoral';
+        multEl.className = 'mt-1 font-mono text-base font-bold text-accentCoral';
+        if (d.kb === 16384) missions.m2Ram = true;
+      }
+      updateMissionUI();
+      drawCanvas113();
+    }
+
+    function drawCanvas113() {
+      const canvas = document.getElementById('canvas-11-3');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 58, padR = 26, padT = 36, padB = 42;
+      const plotW = Math.max(w - padL - padR, 180);
+      const plotH = h - padT - padB;
+
+      const xOf = function (idx) { return padL + (idx / 13) * plotW; };
+      const yOf = function (ns) {
+        if (m113Scale === 'linear') {
+          return padT + plotH - (ns / 6.0) * plotH;
+        } else {
+          // lg(ns) 范围 -0.75 ~ +0.85
+          const lg = Math.log10(ns);
+          return padT + plotH - ((lg - (-0.75)) / (0.85 - (-0.75))) * plotH;
+        }
+      };
+
+      // 4 个层级色带背景
+      const bands = [
+        { s: 0, e: 3.5, bg: 'rgba(74,222,128,0.06)', lbl: 'L1d ≤32KB', c: '#4ade80' },
+        { s: 3.5, e: 7.5, bg: 'rgba(88,196,221,0.06)', lbl: 'L2 ≤512KB', c: '#58c4dd' },
+        { s: 7.5, e: 11.5, bg: 'rgba(240,180,41,0.06)', lbl: 'L3 ≤8MB', c: '#f0b429' },
+        { s: 11.5, e: 13, bg: 'rgba(255,107,107,0.08)', lbl: '超过 L3', c: '#ff6b6b' }
+      ];
+      bands.forEach(function (b) {
+        const x1 = xOf(b.s), x2 = xOf(b.e);
+        ctx.fillStyle = b.bg;
+        ctx.fillRect(x1, padT, x2 - x1, plotH);
+        ctx.fillStyle = b.c;
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(b.lbl, (x1 + x2) / 2, padT + 14);
+      });
+
+      // 水平网格与 Y 轴刻度
+      if (m113Scale === 'linear') {
+        [0, 1.5, 3.0, 4.5, 6.0].forEach(function (v) {
+          const y = yOf(v);
+          ctx.strokeStyle = '#1f2b3d'; ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + plotW, y); ctx.stroke();
+          ctx.fillStyle = '#9ca3af'; ctx.font = '10px "JetBrains Mono", monospace'; ctx.textAlign = 'right';
+          ctx.fillText(v.toFixed(1) + 'ns', padL - 6, y + 3);
+        });
+      } else {
+        [-0.75, -0.50, -0.25, 0.00, 0.25, 0.50, 0.75].forEach(function (lg) {
+          const y = padT + plotH - ((lg - (-0.75)) / 1.6) * plotH;
+          ctx.strokeStyle = '#1f2b3d'; ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + plotW, y); ctx.stroke();
+          ctx.fillStyle = '#c084fc'; ctx.font = '10px "JetBrains Mono", monospace'; ctx.textAlign = 'right';
+          ctx.fillText(lg.toFixed(2), padL - 6, y + 3);
+        });
+      }
+
+      // X 轴刻度
+      cacheData.forEach(function (d, i) {
+        if (i % 2 === 0 || i === 3 || i === 13) {
+          const x = xOf(i);
+          ctx.fillStyle = i === m113Idx ? '#ffffff' : '#9ca3af';
+          ctx.font = (i === m113Idx ? '700 ' : '500 ') + '9.5px "JetBrains Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(d.label, x, padT + plotH + 18);
+        }
+      });
+
+      // 绘制折线
+      ctx.beginPath();
+      ctx.strokeStyle = m113Scale === 'log' ? '#c084fc' : '#58c4dd';
+      ctx.lineWidth = 2.6;
+      cacheData.forEach(function (d, i) {
+        const x = xOf(i), y = yOf(d.ns);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+
+      // 绘制数据点
+      cacheData.forEach(function (d, i) {
+        const x = xOf(i), y = yOf(d.ns);
+        const sel = (i === m113Idx);
+        ctx.beginPath();
+        ctx.arc(x, y, sel ? 6 : 3.2, 0, Math.PI * 2);
+        ctx.fillStyle = sel ? '#f0b429' : (d.kb > 8192 ? '#ff6b6b' : '#58c4dd');
+        ctx.fill();
+        if (sel) {
+          ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2; ctx.stroke();
+        }
+      });
+
+      // 探针竖线与浮动标签
+      const cur = cacheData[m113Idx];
+      const cx = xOf(m113Idx), cy = yOf(cur.ns);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(240, 180, 41, 0.7)';
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath(); ctx.moveTo(cx, padT); ctx.lineTo(cx, padT + plotH); ctx.stroke();
+      ctx.restore();
+
+      const lbl = cur.label + ': ' + cur.ns.toFixed(3) + ' ns';
+      const boxW = 128;
+      const bx = Math.min(padL + plotW - boxW, Math.max(padL, cx - boxW / 2));
+      const by = Math.max(padT + 20, cy - 34);
+      drawRoundedRect(ctx, bx, by, boxW, 24, 5);
+      ctx.fillStyle = 'rgba(13, 17, 23, 0.92)'; ctx.fill();
+      ctx.strokeStyle = '#f0b429'; ctx.lineWidth = 1.4; ctx.stroke();
+      ctx.fillStyle = '#f0b429'; ctx.font = '700 10.5px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText(lbl, bx + boxW / 2, by + 16);
+
+      // 标题
+      ctx.fillStyle = '#9ca3af'; ctx.font = '600 11px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
+      ctx.fillText(
+        m113Scale === 'linear' ? '纵轴：平均写入耗时 (ns/次) · 原书图 6-10' : '纵轴：lg(平均耗时/ns) · 原书图 6-11（三级阶梯一目了然）',
+        padL,
+        18
+      );
+    }
+
+    // =========================================================================
+    // MODULE 11.4: 访问局部性对比沙盒 (Canvas #4)
+    // =========================================================================
+    let m114Mode = 'seq'; // 'seq' | 'jump' | 'temp'
+    let m114Stride = 4; // 4 | 16 | 64
+    let m114AnimTimer = null;
+    let m114StepIdx = 0;
+    let m114Trace = []; // [{ r, c, hit }]
+
+    function setM114Mode(mode) {
+      m114Mode = mode;
+      if (mode === 'seq') m114Stride = 4;
+      else if (mode === 'jump') m114Stride = 64;
+      else m114Stride = 4;
+      syncM114Buttons();
+      resetM114Anim();
+    }
+
+    function setM114Stride(st) {
+      m114Stride = st;
+      if (st === 4) m114Mode = 'seq';
+      else if (st === 64) m114Mode = 'jump';
+      else m114Mode = 'stride16';
+      syncM114Buttons();
+      resetM114Anim();
+    }
+
+    function syncM114Buttons() {
+      const bSeq = document.getElementById('m114-mode-seq');
+      const bJmp = document.getElementById('m114-mode-jump');
+      const bTmp = document.getElementById('m114-mode-temp');
+      bSeq.className = m114Mode === 'seq'
+        ? 'rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3 py-2 text-xs font-bold text-accentEmerald transition'
+        : 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentEmerald/60';
+      bJmp.className = m114Mode === 'jump'
+        ? 'rounded-lg border border-accentCoral bg-accentCoral/20 px-3 py-2 text-xs font-bold text-accentCoral transition'
+        : 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentCoral/60';
+      bTmp.className = m114Mode === 'temp'
+        ? 'tab-btn-active rounded-lg border border-accentCyan px-3 py-2 text-xs font-bold transition'
+        : 'rounded-lg border border-borderDark bg-cardDark px-3 py-2 text-xs font-semibold text-gray-300 transition hover:border-accentCyan/60';
+
+      [4, 16, 64].forEach(function (s) {
+        const el = document.getElementById('m114-st-' + s);
+        if (s === m114Stride && m114Mode !== 'temp') {
+          el.className = 'tab-btn-active rounded border border-accentCyan px-2 py-1 font-mono text-xs font-bold';
+        } else {
+          el.className = 'rounded border border-borderDark bg-cardDark px-2 py-1 font-mono text-xs text-gray-300 hover:border-accentCyan';
+        }
+      });
+    }
+
+    function buildM114Trace() {
+      // 8 行 × 16 列 (每行 1 条 64B Cache Line，每格 4B int)
+      // 模拟 32 次内存访问，工作缓存容量为 1 条 Cache Line
+      const trace = [];
+      let loadedLine = -1;
+
+      if (m114Mode === 'temp') {
+        // 时间局部性：循环体反复读写 Line 0 的前 4 个热点变量 (共 32 次访问)
+        for (let k = 0; k < 32; k++) {
+          const c = k % 4;
+          const hit = (loadedLine === 0);
+          loadedLine = 0;
+          trace.push({ r: 0, c: c, hit: hit });
+        }
+      } else {
+        const stepCols = m114Stride / 4; // 4B->1, 16B->4, 64B->16(每次跨行)
+        let linearIdx = 0;
+        for (let k = 0; k < 32; k++) {
+          const totalCells = 8 * 16;
+          const pos = linearIdx % totalCells;
+          const r = Math.floor(pos / 16);
+          const c = pos % 16;
+          const hit = (loadedLine === r);
+          loadedLine = r;
+          trace.push({ r: r, c: c, hit: hit });
+          linearIdx += stepCols;
+        }
+      }
+      return trace;
+    }
+
+    function resetM114Anim() {
+      if (m114AnimTimer) {
+        clearInterval(m114AnimTimer);
+        m114AnimTimer = null;
+      }
+      m114Trace = buildM114Trace();
+      m114StepIdx = 0;
+      updateM114Stats();
+      drawCanvas114();
+    }
+
+    function playM114Anim() {
+      resetM114Anim();
+      m114AnimTimer = setInterval(function () {
+        m114StepIdx++;
+        updateM114Stats();
+        drawCanvas114();
+        if (m114StepIdx >= m114Trace.length) {
+          if (m114Mode === 'seq') missions.m3Seq = true;
+          if (m114Mode === 'jump') missions.m3Jump = true;
+          updateMissionUI();
+          clearInterval(m114AnimTimer);
+          m114AnimTimer = null;
+        }
+      }, 95);
+    }
+
+    function updateM114Stats() {
+      let hits = 0, misses = 0;
+      for (let i = 0; i < m114StepIdx; i++) {
+        if (m114Trace[i].hit) hits++;
+        else misses++;
+      }
+      const total = hits + misses;
+      const rate = total === 0 ? 0 : (hits / total) * 100;
+      const timeNs = hits * 0.5 + misses * 50.0;
+
+      document.getElementById('m114-stat-hit').textContent = hits + ' 次';
+      document.getElementById('m114-stat-miss').textContent = misses + ' 次';
+      document.getElementById('m114-stat-rate').textContent = rate.toFixed(1) + '%';
+      document.getElementById('m114-stat-time').textContent = timeNs.toFixed(1) + ' ns';
+    }
+
+    function drawCanvas114() {
+      const canvas = document.getElementById('canvas-11-4');
+      const setup = setupCanvas(canvas);
+      if (!setup) return;
+      const ctx = setup.ctx;
+      const w = setup.width;
+      const h = setup.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 78, padR = 20, padT = 36, padB = 26;
+      const gridW = Math.max(w - padL - padR, 200);
+      const gridH = h - padT - padB;
+      const rows = 8, cols = 16;
+      const cellW = gridW / cols;
+      const cellH = gridH / rows;
+
+      ctx.fillStyle = '#9ca3af';
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText('内存网格：8 条 64B Cache Line × 每行 16 个 4B int（绿=Hit · 红=Miss）', padL, 20);
+
+      // 记录每个格子的最新访问状态与当前缓存行
+      const cellState = {};
+      let activeLine = -1;
+      let curCell = null;
+      for (let i = 0; i < m114StepIdx; i++) {
+        const t = m114Trace[i];
+        cellState[t.r + ',' + t.c] = t.hit ? 'hit' : 'miss';
+        activeLine = t.r;
+        curCell = t;
+      }
+
+      for (let r = 0; r < rows; r++) {
+        const y = padT + r * cellH;
+        const isActiveRow = (r === activeLine);
+
+        // 行标签
+        ctx.fillStyle = isActiveRow ? '#58c4dd' : '#64748b';
+        ctx.font = (isActiveRow ? '700 ' : '500 ') + '10px "JetBrains Mono", monospace';
+        ctx.textAlign = 'right';
+        ctx.fillText('Line ' + r + ' (64B)', padL - 8, y + cellH / 2 + 3);
+
+        // 高亮当前载入 L1d 的整条 Cache Line
+        if (isActiveRow) {
+          drawRoundedRect(ctx, padL - 2, y + 1, gridW + 4, cellH - 2, 4);
+          ctx.fillStyle = 'rgba(88, 196, 221, 0.10)';
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(88, 196, 221, 0.55)';
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+        }
+
+        for (let c = 0; c < cols; c++) {
+          const x = padL + c * cellW;
+          const st = cellState[r + ',' + c];
+          const isCur = curCell && curCell.r === r && curCell.c === c;
+
+          drawRoundedRect(ctx, x + 2, y + 3, cellW - 4, cellH - 6, 3);
+          if (st === 'hit') ctx.fillStyle = 'rgba(74, 222, 128, 0.42)';
+          else if (st === 'miss') ctx.fillStyle = 'rgba(255, 107, 107, 0.55)';
+          else ctx.fillStyle = '#141b26';
+          ctx.fill();
+
+          ctx.strokeStyle = isCur ? '#ffffff' : (st === 'hit' ? '#4ade80' : (st === 'miss' ? '#ff6b6b' : '#233044'));
+          ctx.lineWidth = isCur ? 2 : 1;
+          ctx.stroke();
+
+          if (cellW > 22 && st) {
+            ctx.fillStyle = '#ffffff';
+            ctx.font = '700 8.5px "JetBrains Mono", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText(st === 'hit' ? 'H' : 'M', x + cellW / 2, y + cellH / 2 + 3);
+          }
+        }
+      }
+    }
+
+    // =========================================================================
+    // MODULE 11.5 Part A: 离线 CLI 排障终端模拟器
+    // =========================================================================
+    const cliPresets = {
+      sysfs: {
+        out: [
+          '$ for d in /sys/devices/system/cpu/cpu0/cache/index*; do',
+          '    echo "$(basename $d): L$(cat $d/level) $(cat $d/type) | size=$(cat $d/size) | line=$(cat $d/coherency_line_size)B | shared=$(cat $d/shared_cpu_list)"',
+          '  done',
+          'index0: L1 Data        | size=32K   | line=64B | shared=0',
+          'index1: L1 Instruction | size=64K   | line=64B | shared=0',
+          'index2: L2 Unified     | size=512K  | line=64B | shared=0',
+          'index3: L3 Unified     | size=8192K | line=64B | shared=0-3'
+        ].join('\n'),
+        exp: '💡 解读（原书 6.3 节）：L1d 32KB、L1i 64KB、L2 512KB 均由单核独享，L3 8MB 由核心 0~3 共享，所有层级缓存块均为 64 字节。'
+      },
+      run_o3: {
+        out: [
+          '$ cc -O3 -o cache cache.c',
+          '$ for i in 4 8 16 32 64 128 256 512 1024 2048 4096 8192 16384 32768 ; do ./cache $i ; done',
+          '0.476930   #    4 KB',
+          '0.363404   #    8 KB',
+          '0.302903   #   16 KB',
+          '0.279884   #   32 KB',
+          '0.504577   #   64 KB',
+          '0.502791   #  128 KB',
+          '0.503517   #  256 KB',
+          '0.602227   #  512 KB',
+          '0.726228   # 1024 KB',
+          '0.730371   # 2048 KB',
+          '0.728870   # 4096 KB',
+          '1.898528   # 8192 KB',
+          '5.412608   # 16384 KB',
+          '5.282390   # 32768 KB'
+        ].join('\n'),
+        exp: '💡 解读（原书 6.4 节）：原书样机记录的是每次写入的平均耗时（ns/次）。比较 32 KB 和 16 MB，这里相差约 19 倍。'
+      },
+      no_o3: {
+        out: [
+          '$ cc -O0 -o cache_slow cache.c',
+          '$ for i in 32 64 512 8192 16384; do printf "%5d KB: " "$i"; ./cache_slow "$i"; done'
+        ].join('\n'),
+        exp: '在同一机器上运行这些命令，把各个工作集的结果与 -O3 版本比较。关闭优化可能增加循环本身的开销。'
+      },
+      l3_iso: {
+        out: [
+          '$ cat /sys/devices/system/cpu/cpu0/cache/index3/shared_cpu_list',
+          '0-3',
+          '$ cat /sys/devices/system/cpu/cpu4/cache/index3/shared_cpu_list',
+          '4-7'
+        ].join('\n'),
+        exp: '💡 解读：验证完毕！CPU 0 与 CPU 4 分别位于两块独立的 8 MB L3 缓存域中，这正是 L06 调度实验选用 taskset -c 0,4 的硬件依据。'
+      }
+    };
+
+    function runCliCmd(key) {
+      const d = cliPresets[key];
+      document.getElementById('cli-output').textContent = d.out;
+      document.getElementById('cli-explain').textContent = d.exp;
+    }
+
+    // =========================================================================
+    // MODULE 11.5 Part B: 安全代码库（字符串数组 + .textContent）
+    // =========================================================================
+    const codeRepo = {
+      cache_c: [
+        "/* cache.c：改编自代码清单 6-1。按 64 B 步长重复写，输出平均 ns/次写。 */",
+        "/* cc -O3 -o cache cache.c && ./cache 32 */",
+        "#include <errno.h>",
+        "#include <stdint.h>",
+        "#include <stdio.h>",
+        "#include <stdlib.h>",
+        "#include <time.h>",
+        "",
+        "#define STRIDE 64",
+        "#define WRITES (1ULL << 32)",
+        "",
+        "int main(int argc, char **argv)",
+        "{",
+        "    char *end;",
+        "    if (argc != 2 || argv[1][0] < '0' || argv[1][0] > '9') {",
+        "        fprintf(stderr, \"usage: %s <positive size in KiB>\\n\", argv[0]);",
+        "        return EXIT_FAILURE;",
+        "    }",
+        "    errno = 0;",
+        "    unsigned long long kib = strtoull(argv[1], &end, 10);",
+        "    if (errno || *end || kib == 0 || kib > SIZE_MAX / 1024 || kib > WRITES / 16) {",
+        "        fprintf(stderr, \"invalid working set: %s KiB\\n\", argv[1]);",
+        "        return EXIT_FAILURE;",
+        "    }",
+        "    size_t bytes = (size_t)kib * 1024;",
+        "    volatile unsigned char *buffer = malloc(bytes);",
+        "    if (!buffer) { perror(\"malloc\"); return EXIT_FAILURE; }",
+        "    for (size_t j = 0; j < bytes; j += STRIDE)",
+        "        buffer[j] = 0;  /* 计时前先实际分配并写入这些页 */",
+        "",
+        "    struct timespec start, end_time;",
+        "    clock_gettime(CLOCK_MONOTONIC, &start);",
+        "    unsigned long long remaining = WRITES;",
+        "    while (remaining > 0) {",
+        "        size_t lines = bytes / STRIDE;",
+        "        if (remaining < lines) lines = (size_t)remaining;",
+        "        for (size_t j = 0; j < lines; j++)",
+        "            buffer[j * STRIDE] = 1;",
+        "        remaining -= lines;",
+        "    }",
+        "    clock_gettime(CLOCK_MONOTONIC, &end_time);",
+        "    double ns = (end_time.tv_sec - start.tv_sec) * 1e9 + end_time.tv_nsec - start.tv_nsec;",
+        "    printf(\"%.6f\\n\", ns / WRITES);",
+        "    free((void *)buffer);",
+        "    return EXIT_SUCCESS;",
+        "}"
+      ].join('\n'),
+      inspect_sh: [
+        "#!/bin/bash",
+        "# 查看本机 CPU0 暴露的缓存层级与共享拓扑；缺少的属性用 ? 表示。",
+        "base=/sys/devices/system/cpu/cpu0/cache",
+        "shopt -s nullglob",
+        "indices=(\"$base\"/index[0-9]*)",
+        "if (( ${#indices[@]} == 0 )); then",
+        "    echo \"未找到 CPU0 缓存信息（部分虚拟机未暴露此接口）。\" >&2",
+        "    exit 1",
+        "fi",
+        "",
+        "read_attr() {",
+        "    if [[ -r $1 ]]; then cat \"$1\"; else printf '?'; fi",
+        "}",
+        "",
+        "printf '%-8s %-6s %-13s %-10s %-12s %s\\n' INDEX LEVEL TYPE SIZE LINE_BYTES SHARED_CPUS",
+        "for dir in \"${indices[@]}\"; do",
+        "    printf '%-8s %-6s %-13s %-10s %-12s %s\\n' \"${dir##*/}\" \\",
+        "        \"$(read_attr \"$dir/level\")\" \"$(read_attr \"$dir/type\")\" \\",
+        "        \"$(read_attr \"$dir/size\")\" \"$(read_attr \"$dir/coherency_line_size\")\" \\",
+        "        \"$(read_attr \"$dir/shared_cpu_list\")\"",
+        "done"
+      ].join('\n'),
+      locality_c: [
+        "/* locality_bench.c：用两种访问顺序读取同一个矩阵。 */",
+        "/* cc -O2 -o locality_bench locality_bench.c && ./locality_bench */",
+        "#include <stdint.h>",
+        "#include <stdio.h>",
+        "#include <stdlib.h>",
+        "#include <time.h>",
+        "",
+        "#define N 4096  /* 4096 × 4096 个 4 B 元素，共 64 MiB。 */",
+        "",
+        "static double now_ms(void)",
+        "{",
+        "    struct timespec ts;",
+        "    clock_gettime(CLOCK_MONOTONIC, &ts);",
+        "    return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;",
+        "}",
+        "",
+        "int main(void)",
+        "{",
+        "    volatile uint32_t *mat = malloc((size_t)N * N * sizeof(*mat));",
+        "    if (!mat) { perror(\"malloc\"); return EXIT_FAILURE; }",
+        "    for (size_t i = 0; i < (size_t)N * N; i++)",
+        "        mat[i] = i % 251;  /* 两次计时共享已填好数据的物理页 */",
+        "",
+        "    double t0 = now_ms();",
+        "    long long sum1 = 0;",
+        "    for (int r = 0; r < N; r++)",
+        "        for (int c = 0; c < N; c++)",
+        "            sum1 += mat[(size_t)r * N + c];",
+        "    double t1 = now_ms();",
+        "",
+        "    long long sum2 = 0;",
+        "    for (int c = 0; c < N; c++)",
+        "        for (int r = 0; r < N; r++)",
+        "            sum2 += mat[(size_t)r * N + c];",
+        "    double t2 = now_ms();",
+        "",
+        "    printf(\"行优先 (步长 4 B)   : %7.2f ms (sum=%lld)\\n\", t1 - t0, sum1);",
+        "    printf(\"列优先 (步长 16 KiB): %7.2f ms (sum=%lld)\\n\", t2 - t1, sum2);",
+        "    printf(\"本次列 / 行耗时比   : %.1fx\\n\", (t2 - t1) / (t1 - t0));",
+        "    free((void *)mat);",
+        "    return sum1 == sum2 ? EXIT_SUCCESS : EXIT_FAILURE;",
+        "}"
+      ].join('\n')
+    };
+
+    let currentCodeKey = 'cache_c';
+
+    let copyTimer;
+    function resetCopyFeedback() {
+      clearTimeout(copyTimer);
+      document.getElementById('copy-code-btn').textContent = '📋 一键复制代码';
+    }
+
+    function switchCodeTab(key) {
+      resetCopyFeedback();
+      currentCodeKey = key;
+      ['cache_c', 'inspect_sh', 'locality_c'].forEach(function (k) {
+        const el = document.getElementById('code-tab-' + k);
+        if (k === key) el.className = 'code-tab-active px-4 py-2.5 font-mono text-xs font-semibold transition';
+        else el.className = 'px-4 py-2.5 font-mono text-xs font-semibold text-gray-400 transition hover:text-gray-200';
+      });
+      document.getElementById('code-display').textContent = codeRepo[key];
+    }
+
+    function copyCurrentCode() {
+      const text = codeRepo[currentCodeKey];
+      const btn = document.getElementById('copy-code-btn');
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        if (!document.execCommand('copy')) throw new Error('Copy failed');
+        btn.textContent = '✅ 已复制到剪贴板';
+      } catch (e) {
+        btn.textContent = '⚠️ 请手动选择复制';
+      }
+      document.body.removeChild(ta);
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(resetCopyFeedback, 2000);
+    }
+
+    // =========================================================================
+    // MODULE 11.5 Part C: 5 题互动测验
+    // =========================================================================
+    const quizData = [
+      {
+        q: '1. 在回写（Write-back）模式下，读未命中且要替换一个脏块（Dirty）。与淘汰干净块相比，会多出什么工作？',
+        options: [
+          'A. 直接静默丢弃旧脏块的数据，以保持极高速度',
+          'B. 除了载入新行，还要将被淘汰行的最新内容写回下一级',
+          'C. CPU 会自动跳过该内存读写指令',
+          'D. Linux 内核会立刻向进程发送 SIGSEGV'
+        ],
+        ans: 1,
+        exp: '脏标记说明这行有尚未写回的修改。硬件需要保存最新数据，写回可以经过缓冲，具体耗时取决于实现和负载。'
+      },
+      {
+        q: '2. 【实机排障】查看某 8 核服务器 /sys/devices/system/cpu/cpu0/cache/index3/shared_cpu_list 输出为 0-3，cpu4 输出为 4-7，若想让程序 A、B 分别固定到不同的 L3 共享组，应分别怎样启动？',
+        options: [
+          'A. taskset -c 0 ./A 和 taskset -c 1 ./B',
+          'B. taskset -c 0 ./A 和 taskset -c 2 ./B',
+          'C. taskset -c 0 ./A 和 taskset -c 4 ./B',
+          'D. taskset -c 4 ./A 和 taskset -c 5 ./B'
+        ],
+        ans: 2,
+        exp: '本例中 CPU 0 和 4 位于不同的 L3 组。两个命令分别固定一个程序，使它们使用不同的 L3。'
+      },
+      {
+        q: '3. 【读图实战】运行原书 cache.c 后，32 KB 测得 0.280 ns，64 KB 跃升至 0.505 ns，8 MB 为 1.899 ns，16 MB 飙升至 5.413 ns。32 KB → 64 KB 与 8 MB → 16 MB 两次跃升分别跨过了样机的哪两个容量边界？',
+        options: [
+          'A. 分别超过 L1d 的 32 KB 容量和该组 L3 的 8 MB 容量',
+          'B. 分别对应溢出了磁盘与 Swap 分区',
+          'C. 分别对应触发了两次 OOM Killer',
+          'D. 属于毫无规律的随机测量误差'
+        ],
+        ans: 0,
+        exp: '64 KB 超过样机 L1d 的容量，16 MB 超过该组 L3 的容量。随着完整工作集越来越难以留在缓存中，测得的平均写入耗时增加。'
+      },
+      {
+        q: '4. 在本节模拟中，顺序遍历一个连续的 4 字节 int 数组比跨步 64 字节跳跃遍历快得多，这主要利用了 CPU 高速缓存的哪两大机制？',
+        options: [
+          'A. 写时复制（CoW）与 Swap 交换分区',
+          'B. 64 B Cache Line 整块加载机制与程序的「空间局部性」（1 次 Miss 带来相邻 15 个元素全部 Hit）',
+          'C. 多级页表与透明大页（THP）',
+          'D. 进程调度器的 nice 优先级'
+        ],
+        ans: 1,
+        exp: '本模型每次载入 64 字节（16 个 int），顺序遍历具备极高的空间局部性，首元素 Miss 载入整行后后续 15 个相邻元素全部命中（93.75%）。'
+      },
+      {
+        q: '5. 为什么原书 6.4 节编译 cache.c 时特意强调要加上 -O3 优化选项（cc -O3 -o cache cache.c）？',
+        options: [
+          'A. 因为不加 -O3 就无法调用 mmap() 函数',
+          'B. 因为 -O3 可以把 L1 缓存物理容量扩大 3 倍',
+          'C. 因为优化可减少循环开销，使工作集大小对平均写入耗时的影响更容易观察',
+          'D. 因为不加 -O3 会触发编译语法错误'
+        ],
+        ans: 2,
+        exp: '用相同的优化选项编译并比较不同工作集，能减少循环开销干扰。'
+      }
+    ];
+
+    const quizAnswered = {};
+
+    function renderQuiz() {
+      const container = document.getElementById('quiz-container');
+      container.innerHTML = '';
+      quizData.forEach(function (item, qIdx) {
+        const card = document.createElement('div');
+        card.className = 'rounded-xl border border-borderDark bg-cardDark p-4';
+
+        const qTitle = document.createElement('div');
+        qTitle.className = 'mb-3 text-sm font-semibold text-white';
+        qTitle.textContent = item.q;
+        card.appendChild(qTitle);
+
+        const optsWrap = document.createElement('div');
+        optsWrap.className = 'space-y-2';
+
+        const fb = document.createElement('div');
+        fb.className = 'mt-3 hidden rounded-lg border p-3 text-xs leading-relaxed';
+
+        item.options.forEach(function (optText, oIdx) {
+          const btn = document.createElement('button');
+          btn.className = 'w-full rounded-lg border border-borderDark bg-panelDark px-3.5 py-2.5 text-left text-xs text-gray-300 transition hover:border-accentCyan/60 hover:text-white';
+          btn.textContent = optText;
+          btn.onclick = function () {
+            if (quizAnswered[qIdx] !== undefined) return;
+            quizAnswered[qIdx] = (oIdx === item.ans);
+
+            const siblings = optsWrap.querySelectorAll('button');
+            siblings.forEach(function (b, bi) {
+              b.disabled = true;
+              if (bi === item.ans) {
+                b.className = 'w-full rounded-lg border border-accentEmerald bg-accentEmerald/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentEmerald';
+              } else if (bi === oIdx && oIdx !== item.ans) {
+                b.className = 'w-full rounded-lg border border-accentCoral bg-accentCoral/15 px-3.5 py-2.5 text-left text-xs font-bold text-accentCoral';
+              } else {
+                b.className = 'w-full rounded-lg border border-borderDark/60 bg-panelDark/50 px-3.5 py-2.5 text-left text-xs text-gray-500';
+              }
+            });
+
+            fb.classList.remove('hidden');
+            if (oIdx === item.ans) {
+              fb.className = 'mt-3 rounded-lg border border-accentEmerald/40 bg-accentEmerald/10 p-3 text-xs leading-relaxed text-emerald-200';
+              fb.textContent = '✅ 回答正确！' + item.exp;
+            } else {
+              fb.className = 'mt-3 rounded-lg border border-accentCoral/40 bg-accentCoral/10 p-3 text-xs leading-relaxed text-red-200';
+              fb.textContent = '❌ 回答有误。解析：' + item.exp;
+            }
+
+            const score = Object.values(quizAnswered).filter(Boolean).length;
+            const scoreBadge = document.getElementById('quiz-score-badge');
+            scoreBadge.textContent = '得分: ' + score + ' / ' + quizData.length;
+            if (score === quizData.length) {
+              scoreBadge.className = 'rounded-full border border-accentEmerald/50 bg-accentEmerald/15 px-3.5 py-1 font-mono text-xs font-bold text-accentEmerald';
+            }
+          };
+          optsWrap.appendChild(btn);
+        });
+
+        card.appendChild(optsWrap);
+        card.appendChild(fb);
+        container.appendChild(card);
+      });
+    }
+
+    // =========================================================================
+    // DOMContentLoaded 全量初始化与窗口缩放自适应重绘
+    // =========================================================================
+    function redrawAllCanvases() {
+      drawCanvas111();
+      drawCanvas112();
+      drawCanvas113();
+      drawCanvas114();
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+      selectM111Cache('l1d');
+      setM112WritePolicy('wb');
+      setM112Step(1);
+      setM113Scale('linear');
+      setM113Idx(0);
+      setM114Mode('seq');
+      runCliCmd('sysfs');
+      switchCodeTab('cache_c');
+      renderQuiz();
+      redrawAllCanvases();
+
+      window.addEventListener('resize', function () {
+        redrawAllCanvases();
+      });
+    });
+  </script>
+</body>
+</html>
