@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>S5–S7 · 搜索操作</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f5ee;color:#163735;font:16px/1.6 "Source Sans 3","PingFang SC",sans-serif}
+header,main{width:min(1150px,100%);margin:auto;padding:0 clamp(16px,4vw,46px)}
+header{display:flex;justify-content:space-between;align-items:center;padding-block:17px;border-bottom:1px solid #cdd4c8}
+a{color:#075e50}h1{font-size:clamp(29px,4vw,46px);line-height:1.22;letter-spacing:-.03em;margin:24px 0 10px}
+h2{margin:4px 0 12px;font-size:22px;line-height:1.4}p{margin:7px 0 14px}
+.grid{display:grid;grid-template-columns:1.12fr 1fr;align-items:start;gap:18px;margin-top:18px}
+.board,.work{border-radius:16px;padding:clamp(16px,2.3vw,26px);min-width:0}
+.board{background:#163d3d;color:#eff8f2}.work{background:#fffef9;border:1px solid #cdd4c8}
+small{color:#516760}.board small{color:#add6ca}canvas{width:100%;height:auto;display:block;background-image:radial-gradient(#426463 1px,transparent 1px);background-size:17px 17px}
+#edges{font-size:14px;color:#cce5db;margin:8px 0}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;text-align:center}
+th,td{padding:6px;border-top:1px solid #53716a}th{font-weight:500;text-align:left}
+label{display:block;font-size:15px;font-weight:600;margin:11px 0}
+input,select,button{font:inherit;color:inherit;background:white;border:1px solid #9dafa5;border-radius:7px;padding:9px}
+input,select{display:block;margin-top:4px;width:100%;min-width:0}
+button{cursor:pointer;padding:9px 15px;margin:6px 6px 0 0}button.primary{background:#075e50;color:white;border-color:#075e50;font-weight:bold}
+button[aria-pressed=true]{background:#cde7d9;border-color:#527f70}button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid #da9949;outline-offset:2px}details{padding:13px 0;border-top:1px solid #cdd4c8;margin-top:18px}
+summary{cursor:pointer;font-weight:600}.note{background:#ecf3e9;padding:10px 13px;border-left:3px solid #498573}.warn{background:#fff0dc;border-color:#c57b2d}
+#history p{border-bottom:1px solid #cdd4c8;padding:8px 0}.pair{display:grid;grid-template-columns:1fr 1fr;gap:10px}.queue{color:#ffe09a;font:15px/1.8 ui-monospace,monospace}
+#trace{margin-top:12px;font-size:15px}.summary{font-size:15px;color:#415c55}main{padding-bottom:28px}
+@media(max-width:740px){.grid{grid-template-columns:1fr}.board canvas{max-height:212px;object-fit:contain}header{font-size:14px}h1{margin-top:18px}h2{font-size:20px}}
+.topics{display:flex;flex-wrap:wrap;margin-bottom:10px}.topics button{font-size:14px}.board strong{color:#ffdb8e}th,td{font-size:15px}#scene{font-size:15px;margin-top:12px}.work a{display:inline-block;margin-top:14px}#history p{font-size:14px}.work button{margin-top:10px}
+</style>
+</head>
+<body>
+<header><strong>CS 6601 ／ 搜索基础</strong><a id="return" href="../search/index.html">返回 UCS</a></header>
+<main>
+<h1>一次展开，哪些数字会变？</h1>
+<p>沿箭头从 S 到 G。每个节点的 g 是目前找到的最便宜路线的代价；∞ 表示还没找到路线。队列保存等待检查的节点。</p>
+<nav class="topics" id="topics" aria-label="选择练习"></nav>
+<div class="grid">
+<section class="board">
+<small id="kind"></small><h2 id="title"></h2>
+<canvas id="graph" width="580" height="300" aria-hidden="true"></canvas>
+<div id="edges"></div><table id="values"></table><div id="queue" class="queue"></div><div id="scene"></div>
+</section>
+<section class="work" id="work" aria-live="polite"></section>
+</div>
+<details><summary>三个动作有什么区别？</summary>
+<p>第一次找到通向节点的路线，叫作<b>发现</b>。把待检查的节点从队列取出，沿它的每条出边尝试降低直接后继的 g，叫作<b>展开</b>。检查完后把它标为已关闭。</p>
+<p>如果后来找到更便宜的路线，可以更新这个已关闭节点的 g，让它重新排队，这叫<b>重新打开</b>。等再次轮到它检查出边，才叫<b>重新展开</b>。</p>
+</details>
+<details><summary id="historyTitle"></summary><div id="history"></div></details>
+</main>
+<script>
+'use strict';
+const names={S5:'发现与排队',S6:'展开与更新',S7:'关闭与重开'};
+const links={search:'UCS',astar:'A*',heuristics:'A5'};
+const params=new URLSearchParams(location.search);
+const origin=Object.hasOwn(links,params.get('from'))?params.get('from'):'search';
+const $=id=>document.getElementById(id);
+const key='cs6601-operations-v1';
+let records={};
+try{records=JSON.parse(sessionStorage.getItem(key)||'{}')}catch{}
+let topic=Object.hasOwn(names,params.get('topic'))?params.get('topic'):'S5';
+const examples={
+ S5:[['A','B',4,1,1,4],['L','K',2,5,1,3]],
+ S6:[['A','B',4,1,1,4],['P','Q',5,2,4,3]],
+ S7:[['A','B',4,1,1,4],['J','K',7,2,2,5]]
+};
+function scenario(id,trial,allow=true){
+ const [a,b,d,v,w,z]=examples[id][trial];
+ const nodes=['S',a,b,'G'];
+ const h=id==='S7'?d-v+1:0;
+ const frames=[];
+ const costs={S:0,[a]:Infinity,[b]:Infinity,G:Infinity};
+ const waiting=new Set(['S']),closed=new Set();
+ function frame(label,active,why){
+  const queue=[...waiting].sort((x,y)=>costs[x]+(x===b?h:0)-costs[y]-(y===b?h:0));
+  frames.push({label,active,why,queue,closed:[...closed],costs:{...costs}});
+ }
+ frame('准备检查 S','S','起点的 g 为 0，其他节点还没有路线。');
+ waiting.delete('S');closed.add('S');
+ costs[a]=d;costs[b]=v;waiting.add(a);waiting.add(b);
+ frame('刚展开 S','S','检查 S 的两条出边，首次发现 '+a+' 和 '+b+'。');
+ if(id!=='S5'){
+  if(id==='S7'){
+   waiting.delete(a);closed.add(a);costs.G=d+z;waiting.add('G');
+   frame('已关闭 '+a+'，即将展开 '+b,a,'先用 '+a+' 的旧代价更新 G，得到 '+d+' + '+z+' = '+costs.G+'。');
+  }
+  waiting.delete(b);closed.add(b);
+  const via=v+w,lower=via<d;
+  let why='经 '+b+' 到 '+a+' 的候选代价为 '+v+' + '+w+' = '+via+'。';
+  if(!lower)why+='原值更低，保留 '+d+'。';
+  else if(closed.has(a)&&!allow)why+='本轮忽略已关闭节点的改进，保留原值。';
+  else{
+   costs[a]=via;
+   const reopened=closed.delete(a);
+   waiting.add(a);
+   why+=reopened?'更新并重新打开 '+a+'，此时 G 仍为 '+costs.G+'。':'更新 '+a+'。从 '+b+' 没有直接到 G 的边，G 仍为 ∞。';
+  }
+  frame('刚展开 '+b,b,why);
+  if(waiting.has(a)){
+   waiting.delete(a);closed.add(a);waiting.add('G');costs.G=costs[a]+z;
+   frame((id==='S7'?'重新展开 ':'展开 ')+a,a,'这一步检查 '+a+' → G，得到 '+costs[a]+' + '+z+' = '+costs.G+'。');
+  }
+ }
+ return {a,b,d,v,w,z,h,nodes,frames,start:{S5:0,S6:1,S7:2}[id]};
+}
+function expected(id,trial){
+ const m=scenario(id,trial),frames=m.frames;
+ if(id==='S5')return [m.a+m.b,frames[1].queue[0]];
+ if(id==='S6')return [String(frames[2].costs[m.a]),'inf',String(frames[3].costs.G)];
+ return [String(frames[3].costs[m.a]),String(frames[3].costs.G),String(frames[4].costs.G),String(scenario(id,trial,false).frames.at(-1).costs.G)];
+}
+function grade(id,trial,answers){
+ const index=expected(id,trial).findIndex((v,i)=>answers[i]!==v);
+ if(index<0)return 'pass';
+ return {S5:['discover','priority'],S6:['compare','direct','propagate'],S7:['compare','direct','propagate','closed']}[id][index];
+}
+</script>
+<script>
+const tips={
+ discover:'先检查 S 的所有出边。即使某条路更贵，它通向的节点也会被发现。',
+ priority:'两条路线都要排队。UCS 先检查当前 g 较小的候选。',
+ compare:'把经下方节点到达上方节点的两段代价相加，与上方节点的原值取较小者。',
+ direct:'看看箭头从哪里出发。下方节点只能直接更新上方节点，G 要等上方节点展开。',
+ propagate:'轮到上方节点检查出边时，用它最新的 g 加上到 G 的边权。',
+ closed:'本题禁止重开时会忽略已关闭节点的新路线。沿第一次到达上方节点的路线核算 G。'
+};
+let tick=0,allow=true;
+function draw(m,frame){
+ const pts={S:[54,146],[m.a]:[275,45],[m.b]:[275,236],G:[518,146]};
+ const edges=[['S',m.a,m.d],['S',m.b,m.v],[m.b,m.a,m.w],[m.a,'G',m.z]];
+ const ctx=$('graph').getContext('2d');ctx.clearRect(0,0,580,300);ctx.textAlign='center';
+ for(const [a,b,w] of edges){
+  const [x,y]=pts[a],[u,v]=pts[b],length=Math.hypot(u-x,v-y);
+  const dx=(u-x)/length,dy=(v-y)/length,ex=u-27*dx,ey=v-27*dy;
+  ctx.strokeStyle=ctx.fillStyle=frame.active===a?'#ffd57c':'#b1cfc2';ctx.lineWidth=frame.active===a?5:2;
+  ctx.beginPath();ctx.moveTo(x+24*dx,y+24*dy);ctx.lineTo(ex,ey);ctx.stroke();
+  ctx.beginPath();ctx.moveTo(ex,ey);ctx.lineTo(ex-14*dx+6*dy,ey-14*dy-6*dx);ctx.lineTo(ex-14*dx-6*dy,ey-14*dy+6*dx);ctx.fill();
+  const mx=(x+u)/2,my=(y+v)/2;
+  ctx.fillStyle='#163d3d';ctx.fillRect(mx-15,my-15,30,30);ctx.fillStyle='#ffd57c';ctx.font='bold 21px monospace';ctx.fillText(w,mx,my+7);
+ }
+ for(const [n,[x,y]] of Object.entries(pts)){
+  ctx.fillStyle=n===frame.active?'#ffd57c':'#d3e9d8';ctx.beginPath();ctx.arc(x,y,23,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle='#173b37';ctx.font='bold 21px monospace';ctx.fillText(n,x,y+7);
+  ctx.fillStyle='#fff';ctx.font='19px monospace';ctx.fillText('g='+value(frame.costs[n]),x+(n===m.a?68:0),n===m.a?y+5:y+48);
+ }
+ $('edges').textContent=edges.map(([x,y,w])=>x+' → '+y+'（'+w+'）').join('　');
+}
+const value=x=>Number.isFinite(x)?String(x):'∞';
+function showFrame(m){
+ const f=m.frames[tick];draw(m,f);
+ $('title').textContent=f.label;
+ $('values').innerHTML='<tr><th>节点</th>'+m.nodes.map(n=>'<th>'+n+'</th>').join('')+'</tr><tr><th>状态</th>'+m.nodes.map(n=>'<td>'+(f.closed.includes(n)?'关闭':f.queue.includes(n)?'排队':'未发现')+'</td>').join('')+'</tr>';
+ $('queue').textContent='候选顺序　'+f.queue.map(n=>n+' ('+(m.h?'f':'g')+'='+(f.costs[n]+(n===m.b?m.h:0))+')').join(' → ');
+ $('scene').textContent=f.why;
+ if($('prev')){
+  $('prev').disabled=tick===0;$('step').disabled=tick===m.frames.length-1;
+  $('count').textContent=(tick+1)+' / '+m.frames.length;
+ }
+}
+function choice(label,options){
+ return '<label>'+label+'<select required><option value="">请选择</option>'+options.map(([key,text])=>'<option value="'+key+'">'+text+'</option>').join('')+'</select></label>';
+}
+function number(label){return '<label>'+label+'<input required min="0" type="number"></label>'}
+function question(m){
+ const {a,b}=m;
+ if(topic==='S5')return '<p>检查 S 的所有出边后，哪些节点会第一次进入队列？再按 UCS 的累计代价决定先取谁。</p>'+
+ choice('新入队的节点',[[a,a],[b,b],[a+b,a+' 和 '+b],['all',a+'、'+b+' 和 G']])+choice('下一次出队',[[a,a],[b,b],['G','G']]);
+ if(topic==='S6')return '<p>展开 '+b+' 时，沿出边计算候选代价。只有更便宜才更新。请预测接下来的两个时刻。</p>'+
+ number('刚展开 '+b+' 后，g('+a+') 是多少？')+choice('此时 G 的状态',[['inf','仍未发现（∞）'],['finite','已经有了有限代价']])+number('随后展开 '+a+'，g(G) 变为多少？');
+ return '<p>A* 已展开并关闭 '+a+'。现在取出 '+b+'。允许把代价变低的已关闭节点重新放回队列。</p>'+
+ number('刚展开 '+b+' 后，g('+a+') 是多少？')+number('同一时刻，g(G) 是多少？')+number('再次展开 '+a+' 后，g(G) 是多少？')+number('如果忽略已关闭节点的改进，最终返回多少？');
+}
+const record=()=>records[topic]??={trial:0,attempts:[]};
+function selectTopic(id){
+ topic=id;allow=true;
+ try{
+  const url=new URL(location.href);
+  url.searchParams.set('topic',id);
+  sessionStorage.setItem(key,JSON.stringify(records));
+  history.replaceState(null,'',url.href);
+ }catch{}
+ tick=scenario(topic,record().trial).start;
+ render();
+}
+function submit(form){
+ const r=record(),fields=[...form.querySelectorAll('input,select')];
+ const answers=fields.map(f=>f.type==='number'?String(Number(f.value)):f.value);
+ const code=grade(topic,r.trial,answers);
+ const text=fields.map(f=>f.selectedOptions?f.selectedOptions[0].textContent:f.value).join(' ／ ');
+ r.attempts.push({text,code});
+ try{sessionStorage.setItem(key,JSON.stringify(records))}catch{}
+ render();
+}
+function render(){
+ const r=record(),last=r.attempts[r.trial],m=scenario(topic,r.trial,allow);
+ $('return').href='../'+origin+'/index.html';$('return').textContent='返回 '+links[origin];
+ $('topics').innerHTML=Object.entries(names).map(([id,name])=>{
+  const result=records[id]?.attempts.at(-1);
+  return '<button data-topic="'+id+'" aria-pressed="'+(id===topic)+'">'+id+' '+name+(result?.code==='pass'?' ✓':result?' · 待巩固':'')+'</button>';
+ }).join('');
+ for(const b of $('topics').children)b.onclick=()=>selectTopic(b.dataset.topic);
+ $('kind').textContent=(r.trial?'换图复测':'诊断预测')+' ／ '+(m.h?'A*，h('+m.b+')='+m.h+'，其余 h=0':'UCS，按 g 排序');
+ const w=$('work');w.innerHTML='<small>'+topic+'</small><h2>'+names[topic]+'</h2>';
+ if(!last){
+  w.insertAdjacentHTML('beforeend','<form id="answer">'+question(m)+'<button class="primary">提交预测</button></form>');
+  $('answer').onsubmit=e=>{e.preventDefault();submit(e.target)};
+ }else{
+  const ok=last.code==='pass';
+  w.insertAdjacentHTML('beforeend','<p class="note">'+(ok?'预测正确。':tips[last.code])+'</p><p>你的回答　'+last.text+'</p><p>正确结果　'+expected(topic,r.trial).map(x=>x==='inf'?'∞':x===m.a+m.b?m.a+' 和 '+m.b:x).join(' ／ ')+'</p>'+
+   (topic==='S7'?'<button id="toggle">'+(allow?'对照：禁止重开':'对照：允许重开')+'</button>':'')+
+   '<div><button id="prev">上一步</button><button id="step">下一步</button><small id="count"></small></div>');
+  $('prev').onclick=()=>{tick--;showFrame(m)};
+  $('step').onclick=()=>{tick++;showFrame(m)};
+  if($('toggle'))$('toggle').onclick=()=>{allow=!allow;tick=m.start;render()};
+  if(!ok&&!r.trial){
+   w.insertAdjacentHTML('beforeend','<button class="primary" id="retry">换图独立复测</button>');
+   $('retry').onclick=()=>{r.trial=1;selectTopic(topic)};
+  }else{
+   const prior=last.code==='direct'||last.code==='propagate'?'S6':last.code==='priority'?'S5':null;
+   const next=ok?Object.keys(names).find(id=>records[id]?.attempts.at(-1)?.code!=='pass'):prior;
+   if(!ok)w.insertAdjacentHTML('beforeend','<p>本主题待验证。可逐步回看每次更新。</p>');
+   if(next&&next!==topic){
+    w.insertAdjacentHTML('beforeend','<button class="primary" id="next">推荐 '+next+' · '+names[next]+'</button>');
+    $('next').onclick=()=>selectTopic(next);
+   }else w.insertAdjacentHTML('beforeend','<a href="../'+origin+'/index.html">返回 '+links[origin]+' 继续练习 →</a>');
+  }
+ }
+ showFrame(m);
+ const logs=Object.entries(records).flatMap(([id,item])=>item.attempts.map((a,i)=>id+' ／ '+(i?'换图':'首次')+'　'+a.text+'　'+(tips[a.code]||'正确')));
+ $('historyTitle').textContent='作答记录（'+logs.length+'）';
+ $('history').replaceChildren(...logs.map(line=>{const p=document.createElement('p');p.textContent=line;return p}));
+}
+selectTopic(topic);
+</script></body></html>

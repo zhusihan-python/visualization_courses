@@ -1,0 +1,1719 @@
+{
+  "version": "1.1",
+  "graphs": [
+    {
+      "id": "M",
+      "role": "entry",
+      "start": "S",
+      "goal": "G",
+      "edges": [
+        [
+          "S",
+          "G",
+          9
+        ],
+        [
+          "S",
+          "A",
+          2
+        ],
+        [
+          "A",
+          "G",
+          3
+        ]
+      ],
+      "path": [
+        "S",
+        "A",
+        "G"
+      ],
+      "cost": 5
+    },
+    {
+      "id": "V",
+      "role": "transfer",
+      "start": "S",
+      "goal": "G",
+      "edges": [
+        [
+          "S",
+          "B",
+          1
+        ],
+        [
+          "S",
+          "C",
+          3
+        ],
+        [
+          "B",
+          "G",
+          7
+        ],
+        [
+          "C",
+          "D",
+          1
+        ],
+        [
+          "D",
+          "G",
+          2
+        ]
+      ],
+      "path": [
+        "S",
+        "C",
+        "D",
+        "G"
+      ],
+      "cost": 6
+    },
+    {
+      "id": "H",
+      "role": "transfer",
+      "start": "S",
+      "goal": "G",
+      "edges": [
+        [
+          "S",
+          "D",
+          4
+        ],
+        [
+          "S",
+          "C",
+          1
+        ],
+        [
+          "C",
+          "A",
+          1
+        ],
+        [
+          "A",
+          "G",
+          8
+        ],
+        [
+          "D",
+          "G",
+          3
+        ]
+      ],
+      "path": [
+        "S",
+        "D",
+        "G"
+      ],
+      "cost": 7
+    },
+    {
+      "id": "Z",
+      "role": "boundary",
+      "start": "S",
+      "goal": "G",
+      "edges": [
+        [
+          "S",
+          "G",
+          5
+        ],
+        [
+          "S",
+          "A",
+          0
+        ],
+        [
+          "A",
+          "G",
+          1
+        ]
+      ],
+      "path": [
+        "S",
+        "A",
+        "G"
+      ],
+      "cost": 1
+    },
+    {
+      "id": "U",
+      "role": "boundary",
+      "start": "S",
+      "goal": "G",
+      "edges": [
+        [
+          "S",
+          "A",
+          1
+        ],
+        [
+          "G",
+          "A",
+          1
+        ]
+      ],
+      "path": [],
+      "cost": null
+    },
+    {
+      "id": "T",
+      "role": "boundary",
+      "start": "S",
+      "goal": "G",
+      "edges": [
+        [
+          "S",
+          "A",
+          2
+        ],
+        [
+          "S",
+          "B",
+          1
+        ],
+        [
+          "A",
+          "G",
+          1
+        ],
+        [
+          "B",
+          "G",
+          2
+        ]
+      ],
+      "path": [
+        "S",
+        "A",
+        "G"
+      ],
+      "cost": 3
+    }
+  ],
+  "prompts": {
+    "solve": "提交一条 S 到 G 的最低代价路径、总代价。再选择安全停止条件。可先只提交路径和代价。",
+    "compare": "直接走 S→G 和经 A 到 G 各走几条边、总代价各是多少？要使总代价最低应选哪条？",
+    "stop": "当 G 首次入队时，应该立即返回还是继续？选择原因。题面使用当前图。",
+    "heap": "已知累计代价，候选为 (A,8)、(B,2)。Python 最小堆使用哪个元组作为条目，才能让 B 先出队？",
+    "trace": "已确认目标只能在以当前最低有效代价出队时返回。写出 M 从开始到返回依次弹出的节点。",
+    "review": "完成推荐材料后，选择独立复测。",
+    "skip": "暂时跳过当前题。",
+    "heap_transfer": "当前候选 (D,6)、(F,2)。写出 Python 堆条目的字段顺序，并预测先弹出的节点。",
+    "cost4": "直达边改为 4，哪条代价最小？",
+    "contrast": "直达边改为 7，填写两条路线代价、选择及依据。",
+    "queue": "G 首次入队，选下一步并给依据。"
+  },
+  "cases": [
+    {
+      "id": "R01",
+      "name": "冷启动",
+      "events": [],
+      "expected": {
+        "action": "ask",
+        "target": "solve.M"
+      },
+      "rationale": "没有作答，先出共同入口题"
+    },
+    {
+      "id": "R02",
+      "name": "只有错误输出",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "G"
+            ],
+            "cost": 9
+          }
+        }
+      ],
+      "expected": {
+        "action": "probe",
+        "target": "compare.M"
+      },
+      "rationale": "同一个错误结果至少有三种解释"
+    },
+    {
+      "id": "R03",
+      "name": "选错优化目标",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "G"
+            ],
+            "cost": 9
+          }
+        },
+        {
+          "item": "compare",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "hops": [
+              1,
+              2
+            ],
+            "costs": [
+              9,
+              5
+            ],
+            "choice": "direct"
+          }
+        }
+      ],
+      "expected": {
+        "action": "teach",
+        "target": "cost"
+      },
+      "rationale": "边数和代价算对，选择却依赖边数"
+    },
+    {
+      "id": "R04",
+      "name": "代价概念已排除",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "G"
+            ],
+            "cost": 9
+          }
+        },
+        {
+          "item": "compare",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "hops": [
+              1,
+              2
+            ],
+            "costs": [
+              9,
+              5
+            ],
+            "choice": "via_A"
+          }
+        }
+      ],
+      "expected": {
+        "action": "probe",
+        "target": "stop.M"
+      },
+      "rationale": "已能区分目标，检查停止条件"
+    },
+    {
+      "id": "R05",
+      "name": "发现即停止",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "G"
+            ],
+            "cost": 9
+          }
+        },
+        {
+          "item": "compare",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "hops": [
+              1,
+              2
+            ],
+            "costs": [
+              9,
+              5
+            ],
+            "choice": "via_A"
+          }
+        },
+        {
+          "item": "stop",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "choice": "return",
+            "reason": "goal_discovered"
+          }
+        }
+      ],
+      "expected": {
+        "action": "teach",
+        "target": "stop"
+      },
+      "rationale": "明确选择了错误的停止条件"
+    },
+    {
+      "id": "R06",
+      "name": "答案正确但理由错误",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "A",
+              "G"
+            ],
+            "cost": 5,
+            "reason": "goal_discovered"
+          }
+        }
+      ],
+      "expected": {
+        "action": "probe",
+        "target": "stop.M"
+      },
+      "rationale": "一次答案与理由冲突，先辨别"
+    },
+    {
+      "id": "R07",
+      "name": "解释正确，程序仍错",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "G"
+            ],
+            "cost": 9
+          }
+        },
+        {
+          "item": "compare",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "hops": [
+              1,
+              2
+            ],
+            "costs": [
+              9,
+              5
+            ],
+            "choice": "via_A"
+          }
+        },
+        {
+          "item": "stop",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "choice": "continue",
+            "reason": "min_pop_nonnegative"
+          }
+        }
+      ],
+      "expected": {
+        "action": "probe",
+        "target": "trace.M"
+      },
+      "rationale": "先检验手动展开顺序"
+    },
+    {
+      "id": "R08",
+      "name": "手算正确，再定位实现",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "G"
+            ],
+            "cost": 9
+          }
+        },
+        {
+          "item": "compare",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "hops": [
+              1,
+              2
+            ],
+            "costs": [
+              9,
+              5
+            ],
+            "choice": "via_A"
+          }
+        },
+        {
+          "item": "stop",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "choice": "continue",
+            "reason": "min_pop_nonnegative"
+          }
+        },
+        {
+          "item": "trace",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "pops": [
+              "S",
+              "A",
+              "G"
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "action": "probe",
+        "target": "heap.M"
+      },
+      "rationale": "尚无 Python 优先级的直接证据"
+    },
+    {
+      "id": "R09",
+      "name": "定位 Python 优先级错误",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "G"
+            ],
+            "cost": 9
+          }
+        },
+        {
+          "item": "compare",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "hops": [
+              1,
+              2
+            ],
+            "costs": [
+              9,
+              5
+            ],
+            "choice": "via_A"
+          }
+        },
+        {
+          "item": "stop",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "choice": "continue",
+            "reason": "min_pop_nonnegative"
+          }
+        },
+        {
+          "item": "trace",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "pops": [
+              "S",
+              "A",
+              "G"
+            ]
+          }
+        },
+        {
+          "item": "heap",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "priority": [
+              "node",
+              "cost"
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "action": "teach",
+        "target": "heap"
+      },
+      "rationale": "元组首项是节点，按名称选错项"
+    },
+    {
+      "id": "R10",
+      "name": "三种错因均无直接证据",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "G"
+            ],
+            "cost": 9
+          }
+        },
+        {
+          "item": "compare",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "hops": [
+              1,
+              2
+            ],
+            "costs": [
+              9,
+              5
+            ],
+            "choice": "via_A"
+          }
+        },
+        {
+          "item": "stop",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "choice": "continue",
+            "reason": "min_pop_nonnegative"
+          }
+        },
+        {
+          "item": "trace",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "pops": [
+              "S",
+              "A",
+              "G"
+            ]
+          }
+        },
+        {
+          "item": "heap",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "priority": [
+              "cost",
+              "node"
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "action": "probe",
+        "target": "debug"
+      },
+      "rationale": "要求查看原程序的第一处实际出队差异"
+    },
+    {
+      "id": "R11",
+      "name": "正确但缺理由",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "A",
+              "G"
+            ],
+            "cost": 5
+          }
+        }
+      ],
+      "expected": {
+        "action": "probe",
+        "target": "stop.M"
+      },
+      "rationale": "补齐根据再安排迁移"
+    },
+    {
+      "id": "R12",
+      "name": "独立完成主例",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "A",
+              "G"
+            ],
+            "cost": 5,
+            "reason": "min_pop_nonnegative"
+          }
+        }
+      ],
+      "expected": {
+        "action": "retest",
+        "target": "solve.V"
+      },
+      "rationale": "用未见图检查迁移"
+    },
+    {
+      "id": "R13",
+      "name": "提示后答对",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": true,
+          "answer": {
+            "path": [
+              "S",
+              "A",
+              "G"
+            ],
+            "cost": 5,
+            "reason": "min_pop_nonnegative"
+          }
+        }
+      ],
+      "expected": {
+        "action": "retest",
+        "target": "solve.V"
+      },
+      "rationale": "提示后的正确答案仍需独立证据"
+    },
+    {
+      "id": "R14",
+      "name": "补习后换图",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "G"
+            ],
+            "cost": 9
+          }
+        },
+        {
+          "item": "compare",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "hops": [
+              1,
+              2
+            ],
+            "costs": [
+              9,
+              5
+            ],
+            "choice": "direct"
+          }
+        },
+        {
+          "item": "cost4",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "choice": "direct"
+          }
+        },
+        {
+          "item": "contrast",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "direct": 7,
+            "via": 5,
+            "choice": "via",
+            "rule": "sum"
+          }
+        }
+      ],
+      "expected": {
+        "action": "retest",
+        "target": "solve.V"
+      },
+      "rationale": "复测输入与讲解输入不同"
+    },
+    {
+      "id": "R15",
+      "name": "独立迁移成功",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "A",
+              "G"
+            ],
+            "cost": 5,
+            "reason": "min_pop_nonnegative"
+          }
+        },
+        {
+          "item": "solve",
+          "graph": "V",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "C",
+              "D",
+              "G"
+            ],
+            "cost": 6,
+            "reason": "min_pop_nonnegative"
+          }
+        }
+      ],
+      "expected": {
+        "action": "advance",
+        "target": "astar"
+      },
+      "rationale": "主例与迁移均能独立应用规则"
+    },
+    {
+      "id": "R16",
+      "name": "复测路径对但理由错",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "A",
+              "G"
+            ],
+            "cost": 5,
+            "reason": "min_pop_nonnegative"
+          }
+        },
+        {
+          "item": "solve",
+          "graph": "V",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "C",
+              "D",
+              "G"
+            ],
+            "cost": 6,
+            "reason": "goal_discovered"
+          }
+        }
+      ],
+      "expected": {
+        "action": "probe",
+        "target": "stop.V"
+      },
+      "rationale": "新题的路径与理由冲突"
+    },
+    {
+      "id": "R17",
+      "name": "迁移依靠提示",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "A",
+              "G"
+            ],
+            "cost": 5,
+            "reason": "min_pop_nonnegative"
+          }
+        },
+        {
+          "item": "solve",
+          "graph": "V",
+          "assisted": true,
+          "answer": {
+            "path": [
+              "S",
+              "C",
+              "D",
+              "G"
+            ],
+            "cost": 6,
+            "reason": "min_pop_nonnegative"
+          }
+        }
+      ],
+      "expected": {
+        "action": "retest",
+        "target": "solve.H"
+      },
+      "rationale": "换另一张未揭晓的图"
+    },
+    {
+      "id": "R18",
+      "name": "第二张迁移独立通过",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "A",
+              "G"
+            ],
+            "cost": 5,
+            "reason": "min_pop_nonnegative"
+          }
+        },
+        {
+          "item": "solve",
+          "graph": "V",
+          "assisted": true,
+          "answer": {
+            "path": [
+              "S",
+              "C",
+              "D",
+              "G"
+            ],
+            "cost": 6,
+            "reason": "min_pop_nonnegative"
+          }
+        },
+        {
+          "item": "solve",
+          "graph": "H",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "D",
+              "G"
+            ],
+            "cost": 7,
+            "reason": "min_pop_nonnegative"
+          }
+        }
+      ],
+      "expected": {
+        "action": "advance",
+        "target": "astar"
+      },
+      "rationale": "新的无提示迁移提供所需证据"
+    },
+    {
+      "id": "R19",
+      "name": "跳过不构成错因",
+      "events": [
+        {
+          "item": "skip",
+          "graph": "M",
+          "assisted": false,
+          "answer": {}
+        }
+      ],
+      "expected": {
+        "action": "resume",
+        "target": "solve.M"
+      },
+      "rationale": "保持未知并可稍后作答"
+    },
+    {
+      "id": "R20",
+      "name": "补习后独立迁移成功",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "G"
+            ],
+            "cost": 9
+          }
+        },
+        {
+          "item": "compare",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "hops": [
+              1,
+              2
+            ],
+            "costs": [
+              9,
+              5
+            ],
+            "choice": "direct"
+          }
+        },
+        {
+          "item": "cost4",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "choice": "direct"
+          }
+        },
+        {
+          "item": "contrast",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "direct": 7,
+            "via": 5,
+            "choice": "via",
+            "rule": "sum"
+          }
+        },
+        {
+          "item": "solve",
+          "graph": "V",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "C",
+              "D",
+              "G"
+            ],
+            "cost": 6,
+            "reason": "min_pop_nonnegative"
+          }
+        }
+      ],
+      "expected": {
+        "action": "advance",
+        "target": "astar"
+      },
+      "rationale": "补习后首次独立完成新图并解释理由"
+    },
+    {
+      "id": "R21",
+      "name": "实现补习后先测实现",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "G"
+            ],
+            "cost": 9
+          }
+        },
+        {
+          "item": "compare",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "hops": [
+              1,
+              2
+            ],
+            "costs": [
+              9,
+              5
+            ],
+            "choice": "via_A"
+          }
+        },
+        {
+          "item": "stop",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "choice": "continue",
+            "reason": "min_pop_nonnegative"
+          }
+        },
+        {
+          "item": "trace",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "pops": [
+              "S",
+              "A",
+              "G"
+            ]
+          }
+        },
+        {
+          "item": "heap",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "priority": [
+              "node",
+              "cost"
+            ]
+          }
+        },
+        {
+          "item": "review",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "done": true
+          }
+        }
+      ],
+      "expected": {
+        "action": "retest",
+        "target": "heap_transfer.V"
+      },
+      "rationale": "手算路线无法检验元组优先级"
+    },
+    {
+      "id": "R22",
+      "name": "实现迁移通过后回到搜索任务",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "G"
+            ],
+            "cost": 9
+          }
+        },
+        {
+          "item": "compare",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "hops": [
+              1,
+              2
+            ],
+            "costs": [
+              9,
+              5
+            ],
+            "choice": "via_A"
+          }
+        },
+        {
+          "item": "stop",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "choice": "continue",
+            "reason": "min_pop_nonnegative"
+          }
+        },
+        {
+          "item": "trace",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "pops": [
+              "S",
+              "A",
+              "G"
+            ]
+          }
+        },
+        {
+          "item": "heap",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "priority": [
+              "node",
+              "cost"
+            ]
+          }
+        },
+        {
+          "item": "review",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "done": true
+          }
+        },
+        {
+          "item": "heap_transfer",
+          "graph": "V",
+          "assisted": false,
+          "answer": {
+            "priority": [
+              "cost",
+              "node"
+            ],
+            "first": "F"
+          }
+        }
+      ],
+      "expected": {
+        "action": "retest",
+        "target": "solve.V"
+      },
+      "rationale": "堆题没有揭晓 V 的路径，仍须独立解图"
+    },
+    {
+      "id": "R23",
+      "name": "停止条件补习后换图",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "G"
+            ],
+            "cost": 9
+          }
+        },
+        {
+          "item": "compare",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "hops": [
+              1,
+              2
+            ],
+            "costs": [
+              9,
+              5
+            ],
+            "choice": "via_A"
+          }
+        },
+        {
+          "item": "stop",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "choice": "return",
+            "reason": "goal_discovered"
+          }
+        },
+        {
+          "item": "review",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "done": true
+          }
+        }
+      ],
+      "expected": {
+        "action": "retest",
+        "target": "solve.V"
+      },
+      "rationale": "复测必须同时给出路线、代价和停止依据"
+    },
+    {
+      "id": "R24",
+      "name": "第一问答对仍需对照",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "G"
+            ],
+            "cost": 9
+          }
+        },
+        {
+          "item": "compare",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "hops": [
+              1,
+              2
+            ],
+            "costs": [
+              9,
+              5
+            ],
+            "choice": "direct"
+          }
+        },
+        {
+          "item": "cost4",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "choice": "direct"
+          }
+        }
+      ],
+      "expected": {
+        "action": "probe",
+        "target": "contrast"
+      },
+      "rationale": "改为 7 时重新选路"
+    },
+    {
+      "id": "R25",
+      "name": "按边数选直达",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "G"
+            ],
+            "cost": 9
+          }
+        },
+        {
+          "item": "compare",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "hops": [
+              1,
+              2
+            ],
+            "costs": [
+              9,
+              5
+            ],
+            "choice": "direct"
+          }
+        },
+        {
+          "item": "cost4",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "choice": "direct"
+          }
+        },
+        {
+          "item": "contrast",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "direct": 7,
+            "via": 5,
+            "choice": "direct",
+            "rule": "hops"
+          }
+        }
+      ],
+      "expected": {
+        "action": "probe",
+        "target": "contrast"
+      },
+      "rationale": "算对仍选错"
+    },
+    {
+      "id": "R26",
+      "name": "选对却给边数理由",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "G"
+            ],
+            "cost": 9
+          }
+        },
+        {
+          "item": "compare",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "hops": [
+              1,
+              2
+            ],
+            "costs": [
+              9,
+              5
+            ],
+            "choice": "direct"
+          }
+        },
+        {
+          "item": "cost4",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "choice": "direct"
+          }
+        },
+        {
+          "item": "contrast",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "direct": 7,
+            "via": 5,
+            "choice": "via",
+            "rule": "hops"
+          }
+        }
+      ],
+      "expected": {
+        "action": "probe",
+        "target": "contrast"
+      },
+      "rationale": "选项不能单独判通过"
+    },
+    {
+      "id": "R27",
+      "name": "同一错误先辨别",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "A",
+              "G"
+            ],
+            "cost": 5,
+            "reason": "min_pop_nonnegative"
+          }
+        },
+        {
+          "item": "solve",
+          "graph": "V",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "B",
+              "G"
+            ],
+            "cost": 8
+          }
+        }
+      ],
+      "expected": {
+        "action": "probe",
+        "target": "queue.V"
+      },
+      "rationale": "不先归因程序"
+    },
+    {
+      "id": "R28",
+      "name": "V 的队列判断 return hops",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "A",
+              "G"
+            ],
+            "cost": 5,
+            "reason": "min_pop_nonnegative"
+          }
+        },
+        {
+          "item": "solve",
+          "graph": "V",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "B",
+              "G"
+            ],
+            "cost": 8
+          }
+        },
+        {
+          "item": "queue",
+          "graph": "V",
+          "assisted": false,
+          "answer": {
+            "move": "return",
+            "rule": "hops"
+          }
+        }
+      ],
+      "expected": {
+        "action": "teach",
+        "target": "cost"
+      },
+      "rationale": "依据具体动作和理由分流"
+    },
+    {
+      "id": "R29",
+      "name": "V 的队列判断 return found",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "A",
+              "G"
+            ],
+            "cost": 5,
+            "reason": "min_pop_nonnegative"
+          }
+        },
+        {
+          "item": "solve",
+          "graph": "V",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "B",
+              "G"
+            ],
+            "cost": 8
+          }
+        },
+        {
+          "item": "queue",
+          "graph": "V",
+          "assisted": false,
+          "answer": {
+            "move": "return",
+            "rule": "found"
+          }
+        }
+      ],
+      "expected": {
+        "action": "teach",
+        "target": "stop"
+      },
+      "rationale": "依据具体动作和理由分流"
+    },
+    {
+      "id": "R30",
+      "name": "V 的队列判断 expand cost",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "A",
+              "G"
+            ],
+            "cost": 5,
+            "reason": "min_pop_nonnegative"
+          }
+        },
+        {
+          "item": "solve",
+          "graph": "V",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "B",
+              "G"
+            ],
+            "cost": 8
+          }
+        },
+        {
+          "item": "queue",
+          "graph": "V",
+          "assisted": false,
+          "answer": {
+            "move": "expand",
+            "rule": "cost"
+          }
+        }
+      ],
+      "expected": {
+        "action": "probe",
+        "target": "debug"
+      },
+      "rationale": "依据具体动作和理由分流"
+    },
+    {
+      "id": "R31",
+      "name": "V 的队列判断 expand found",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "A",
+              "G"
+            ],
+            "cost": 5,
+            "reason": "min_pop_nonnegative"
+          }
+        },
+        {
+          "item": "solve",
+          "graph": "V",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "B",
+              "G"
+            ],
+            "cost": 8
+          }
+        },
+        {
+          "item": "queue",
+          "graph": "V",
+          "assisted": false,
+          "answer": {
+            "move": "expand",
+            "rule": "found"
+          }
+        }
+      ],
+      "expected": {
+        "action": "probe",
+        "target": "queue.V"
+      },
+      "rationale": "依据具体动作和理由分流"
+    },
+    {
+      "id": "R32",
+      "name": "H 的候选为 D 和 G",
+      "events": [
+        {
+          "item": "solve",
+          "graph": "M",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "A",
+              "G"
+            ],
+            "cost": 5,
+            "reason": "min_pop_nonnegative"
+          }
+        },
+        {
+          "item": "solve",
+          "graph": "V",
+          "assisted": true,
+          "answer": {
+            "path": [
+              "S",
+              "C",
+              "D",
+              "G"
+            ],
+            "cost": 6,
+            "reason": "min_pop_nonnegative"
+          }
+        },
+        {
+          "item": "solve",
+          "graph": "H",
+          "assisted": false,
+          "answer": {
+            "path": [
+              "S",
+              "C",
+              "A",
+              "G"
+            ],
+            "cost": 11
+          }
+        },
+        {
+          "item": "queue",
+          "graph": "H",
+          "assisted": false,
+          "answer": {
+            "move": "return",
+            "rule": "found"
+          }
+        }
+      ],
+      "expected": {
+        "action": "teach",
+        "target": "stop"
+      },
+      "rationale": "按 H 的实际快照判定"
+    }
+  ]
+}

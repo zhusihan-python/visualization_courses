@@ -1,0 +1,23 @@
+{
+  "graphs": [
+    {"path":"S C D G","cost":6,"ucs":"S B C D G","astar":"S C D G"},
+    {"path":"S J T G","cost":7,"ucs":"S K J T G","astar":"S J T G"},
+    {"path":"S Q U G","cost":8,"ucs":"S P Q U G","astar":"S Q U G"}
+  ],
+  "answers":[
+    ["P01",0,{"ucs":"C","node":"C","priority":6},"g"],
+    ["P02",0,{"ucs":"B","node":"C","priority":3},"sum"],
+    ["P03",0,{"ucs":"B","node":"G","priority":10},"h"],
+    ["P04",0,{"ucs":"B","node":"B","priority":9},"rank"],
+    ["P05",0,{"ucs":"B","node":"C","priority":6},"pass"],
+    ["T01",1,{"node":"G","priority":12,"path":"S G","total":12,"stop":"discover"},"h"],
+    ["T02",1,{"node":"J","priority":5,"path":"S G","total":12,"stop":"pop"},"path"],
+    ["T03",1,{"node":"J","priority":5,"path":"S J T G","total":7,"stop":"discover"},"stop"],
+    ["T04",1,{"node":"J","priority":5,"path":"S J T G","total":7,"stop":"pop"},"pass"],
+    ["T05",2,{"node":"Q","priority":7,"path":"s→q→u→g","total":8,"stop":"pop"},"pass"],
+    ["T06",2,{"node":"Q","priority":7,"path":"S Q G","total":8,"stop":"pop"},"path"],
+    ["A301",1,{"node":"J","priority":5,"path":"S J T G","total":8,"stop":"pop"},"total"],
+    ["A302",1,{"node":"J","priority":5,"path":"S J T G","total":8,"stop":"discover"},"total-stop"],
+    ["A303",2,{"node":"Q","priority":7,"path":"S Q U G","total":10,"stop":"pop"},"total"]
+  ]
+}

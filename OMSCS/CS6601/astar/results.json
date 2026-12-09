@@ -1,0 +1,58 @@
+[
+  {
+    "id": "P01",
+    "actual": "g"
+  },
+  {
+    "id": "P02",
+    "actual": "sum"
+  },
+  {
+    "id": "P03",
+    "actual": "h"
+  },
+  {
+    "id": "P04",
+    "actual": "rank"
+  },
+  {
+    "id": "P05",
+    "actual": "pass"
+  },
+  {
+    "id": "T01",
+    "actual": "h"
+  },
+  {
+    "id": "T02",
+    "actual": "path"
+  },
+  {
+    "id": "T03",
+    "actual": "stop"
+  },
+  {
+    "id": "T04",
+    "actual": "pass"
+  },
+  {
+    "id": "T05",
+    "actual": "pass"
+  },
+  {
+    "id": "T06",
+    "actual": "path"
+  },
+  {
+    "id": "A301",
+    "actual": "total"
+  },
+  {
+    "id": "A302",
+    "actual": "total-stop"
+  },
+  {
+    "id": "A303",
+    "actual": "total"
+  }
+]

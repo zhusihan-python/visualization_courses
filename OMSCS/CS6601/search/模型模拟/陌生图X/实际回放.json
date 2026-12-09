@@ -1,0 +1,98 @@
+[
+  {
+    "model": "GPT-6.2 Sol",
+    "role": "阿宁",
+    "path": "S K G",
+    "cost": 10,
+    "move": "return",
+    "rule": "hops",
+    "firstTarget": "queue.V",
+    "question": "G 首次入队。队列中还有 M（2）和 G（10）。括号里是从 S 起算的累计代价。",
+    "options": {
+      "move": [
+        "现在返回 G",
+        "弹出 M，继续展开"
+      ],
+      "rule": [
+        "我按经过的边数选路线",
+        "我以首次发现目标为停止条件",
+        "我按队列中的最低累计代价继续"
+      ]
+    },
+    "action": "teach",
+    "target": "cost",
+    "feedback": "你按经过的边数选择路线。试着只改变权值，看看最优路线会不会改变。"
+  },
+  {
+    "model": "GPT-6.2 Sol",
+    "role": "小岑",
+    "path": "S K G",
+    "cost": 10,
+    "move": "return",
+    "rule": "found",
+    "firstTarget": "queue.V",
+    "question": "G 首次入队。队列中还有 M（2）和 G（10）。括号里是从 S 起算的累计代价。",
+    "options": {
+      "move": [
+        "现在返回 G",
+        "弹出 M，继续展开"
+      ],
+      "rule": [
+        "我按经过的边数选路线",
+        "我以首次发现目标为停止条件",
+        "我按队列中的最低累计代价继续"
+      ]
+    },
+    "action": "teach",
+    "target": "stop",
+    "feedback": "你选择在首次发现 G 时结束。队列里还有累计代价更低的候选。"
+  },
+  {
+    "model": "GPT-6.1 Terra",
+    "role": "阿宁",
+    "path": "S K G",
+    "cost": 10,
+    "move": "return",
+    "rule": "hops",
+    "firstTarget": "queue.V",
+    "question": "G 首次入队。队列中还有 M（2）和 G（10）。括号里是从 S 起算的累计代价。",
+    "options": {
+      "move": [
+        "现在返回 G",
+        "弹出 M，继续展开"
+      ],
+      "rule": [
+        "我按经过的边数选路线",
+        "我以首次发现目标为停止条件",
+        "我按队列中的最低累计代价继续"
+      ]
+    },
+    "action": "teach",
+    "target": "cost",
+    "feedback": "你按经过的边数选择路线。试着只改变权值，看看最优路线会不会改变。"
+  },
+  {
+    "model": "GPT-6.1 Terra",
+    "role": "小岑",
+    "path": "S K G",
+    "cost": 10,
+    "move": "return",
+    "rule": "found",
+    "firstTarget": "queue.V",
+    "question": "G 首次入队。队列中还有 M（2）和 G（10）。括号里是从 S 起算的累计代价。",
+    "options": {
+      "move": [
+        "现在返回 G",
+        "弹出 M，继续展开"
+      ],
+      "rule": [
+        "我按经过的边数选路线",
+        "我以首次发现目标为停止条件",
+        "我按队列中的最低累计代价继续"
+      ]
+    },
+    "action": "teach",
+    "target": "stop",
+    "feedback": "你选择在首次发现 G 时结束。队列里还有累计代价更低的候选。"
+  }
+]

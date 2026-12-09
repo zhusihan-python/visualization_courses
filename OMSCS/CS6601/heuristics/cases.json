@@ -1,0 +1,23 @@
+{
+ "maps":[
+  [6,[],[],"SBAG",6,"SBAG",6],
+  [6,["B"],["BA"],"SAG",8,"SAG",8],
+  [6,[],["BA"],"SABG",8,"SABAG",6],
+  [8,[],["KJ"],"SJKG",11,"SJKJG",8],
+  [7,["N"],["NM"],"SMG",9,"SMG",9]
+ ],
+ "trials":[
+  ["L1",0,{"left":5,"safe":"yes","next":"B","cost":6},"pass"],
+  ["L2",0,{"left":6,"safe":"yes","next":"B","cost":6},"distance"],
+  ["L3",1,{"left":5,"safe":"yes","next":"A","cost":8},"bound"],
+  ["L4",1,{"left":5,"safe":"no","next":"B","cost":6},"priority"],
+  ["L5",1,{"left":5,"safe":"no","next":"A","cost":6},"outcome"],
+  ["L6",1,{"left":5,"safe":"no","next":"A","cost":8},"pass"],
+  ["L7",2,{"safe":"yes","edge":"none","closed":8,"open":6},"edge"],
+  ["L8",2,{"safe":"yes","edge":"BA","closed":6,"open":6},"reopen"],
+  ["L9",2,{"safe":"yes","edge":"BA","closed":8,"open":6},"pass"],
+  ["V1",3,{"safe":"yes","edge":"KJ","closed":11,"open":8},"pass"],
+  ["V2",4,{"safe":"no","edge":"NM","closed":9,"open":9},"pass"],
+  ["V3",4,{"safe":"no","edge":"NM","closed":9,"open":7},"reopen"]
+ ]
+}

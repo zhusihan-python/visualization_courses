@@ -1,0 +1,50 @@
+[
+  {
+    "id": "L1",
+    "actual": "pass"
+  },
+  {
+    "id": "L2",
+    "actual": "distance"
+  },
+  {
+    "id": "L3",
+    "actual": "bound"
+  },
+  {
+    "id": "L4",
+    "actual": "priority"
+  },
+  {
+    "id": "L5",
+    "actual": "outcome"
+  },
+  {
+    "id": "L6",
+    "actual": "pass"
+  },
+  {
+    "id": "L7",
+    "actual": "edge"
+  },
+  {
+    "id": "L8",
+    "actual": "reopen"
+  },
+  {
+    "id": "L9",
+    "actual": "pass"
+  },
+  {
+    "id": "V1",
+    "actual": "pass"
+  },
+  {
+    "id": "V2",
+    "actual": "pass"
+  },
+  {
+    "id": "V3",
+    "actual": "reopen"
+  }
+]

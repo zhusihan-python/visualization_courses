@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A* 搜索 · CS 6601</title>
+<style>
+:root{--ink:#153535;--green:#075e50;--muted:#526862;--line:#cdd4c8;--paper:#f6f5ee}*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 "Source Sans 3","PingFang SC",sans-serif}header,main{width:min(1160px,100%);margin:auto;padding:0 clamp(16px,4vw,48px)}header{display:flex;justify-content:space-between;align-items:center;padding-top:17px;padding-bottom:17px;border-bottom:1px solid var(--line)}a{color:var(--green)}h1{font-size:clamp(34px,4vw,54px);line-height:1.1;margin:27px 0 10px;letter-spacing:-.04em}h2{font-size:22px;line-height:1.3;margin:5px 0 13px}p{margin:8px 0 14px}.intro{color:var(--muted);margin-bottom:20px}.grid{display:grid;grid-template-columns:1.08fr 1fr;align-items:start;gap:18px}.board,.work{border-radius:16px;padding:clamp(16px,2.5vw,27px)}.board{background:#183d3e;color:#f5faf4}.board small{color:#b9d9cd}.work{background:#fffef9;border:1px solid var(--line)}small{color:var(--muted)}canvas{display:block;width:100%;height:auto;background-image:radial-gradient(#486563 1px,transparent 1px);background-size:16px 16px}.edges{font:13px/1.8 ui-monospace,monospace;color:#d1e3d8;margin:8px 0}.board table{width:100%;border-collapse:collapse;margin-top:8px;font-variant-numeric:tabular-nums}.board th,.board td{padding:4px 8px;text-align:left;border-top:1px solid #476969}.board th{font-size:14px;color:#c5dfd4}label{display:block;font-weight:600;font-size:14px;margin:9px 0}input,select,button{font:inherit}input,select{width:100%;border:1px solid #99afa4;border-radius:6px;background:white;color:var(--ink);padding:9px;margin-top:3px}.fields{display:flex;gap:12px;flex-wrap:wrap}.fields label{flex:1;min-width:65px}button{border-radius:7px;padding:9px 15px;cursor:pointer;background:white;border:1px solid #9eafa6;color:var(--ink);margin:7px 7px 0 0}button.primary{background:var(--green);border-color:var(--green);color:white;font-weight:650}button:disabled{opacity:.45;cursor:default}:focus-visible{outline:3px solid #cf8c32;outline-offset:2px}.note{border-left:3px solid #5b9983;padding:8px 11px;background:#edf3ea}.err{color:#803810}.history{margin:20px 0;border-top:1px solid var(--line);padding:12px 0}summary{cursor:pointer}.entry{padding:8px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.algorithm{font-family:ui-monospace,monospace;font-size:15px}.step{margin:8px 0;font-size:14px}.trace{border-top:1px solid var(--line);padding:12px 0}.heading{margin:0;font-weight:650} @media(max-width:740px){.grid{grid-template-columns:1fr}.board canvas{max-height:180px;object-fit:contain}.board,.work{padding:16px}h1{margin-top:18px}}
+</style></head><body>
+<header><strong>CS 6601 ／ 人工智能</strong><a href="../search/index.html">← 带权最短路</a></header>
+<main><a style="font-size:14px;color:#075e50" href="../operations/index.html?from=astar">练习搜索基础 S5–S7</a><div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"><h1>A* 搜索</h1><button id="directTransfer" class="primary" type="button" hidden>直接进入独立复测</button></div><p class="intro"><b>UCS（Uniform Cost Search，一致代价搜索）</b>先查从起点走到这里花费最少的候选路线。<br><b>A*（读作 A-star，A 星搜索）</b>先查“已经花的代价 <b>g</b> ＋ 估计还要花的代价 <b>h</b>”最小的候选路线。</p>
+<details style="margin-bottom:16px"><summary>用送货路线理解“先查哪条路”</summary><p>从仓库去客户家，已找到一条到邮局的路，耗时 2 分钟，估计还要 9 分钟；另一条到公园的路耗时 4 分钟，估计还要 3 分钟。UCS 比较 2 和 4，先查邮局。A* 比较 2+9=11 和 4+3=7，先查公园。</p><p>“展开公园”就是查看从公园还能到哪里、再走一段要花多少。邮局仍在候选队列中。估计值只影响检查顺序，最终路线的实际代价由走过的各段相加得到。</p></details>
+<div class="grid"><section class="board"><small id="graphLabel"></small><h2 id="mapTitle"></h2><canvas id="map" width="620" height="260" aria-hidden="true"></canvas>
+<div class="edges" id="edgeText"></div><table><caption id="caption"></caption><thead><tr><th>候选</th><th>已走 g</th><th>估计 h</th><th>合计 f</th></tr></thead><tbody id="rows"></tbody></table></section>
+<section class="work" id="work" tabindex="-1" aria-live="polite"></section></div>
+<details class="history"><summary id="historyTitle">作答记录</summary><div id="history"></div></details></main>
+<script>
+'use strict';
+// 所有图的非负启发值满足 h(u) ≤ w(u,v) + h(v)，目标的 h 为零。
+const maps=[
+ {name:'起步图',via:['B','C','D'],edges:[['S','B',1],['S','C',3],['S','G',10],['B','G',9],['C','D',1],['D','G',2]],h:{S:5,B:8,C:3,D:2,G:0}},
+ {name:'迁移图一',via:['J','K','T'],edges:[['S','J',4],['S','K',1],['S','G',12],['J','T',1],['T','G',2],['K','G',8]],h:{S:4,J:1,K:7,T:2,G:0}},
+ {name:'迁移图二',via:['P','Q','U'],edges:[['S','P',2],['S','Q',5],['S','G',13],['P','G',9],['Q','U',1],['U','G',2]],h:{S:6,P:8,Q:2,U:2,G:0}}
+];
+function search(map,useH){
+ const best=new Map([['S',0]]),parent=new Map(),open=new Map([['S',0]]),frames=[];
+ while(open.size){
+  const queue=[...open].map(([node,g])=>({node,g,h:useH?map.h[node]:0,f:g+(useH?map.h[node]:0)}))
+    .sort((a,b)=>a.f-b.f||a.node.localeCompare(b.node));
+  const {node,g}=queue[0];open.delete(node);frames.push({queue,node});
+  if(node==='G'){
+   const path=['G'];while(parent.has(path[0]))path.unshift(parent.get(path[0]));
+   return {frames,path,cost:g};
+  }
+  for(const [a,b,w] of map.edges){
+   if(a!==node||g+w>=(best.get(b)??Infinity))continue;
+   best.set(b,g+w);parent.set(b,node);open.set(b,g+w);
+  }
+ }
+ throw Error('图中没有可达目标');
+}
+</script>
+<script>
+const $=id=>document.getElementById(id);
+const key='cs6601-astar-1:'+location.pathname;
+const initial=()=>({phase:'predict',idx:0,attempts:[],feedback:'',tick:0,method:'astar'});
+let state=initial();
+try{const stored=sessionStorage.getItem(key);if(stored)state=JSON.parse(stored)}catch{}
+function persist(){try{sessionStorage.setItem(key,JSON.stringify(state))}catch{}}
+function move(phase,feedback=''){state.phase=phase;state.feedback=feedback;persist();render(true)}
+function record(task,answer,message,graph=state.a3Standalone?'A3 定向练习':maps[state.idx].name){state.attempts.push({task,answer,message,graph})}
+const mapNow=()=>maps[state.idx];
+const candidates=m=>m.edges.filter(e=>e[0]==='S').map(([,node,g])=>({node,g,h:m.h[node],f:g+m.h[node]}));
+const esc=x=>String(x).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function select(name,label,items){return '<label>'+label+'<select required name="'+name+'"><option value="">请选择</option>'+items.map(([v,t])=>'<option value="'+v+'">'+t+'</option>').join('')+'</select></label>'}
+function input(name,label,type){return '<label>'+label+'<input required name="'+name+'" type="'+type+'" '+(type==='number'?'min="0" step="1"':'maxlength="80" placeholder="用空格分隔节点"')+'></label>'}
+const button=(id,text,primary=false)=>'<button id="'+id+'" class="'+(primary?'primary':'')+'" type="button">'+text+'</button>';
+function diagram(m,active){
+ const [a,b,c]=m.via;
+ const pts={S:[47,131],G:[565,131],[a]:[225,37],[b]:[214,214],[c]:[405,209]};
+ // J→T 沿上支路，避免与起点到目标的直线交叉。
+ if(m.via[0]==='J'){pts.T=[402,37];pts.K=[285,213]}
+ const ctx=$('map').getContext('2d');ctx.clearRect(0,0,620,260);ctx.textAlign='center';
+ for(const [u,v,w] of m.edges){
+  const [x,y]=pts[u],[xx,yy]=pts[v],len=Math.hypot(xx-x,yy-y),dx=(xx-x)/len,dy=(yy-y)/len,ex=xx-24*dx,ey=yy-24*dy;
+  ctx.strokeStyle='#9dbdb0';ctx.lineWidth=2.5;ctx.beginPath();ctx.moveTo(x+24*dx,y+24*dy);ctx.lineTo(ex,ey);ctx.stroke();
+  ctx.fillStyle='#a4cdb7';ctx.beginPath();ctx.moveTo(ex,ey);ctx.lineTo(ex-12*dx+5*dy,ey-12*dy-5*dx);ctx.lineTo(ex-12*dx-5*dy,ey-12*dy+5*dx);ctx.fill();
+  const mx=(x+xx)/2,my=(y+yy)/2;ctx.fillStyle='#183d3e';ctx.fillRect(mx-14,my-12,28,24);ctx.fillStyle='#f5cd72';ctx.font='bold 17px monospace';ctx.fillText(w,mx,my+6);
+ }
+ for(const [n,[x,y]] of Object.entries(pts)){
+  if(!(n in m.h))continue;
+  ctx.beginPath();ctx.arc(x,y,21,0,2*Math.PI);ctx.fillStyle=n===active?'#ffc96f':'#d3e9d8';ctx.fill();
+  ctx.fillStyle='#173b37';ctx.font='bold 21px monospace';ctx.fillText(n,x,y+7);
+ }
+ $('edgeText').textContent=m.edges.map(([u,v,w])=>u+'→'+v+' ('+w+')').join('　')+'。启发值 '+Object.entries(m.h).map(([n,h])=>n+'='+h).join('，')+'。';
+}
+function board(){
+ const freshCost=['a3fresh','a3passed','a3pending'].includes(state.phase);
+ let m=mapNow();
+ const trace=state.phase==='trace';
+ if(freshCost || state.a3Standalone){
+  m=freshCost?costMap('V',5,2,1,4,12):costMap('W',6,3,2,3,9);
+ }
+ if(state.phase==='a3practice'||state.phase==='a3check'){
+  const x=costExample();
+  const edges=m.edges.map(([a,b,w])=>[a,b,(a!=='S'&&b==='G'&&m.edges.some(([u,v])=>u===x.node&&v===a))?w+2:w]);
+  m={...m,edges,name:m.name+' · 后半程变式'};
+ }
+ if(freshCost||state.a3Standalone||state.phase==='a3practice'||state.phase==='a3check'){
+  const node=freshCost?'V':costExample().node;
+  const g=m.edges.find(([a,b])=>a==='S'&&b===node)[2];
+  $('graphLabel').textContent=m.name;
+  $('mapTitle').textContent='核算经过 '+node+' 的路线';
+  $('caption').textContent='当初到达 '+node+' 时';
+  $('rows').innerHTML='<tr><td>'+node+'</td><td>'+g+'</td><td>'+m.h[node]+'</td><td>待判断</td></tr>';
+  diagram(m,node);return;
+ }
+ const frame=trace?search(m,state.method==='astar').frames[state.tick]:null;
+ $('graphLabel').textContent=m.name+' ／ 有向非负权图';
+ $('mapTitle').textContent=trace?'出队前的候选队列':'刚刚展开了 S';
+ $('caption').textContent=trace?(state.method==='astar'?'A*':'UCS（h 取 0）')+' · 本步弹出 '+frame.node:'从 S 直接到达的候选';
+ const list=frame?frame.queue:candidates(m);
+ $('rows').innerHTML=list.map(r=>'<tr><td>'+r.node+'</td><td>'+r.g+'</td><td>'+r.h+'</td><td>'+(trace?r.f:'待判断')+'</td></tr>').join('');
+ diagram(m,frame?frame.node:'S');
+}
+const stopOptions=[['discover','第一次发现 G 就停止'],['pop','以最低有效 f 弹出 G 时停止'],['near','有候选的 h 为 0 就停止']];
+function question(){
+ const m=mapNow(),options=candidates(m).map(r=>[r.node,r.node]);
+ const predict=state.phase==='predict';
+ const content=predict?'<p>比较同一批候选，预测两种算法下一步各弹出谁。</p>'+select('ucs','UCS 下一节点',options):'<p>独立预测下一节点，再沿图求出最终路线。本题只计首次提交。</p>';
+ return '<form id="question">'+content+select('node','A* 下一节点',options)+input('priority','该节点的 f 值','number')+
+ (!predict?input('path','从 S 到 G 的最优路线','text')+input('total','路线总代价','number')+select('stop','在本图上何时可以安全停止？',stopOptions):'')+
+ '<button class="primary">提交判断</button></form>';
+}
+function assess(m,form,transfer){
+ const picks=candidates(m),astar=search(m,true),first=astar.frames[1].queue[0];
+ const node=form.get('node'),chosen=picks.find(r=>r.node===node);
+ if(!transfer&&form.get('ucs')!==search(m,false).frames[1].node)return ['g','UCS 下一节点判断有误。只看从 S 已经付出的代价，重新比较三个候选。'];
+ if(Number(form.get('priority'))!==chosen.f)return ['sum','所选节点的分数与它的 g+h 不一致。用表中同一行的两个数相加。'];
+ if(node!==first.node){
+  if(node==='G')return ['h','目标的 h 为零，但到达它也有代价。比较所有候选的 g+h。'];
+  return ['rank','你的选择与最低总估计不一致。分别算出每一行的 f，再按 f 排序。'];
+ }
+ if(transfer){
+  const path=form.get('path').trim().toUpperCase().split(/[\s→,，>\-]+/).join(' ');
+  if(path!==astar.path.join(' '))return ['path','下一节点判断正确。回查边的方向与权值，并在发现更便宜的路线时更新 G。'];
+  if(Number(form.get('total'))!==astar.cost){
+   if(form.get('stop')!=='pop')return ['total-stop','路线正确。请分别核对实际经过的边和允许停止的时刻。'];
+   return ['total','下一节点、f、路线和停止条件都正确。只核对实际总代价：你用了哪些数？'];
+  }
+  if(form.get('stop')!=='pop')return ['stop','路径和代价正确。G 入队后仍可能被更新；本图应等它以最低有效 f 出队。'];
+ }
+ return ['pass','节点选择与计算均正确。'];
+}
+function submitQuestion(form){
+ const transfer=state.phase==='transfer',m=mapNow(),data=new FormData(form);
+ const [code,message]=assess(m,data,transfer);
+ const answer=(!transfer?'UCS '+data.get('ucs')+'，':'')+'A* '+data.get('node')+'，f='+data.get('priority')+
+ (transfer?'，路线 '+data.get('path')+'，代价 '+data.get('total')+'，'+stopOptions.find(x=>x[0]===data.get('stop'))[1]:'');
+ state.operation=code==='g'?'S5':code==='path'?'S6':null;
+ record(transfer?'独立复测':'入口预测',answer,message);
+ if(!transfer){
+  if(code==='pass'){state.tick=1;state.method='astar';move('trace','你已找到了第一次分叉。逐步查看两个队列，直到目标出队。')}
+  else move('predict',message);
+ }else if(code==='pass')move('done','已在未见图上独立答对节点、优先级、路线、代价和停止条件。');
+ else if(code==='total')move('a3probe',message);
+ else move('remedy',message);
+}
+// 综合题使用刚走过的路线；旧会话可通过单独的新例进入同一练习。
+function costMap(node,g,h,first,last,direct){
+ return {name:'A3 路线图',via:[node,null,'N'],edges:[['S',node,g],[node,'N',first],['N','G',last],['S','G',direct]],h:{S:0,[node]:h,N:last,G:0}};
+}
+function costExample(){
+ if(state.a3Standalone)return {node:'W',g:6,h:3,first:2,last:3,other:9};
+ const m=mapNow(),path=search(m,true).path;
+ const edge=(u,v)=>m.edges.find(([a,b])=>a===u&&b===v)[2];
+ const [,node,next,goal]=path;
+ return {node,g:edge('S',node),h:m.h[node],first:edge(node,next),last:edge(next,goal),other:edge('S','G')};
+}
+function costChoices(x){
+ const actual=x.g+' + '+x.first+' + '+x.last;
+ return [['all',x.g+' + '+x.h+' + '+x.first+' + '+x.last+'（含 h）'],
+         ['edges',actual+'（所走的各段）'],['estimate',x.g+' + '+x.h+'（当时的 f）'],
+         ['other',String(x.other)+'（直达边）'],['unsure','其他算法或记不清']];
+}
+function costFeedback(choice,x){
+ const actual=x.g+x.first+x.last;
+ const sum=x.g+' + '+x.first+' + '+x.last+' = '+actual;
+ switch(choice){
+ case 'all':return '你同时选入了 h 和后续实际边权。它们描述同一段剩余路程。到达后用实际值替换估计，整程为 '+sum+'。';
+ case 'estimate':return '你选的是途中预测的 f。现在后半程已经走完，请把 h 换成后面两条边的实际代价，得到 '+sum+'。';
+ case 'edges':return '你选对了实际经过的各段。检查加法和录入：'+sum+'。';
+ case 'other':return '你选了直达边的权值。沿所选路线逐边读取，得到 '+sum+'。';
+ default:return '现有回答还不足以确定错因。按时间顺序写下已走段、当时的估计和后来实际走过的边，再只把实际边相加：'+sum+'。';
+ }
+}
+function renderCostExercise(w){
+ const x=costExample();
+ if(state.phase==='a3probe'){
+  w.insertAdjacentHTML('beforeend','<p>到 '+x.node+' 已花 '+x.g+'，当时估计还要 '+x.h+'。所选路线随后经过两段，代价分别为 '+x.first+' 和 '+x.last+'；另一条直达边为 '+x.other+'。</p><form id="costForm">'+select('parts','回想刚才的算法，哪一项最接近？',costChoices(x))+'<button class="primary">核对用项</button></form>');
+  $('costForm').onsubmit=e=>{
+   e.preventDefault();
+   const choice=new FormData(e.target).get('parts'),msg=costFeedback(choice,x);
+   record('A3 · 辨别用项',costChoices(x).find(([id])=>id===choice)[1],msg);
+   move('a3practice',msg);
+  };
+ }else{
+  const remaining=x.first+x.last+2;
+  w.insertAdjacentHTML('beforeend','<p>换个情境：到 '+x.node+' 的实际代价仍为 '+x.g+'，当时的 h 仍为 '+x.h+'。这次从 '+x.node+' 到 G 实际花了 '+remaining+'。</p><form id="costForm">'+input('f','当时的 f','number')+input('actual','到达后的整程实际总代价','number')+'<button class="primary">核对两个数</button></form>');
+  $('costForm').onsubmit=e=>{
+   e.preventDefault();
+   const form=new FormData(e.target),f=Number(form.get('f')),total=Number(form.get('actual'));
+   const ok=f===x.g+x.h && total===x.g+remaining;
+   const msg=ok?'两个数都正确。途中使用估计，到达后使用实际剩余代价。':
+     f!==x.g+x.h?'先回到做预测的那一刻：此时只知道已走代价和估计值。':'当时的 f 正确。核算实际整程时，只把已走段和实际剩余段相加。';
+   record('A3 · 改变剩余代价','f='+f+'，实际总代价='+total,msg);
+   move(ok?'a3check':'a3practice',msg);
+  };
+ }
+}
+function beginTransfer(){state.idx++;move('transfer')}
+function traceView(){
+ const result=search(maps[0],state.method==='astar'),last=result.frames.length-1;
+ return '<p>切换算法后从 S 重新推演。队列按实际优先级排列；同分时按节点名排序。</p><div>'+button('switch',state.method==='astar'?'对照 UCS（h=0）':'对照 A*')+'</div><div class="trace"><p class="algorithm">已弹出 '+result.frames.slice(0,state.tick+1).map(f=>f.node).join(' → ')+'</p>'+(state.tick===last?'<p>到达目标，总代价 '+result.cost+'。路线 '+result.path.join(' → ')+'。</p>':'')+button('back','上一步')+button('step','下一步')+'</div>'+
+ '<p>这些图满足 h(G)=0，且每条边都有 h(u) ≤ w(u,v)+h(v)。因此当 G 以最低有效 f 出队时，可以返回当前路线。</p>'+button('transfer','进入独立复测',true);
+}
+function render(focus=false){
+ const entry=$('directTransfer');
+ entry.hidden=!['predict','trace'].includes(state.phase);
+ entry.onclick=beginTransfer;
+ board();const w=$('work');w.dataset.phase=state.phase;
+ const labels={predict:'入口预测',trace:'算法对照',transfer:'独立复测',remedy:'复测反馈',done:'完成',a3probe:'A3 · 用项辨别',a3practice:'A3 · 对照练习',a3check:'A3 · 练习结果',a3fresh:'A3 · 陌生图',a3passed:'A3 · 已验证',a3pending:'A3 · 待验证'};
+ const titles={predict:'下一步会选同一个节点吗？',trace:'比较首次分叉与最终路线',transfer:'换一张图，独立搜索',remedy:'回看这次判断',done:'已完成 A* 搜索单元',a3probe:'你把哪些数计入了总价？',a3practice:'只改变实际剩余代价',a3check:'已经区分预测和实付',a3fresh:'在新路线上独立核算',a3passed:'已独立核对两种代价',a3pending:'回看陌生图上的两个数'};
+ w.innerHTML='<small>'+labels[state.phase]+'</small><h2>'+titles[state.phase]+'</h2>'+(state.feedback?'<p class="note">'+esc(state.feedback)+'</p>':'');
+ if(state.phase==='predict'||state.phase==='transfer'){
+  w.insertAdjacentHTML('beforeend',question());$('question').onsubmit=e=>{e.preventDefault();submitQuestion(e.target)};
+ }else if(state.phase==='a3probe'||state.phase==='a3practice'){
+  renderCostExercise(w);
+ }else if(state.phase==='a3check'){
+  if(state.idx<maps.length-1){
+   w.insertAdjacentHTML('beforeend',button('transfer','换新图独立复测',true));
+   $('transfer').onclick=beginTransfer;
+  }else{
+   w.insertAdjacentHTML('beforeend',button('freshCost','在陌生图上验证 A3',true));
+   $('freshCost').onclick=()=>move('a3fresh');
+  }
+ }else if(state.phase==='a3fresh'){
+  w.insertAdjacentHTML('beforeend','<p>这次实际走过 S → V → N → G。根据图中权值，独立填写两个数。本题记录首次提交。</p><form id="costForm">'+input('f','经过 V 时的 f','number')+input('actual','实际走完全程的总代价','number')+'<button class="primary">提交复测</button></form>');
+  $('costForm').onsubmit=e=>{
+   e.preventDefault();
+   const data=new FormData(e.target),f=Number(data.get('f')),actual=Number(data.get('actual'));
+   const pass=f===7 && actual===10;
+   const msg=pass?'新图中的两个数都正确。':'经过 V 时 f=5+2=7，实际路线为 5+1+4=10。此图已揭晓，A3 仍待独立验证。';
+   record('A3 · 陌生图首次作答','f='+f+'，实际总代价='+actual,msg,'A3 陌生图');
+   move(pass?'a3passed':'a3pending',msg);
+  };
+ }else if(state.phase==='a3passed'||state.phase==='a3pending'){
+  w.insertAdjacentHTML('beforeend','<p>本次记录用于 A3。两张综合图的首次作答记录可在下方回看。</p>');
+ }else if(state.phase==='trace'){
+  w.insertAdjacentHTML('beforeend',traceView());
+  const last=search(maps[0],state.method==='astar').frames.length-1;
+  $('back').disabled=state.tick===0;$('step').disabled=state.tick===last;
+  const step=delta=>{state.tick+=delta;persist();render()};
+  $('back').onclick=()=>step(-1);$('step').onclick=()=>step(1);
+  $('switch').onclick=()=>{state.method=state.method==='astar'?'ucs':'astar';state.tick=0;persist();render()};
+  $('transfer').onclick=beginTransfer;
+ }else if(state.phase==='remedy'){
+  const m=mapNow(),result=search(m,true);
+  w.insertAdjacentHTML('beforeend','<p>'+candidates(m).map(r=>r.node+'：'+r.g+' + '+r.h+' = '+r.f).join('，')+'。</p><p>出队顺序 '+result.frames.map(f=>f.node).join(' → ')+'。最终路线 '+result.path.join(' → ')+'，总代价 '+result.cost+'。</p>'+
+   (state.idx<maps.length-1?button('transfer','换新图复测',true):'<p>两张迁移图已作答，本次保留待验证状态。</p>'));
+  if($('transfer'))$('transfer').onclick=beginTransfer;
+  else{
+   w.insertAdjacentHTML('beforeend',button('costPractice','选做：练习区分 f 与实际总代价'));
+   $('costPractice').onclick=()=>{state.a3Standalone=true;move('a3probe','用一个新例子练习核算最终路线。')};
+  }
+ }
+ if(state.phase==='done'||state.phase==='a3passed'){
+  w.insertAdjacentHTML('beforeend','<p><a href="../heuristics/index.html">进入 A5 · 启发函数的可采纳性与一致性 →</a></p>');
+ }
+ if(state.operation&&['predict','remedy'].includes(state.phase)){
+  w.insertAdjacentHTML('beforeend','<p><a href="../operations/index.html?from=astar&topic='+state.operation+'">先练 '+state.operation+' · '+(state.operation==='S5'?'发现与排队':'展开与更新')+'</a></p>');
+ }
+ $('historyTitle').textContent='作答记录（'+state.attempts.length+'）';
+ $('history').innerHTML=state.attempts.map(e=>'<div class="entry"><small>'+e.graph+' ／ '+e.task+'</small><br>'+esc(e.answer)+'<br>'+esc(e.message)+'</div>').join('')||'提交后可在这里回看。';
+ if(focus)w.focus();
+}
+if(location.search==='?start=transfer' && ['predict','trace'].includes(state.phase)){
+ state.idx=1;
+ state.phase='transfer';
+ state.feedback='';
+ persist();
+}
+render();
+</script></body></html>

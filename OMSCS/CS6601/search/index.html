@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>带权最短路 · CS 6601 搜索实验室</title>
+<style>
+:root{color-scheme:light;--ink:#152e32;--green:#00624f;--paper:#f6f5ee;--line:#c9d1c8;--mono:"IBM Plex Mono",ui-monospace,monospace}*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 "Source Sans 3",-apple-system,"PingFang SC",sans-serif}header,main,footer{max-width:1180px;margin:auto;padding:0 clamp(16px,4vw,52px)}header{display:flex;align-items:center;justify-content:space-between;padding-top:19px;padding-bottom:17px;border-bottom:1px solid var(--line)}header strong{font:700 16px var(--mono);letter-spacing:.03em}header span,small,.sub{font-size:14px;color:#526668}main{padding-top:26px}h1{font-size:clamp(32px,4.8vw,58px);letter-spacing:-.045em;line-height:1.12;margin:4px 0 18px}h2{font-size:23px;margin:0 0 10px;letter-spacing:-.03em}p{margin:7px 0 15px}.layout{display:grid;grid-template-columns:1.08fr 1fr;gap:18px;align-items:start}.board,.work{border-radius:16px;overflow:hidden}.board{background:#173c3d;color:white;padding:22px;position:sticky;top:12px}.board small{color:#b8dcce}.board h2{margin:3px 0}.board canvas{display:block;width:100%;height:auto;background-color:#173c3d;background-image:radial-gradient(#426260 1px,transparent 1px);background-size:16px 16px;margin:12px 0}.edges{border-top:1px solid #52706c;padding-top:12px;display:flex;gap:6px 14px;flex-wrap:wrap;font:14px/1.6 var(--mono);color:#d7e8de}.work{background:#fffef9;border:1px solid var(--line);padding:clamp(18px,3vw,32px)}label{display:block;font-size:14px;font-weight:650;margin:12px 0}input,select,textarea{width:100%;font:inherit;color:var(--ink);background:white;border:1px solid #9eafaa;border-radius:6px;padding:9px 11px;display:block;margin-top:4px}input:focus,select:focus,textarea:focus,button:focus-visible,summary:focus-visible{outline:3px solid #df9946;outline-offset:2px}.pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}button{line-height:1.4;font-weight:600;font-family:inherit;font-size:15px;cursor:pointer;border:1px solid var(--line);border-radius:7px;background:transparent;color:var(--ink);padding:9px 13px}.primary{background:var(--green);color:white;border-color:var(--green);padding:11px 24px;font-weight:700}button:hover{filter:brightness(.93)}.actions{display:flex;flex-wrap:wrap;gap:9px;align-items:center;margin-top:16px}.note{margin:0 0 15px;border-left:3px solid #5b9983;padding:7px 13px;background:#edf3ea}.alert{color:#883c18}.past{margin:20px 0;border-top:1px solid var(--line);padding:14px 0}.past summary{cursor:pointer;font-weight:650}.record{padding:12px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.record p{margin:4px 0}footer{margin-bottom:25px;font-size:14px;color:#536768}footer a{color:var(--green);margin-right:12px}pre{white-space:pre-wrap;background:#edf1e9;padding:12px;border-radius:8px}.chip{font:13px var(--mono);color:#9de1bd}.sr{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}@media(max-width:740px){.layout{grid-template-columns:1fr}.board{position:static;padding:14px}.board canvas{max-height:185px;object-fit:contain}.work{padding:18px}main{padding-top:18px}h1{margin-bottom:12px}.pair{gap:7px}} 
+</style>
+<header><strong>CS 6601 <span>／ 人工智能</span></strong><span>搜索算法实验室</span></header>
+<main><a style="font-size:14px;color:#075e50" href="../operations/index.html?from=search">练习搜索基础 S5–S7</a><h1>带权最短路</h1><p>这一单元学习 <b>UCS（Uniform Cost Search，一致代价搜索）</b>。它每次从候选路线里，挑从起点走到当前节点累计代价最小的一条，查看还能往哪里走。</p><div class="layout"><section class="board" aria-label="题目数据"><small id="kind"></small><h2 id="boardTitle"></h2><canvas id="diagram" width="640" height="290" aria-hidden="true"></canvas><div class="edges" id="edges"></div></section>
+<section class="work" id="work" aria-live="polite" tabindex="-1"></section></div><details class="past"><summary id="historyTitle">作答记录</summary><div id="history"></div></details></main>
+<footer>独立练习 · <a href="?practice=Z">零权边</a><a href="?practice=U">不可达</a><a href="?practice=T">等价路径</a><a href="?">返回诊断</a></footer>
+<script>
+'use strict';
+const graphs={
+ M:[['S','G',9],['S','A',2],['A','G',3]],
+ V:[['S','B',1],['S','C',3],['B','G',7],['C','D',1],['D','G',2]],
+ H:[['S','D',4],['S','C',1],['C','A',1],['A','G',8],['D','G',3]],
+ Z:[['S','G',5],['S','A',0],['A','G',1]], U:[['S','A',1],['G','A',1]],
+ T:[['S','A',2],['S','B',1],['A','G',1],['B','G',2]]
+};
+const layouts={
+ M:{S:[70,190],A:[315,60],G:[565,190]},
+ V:{S:[55,146],B:[286,53],C:[210,215],D:[410,215],G:[572,146]},
+ H:{S:[55,146],D:[286,53],C:[210,215],A:[410,215],G:[572,146]},
+ T:{S:[65,145],A:[310,60],B:[310,225],G:[568,145]}
+};
+const $=id=>document.getElementById(id);
+const escapeText=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const practice=new URLSearchParams(location.search).get('practice');
+const boundary=['Z','U','T'].includes(practice);
+const storeKey='ucs-v1.0.1/'+location.pathname+'/'+(boundary?practice:'learning');
+const initial=()=>({action:'ask',target:'solve.'+(boundary?practice:'M'),graph:boundary?practice:'M',log:[],used:[],hint:false,why:'',heapRound:0});
+let s=initial();
+try{const saved=sessionStorage.getItem(storeKey);if(saved)s=JSON.parse(saved)}catch{}
+function save(){try{sessionStorage.setItem(storeKey,JSON.stringify(s))}catch{}}
+const validReason='min_pop_nonnegative';
+const reasons=[['goal_discovered','目标第一次入队，就能确定最低代价'],[validReason,'非负边权下，目标以当前最低有效代价出队，其余候选无法给出更低总代价']];
+function shortest(g){
+ const best=new Map([['S',0]]),queue=[[0,'S']];
+ while(queue.length){
+  queue.sort((x,y)=>x[0]-y[0]);
+  const [cost,node]=queue.shift();
+  if(cost!==best.get(node))continue;
+  if(node==='G')return cost;
+  for(const [a,b,w] of graphs[g])if(a===node && cost+w<(best.get(b)??Infinity)){best.set(b,cost+w);queue.push([cost+w,b])}
+ }
+ return null;
+}
+function grade(g,path,cost){
+ const optimum=shortest(g);
+ if(!path.length)return optimum===null && cost===null;
+ if(path[0]!=='S'||path.at(-1)!=='G')return false;
+ let sum=0;
+ for(let i=1;i<path.length;i++){
+  const edge=graphs[g].find(([a,b])=>a===path[i-1]&&b===path[i]);
+  if(!edge)return false;
+  sum+=edge[2];
+ }
+ return sum===cost && sum===optimum;
+}
+function next(action,target,why){s.action=action;s.target=target;s.why=why;s.hint=false;if(target.includes('.'))s.graph=target.split('.')[1]}
+function transfer(why){
+ const fresh=['V','H'].find(g=>!s.used.includes(g));
+ if(fresh)next('retest','solve.'+fresh,why);
+ else next('pause','exhausted',why+' 两张迁移图都已作答，需要新的复测题。');
+}
+function nodes(value){return value.trim().toUpperCase().split(/[\s,，、→>\-]+/).filter(Boolean)}
+function heapPair(){return s.heapRound===0?['D',6,'F',2]:['K',3,'J',7]}
+const frontierAtDiscovery={
+ V:{candidate:'C',cost:3,goal:8},
+ H:{candidate:'D',cost:4,goal:10}
+};
+const queueReasons=[['hops','我按经过的边数选路线'],['found','我以首次发现目标为停止条件'],['cost','我按队列中的最低累计代价继续']];
+function apply(item,a){
+ const g=s.graph, assisted=s.hint, prev=s.target;
+ let evidence='';
+ if(item==='skip'){
+  next('resume',prev,'本题已暂缓，继续时保留原题。');
+ }else if(item==='solve'){
+  const ok=grade(g,a.path,a.cost), route=a.path.join(' → ')||'不可达';
+  evidence='你提交了 '+route+'，代价 '+(a.cost??'不可达')+'。';
+  if(boundary){
+   next('practice','boundary',evidence+(ok?' 路径与代价正确。':' 路径或代价有误，请按边的方向核对。'));
+  }else{
+   const fresh=!s.used.includes(g);
+   if(!s.used.includes(g))s.used.push(g);
+   if(!ok && g==='M')next('probe','compare.M',evidence+' 先对照两条路线的边数与权值。');
+   else if(!ok)next('probe','queue.'+g,evidence+' 先回到 G 首次入队的一刻，看看你依据什么做决定。');
+   else if(a.reason!==validReason)next('probe','stop.'+g,evidence+' 路径正确，还需确认停止依据。');
+   else if(g!=='M' && fresh && !assisted)next('advance','astar',evidence+' 在未提示的新图上，你也选对了停止依据。');
+   else transfer(evidence+(assisted?' 本题使用过提示或解析，请在新图独立作答。':' 路径和依据都正确，换图验证。'));
+  }
+ }else if(item==='queue'){
+  if(a.rule==='hops')next('teach','cost','你按经过的边数选择路线。试着只改变权值，看看最优路线会不会改变。');
+  else if(a.move==='return' && a.rule==='found')next('teach','stop','你选择在首次发现 G 时结束。队列里还有累计代价更低的候选。');
+  else if(a.move==='expand' && a.rule==='cost')next('probe','debug','你在这个时刻选对了出队节点与依据。请继续比对后续更新，定位原答案第一次偏离的位置。');
+  else next('probe','queue.'+g,'所选动作与给出的规则指向不同操作，请重新核对。');
+ }else if(item==='cost4'){
+  next('probe','contrast','直达代价 4，经 A 代价 5。现在改变直达边，重新判断。');
+ }else if(item==='contrast'){
+  if(a.direct===7 && a.via===5 && a.choice==='via' && a.rule==='sum')
+   transfer('你算出两段之和为 5，直达为 7，并选择了代价更低的路线。用新图独立验证。');
+  else next('probe','contrast',a.direct!==7||a.via!==5?'请分别累加两条路线的边权。':'边数和代价给出了不同的排序，请用刚算出的两个总代价核对路线和依据。');
+ }else if(item==='compare'){
+  if(a.hops.join()!=='1,2'||a.costs.join()!=='9,5')next('teach','cost','路线的边数或代价有一项不符，先逐边核算。');
+  else if(a.choice!=='via_A')next('teach','cost','你算出 9 和 5，却选择了代价 9 的直达路线。');
+  else next('probe','stop.M','你区分了边数和代价，接着检查何时能停止。');
+ }else if(item==='stop'){
+  if(a.reason===validReason && a.choice==='continue'){
+   const solve=s.log.filter(e=>e.item==='solve').at(-1);
+   if(solve && grade(g,solve.answer.path,solve.answer.cost))transfer('你已补全停止依据，换一张图独立验证。');
+   else next('probe','trace.'+g,'你选择继续搜索，并指出了最低有效代价条件。接下来手动推演出队。');
+  }else if(a.choice==='return' && a.reason==='goal_discovered')next('teach','stop','你在目标首次入队时选择返回，此时队列中还有更便宜的候选。');
+  else next('probe','stop.'+g,'你的停止时刻与理由不一致，请再对照队列判断。');
+ }else if(item==='trace'){
+  if(a.pops.join()==='S,A,G')next('probe','heap.M','你的手算出队顺序正确，再检查 Python 如何表达优先级。');
+  else next('teach','stop','出队记录与最低有效代价顺序不符，先做队列推演。');
+ }else if(item==='heap'){
+  if(a.priority[0]==='cost')next('probe','debug','手算与元组优先级都正确。请回到原程序，定位实际输出首次偏离的位置。');
+  else next('teach','heap','你把节点名放在元组首位，堆会先比较名字。');
+ }else if(item==='review'){
+  if(prev==='heap')next('retest','heap_transfer.V','已完成字段比较练习，先用新候选验证实现。');
+  else transfer('已完成针对性练习，接下来独立求解新图。');
+ }else if(item==='heap_transfer'){
+  const [n1,c1,n2,c2]=heapPair();
+  if(a.priority[0]==='cost' && a.first===(c1<c2?n1:n2) && !assisted)transfer('新候选的排序字段和首次出队节点都正确，再验证整条路径。');
+  else if(s.heapRound===0){s.heapRound++;next('teach','heap','首次独立堆操作尚未通过。重新对照两个字段，再用另一组节点复测。')}
+  else next('pause','exhausted','堆操作仍待独立验证，需要新的复测题。');
+ }else if(item==='debug')transfer('已记录你对首次分叉的观察；错因暂未确认，用新图独立复核。');
+ s.log.push({item,graph:g,assisted,answer:a,from:prev,why:s.why,to:s.target});save();render(true);
+}
+function draw(){
+ const can=$('diagram'),ctx=can.getContext('2d');
+ ctx.clearRect(0,0,640,290);
+ const deck=s.target==='cost' || s.target==='contrast', heap=['heap','heap_transfer'].includes(s.target.split('.')[0]);
+ const lessonStop=s.action==='teach'&&s.target==='stop';
+ const g=s.graph, edges=deck?[['S','G',s.target==='contrast'?7:4],['S','A',2],['A','G',3]]:lessonStop?graphs.M:graphs[g];
+ $('kind').textContent=heap?'PYTHON ／ 最小堆':'有向图 ／ 非负边权';
+ $('boardTitle').textContent=heap?'候选队列':deck?'改变一条边权':lessonStop?'目标首次入队':('从 S 到 G · 图 '+g);
+ const desc=$('edges');desc.replaceChildren();
+ if(heap){
+  const pair=s.target.startsWith('heap_transfer')?heapPair():s.action==='teach'?['A',7,'Z',1]:['A',8,'B',2];
+  for(let i=0;i<2;i++){
+   const x=68+i*285;ctx.fillStyle='#295253';ctx.fillRect(x,70,223,140);
+   ctx.fillStyle='#fff';ctx.font='bold 42px monospace';ctx.fillText(pair[i*2],x+18,128);ctx.font='22px monospace';ctx.fillText('g = '+pair[i*2+1],x+18,175);
+  }
+  desc.textContent='候选 '+pair[0]+' 的累计代价为 '+pair[1]+'，'+pair[2]+' 的累计代价为 '+pair[3]+'。';return;
+ }
+ const coords=layouts[deck||lessonStop?'M':g]||layouts.M;
+ for(const [a,b,w] of edges){
+  const [x,y]=coords[a],[u,v]=coords[b],angle=Math.atan2(v-y,u-x),cx=Math.cos(angle),cy=Math.sin(angle);
+  const endX=u-28*cx,endY=v-28*cy;ctx.strokeStyle='#88b2a4';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(x+25*cx,y+25*cy);ctx.lineTo(endX,endY);ctx.stroke();
+  ctx.fillStyle='#b7d9c9';ctx.beginPath();ctx.moveTo(endX,endY);ctx.lineTo(endX-13*cx+6*cy,endY-13*cy-6*cx);ctx.lineTo(endX-13*cx-6*cy,endY-13*cy+6*cx);ctx.fill();
+  const mx=(x+u)/2,my=(y+v)/2;ctx.fillStyle='#173c3d';ctx.fillRect(mx-13,my-13,26,26);ctx.fillStyle='#f5cd72';ctx.font='bold 20px monospace';ctx.textAlign='center';ctx.fillText(w,mx,my+7);
+  const el=document.createElement('span');el.textContent=a+' → '+b+' · '+w;desc.append(el);
+ }
+ for(const [name,[x,y]] of Object.entries(coords)){
+  ctx.beginPath();ctx.arc(x,y,24,0,Math.PI*2);ctx.fillStyle=name==='S'?'#bce0b4':name==='G'?'#f5cd72':'#ecf3e9';ctx.fill();ctx.fillStyle='#173c3d';ctx.font='bold 23px monospace';ctx.textAlign='center';ctx.fillText(name,x,y+8);
+ }
+ ctx.textAlign='left';
+}
+</script>
+<script>
+const titleFor={queue:'此刻怎样处理候选队列？',contrast:'直达边改成 7，还选同一条路吗？',solve:'哪条路线的总代价最低？',compare:'边数和代价各是多少？',stop:'发现目标，现在能停吗？',trace:'依次弹出了哪些节点？',heap:'Python 应先比较哪个字段？',heap_transfer:'换一组候选，谁先出队？',debug:'程序从哪次出队开始不同？',cost:'重新比较两条路线',astar:'下一步学习 A*',exhausted:'需要新的复测题',boundary:'边界练习结果'};
+const stageFor={ask:'入口诊断',probe:'辨别题',teach:'针对性练习',retest:'独立复测',resume:'已暂缓',advance:'本单元完成',pause:'待验证',practice:'独立练习'};
+function field(name,label,type='text',options=''){return '<label>'+label+'<input name="'+name+'" type="'+type+'" '+options+' required></label>'}
+function select(name,label,options,required=true){return '<label>'+label+'<select name="'+name+'" '+(required?'required':'')+'><option value="">请选择'+(required?'':'（可稍后补充）')+'</option>'+options.map(([v,t])=>'<option value="'+v+'">'+t+'</option>').join('')+'</select></label>'}
+const tupleOptions=[['node,cost','(node, cost)'],['cost,node','(cost, node)']];
+const duo=(left,right)=>'<div class="pair">'+left+right+'</div>';
+function formBody(item){
+ if(s.action==='teach'){
+  if(item==='cost')return '<p>现在只把直达边从 9 改为 4。经 A 的两段仍是 2 和 3。先分别相加，再决定路线。</p>'+select('drill','改变权值后，哪条代价最低？',[['via','经 A'],['direct','直达']]);
+  if(item==='stop')return '<p>扩展 S 后，G 已经入队，候选为 A（2）和 G（9）。下一次弹出后，观察 G 的候选代价会怎样变化。</p>'+select('drill','预测下一步',[['return','立即返回 G，代价 9'],['relax','弹出 A，通过 A 将 G 的代价更新为 5']]);
+  return '<p>Python 的元组按字段顺序比较。观察同一批候选：以名字开头会先取 A；改用累计代价开头，再预测首次出队。</p><pre>heappush(q, (cost, node))\ncost, node = heappop(q)</pre>'+select('drill','修改后先取哪个节点？',[['A','A'],['Z','Z']]);
+ }
+ switch(item){
+ case 'contrast':return '<p>只把直达边从 4 改成 7。经 A 的两条边保持原值。</p>'+duo(field('direct','直达的总代价','number','min="0"'),field('via','经 A 的总代价','number','min="0"'))+select('choice','现在选择哪条路线？',[['direct','直达'],['via','经 A']])+select('rule','选择依据',[['hops','选择经过边数更少的路线'],['sum','选择边权之和更小的路线']]);
+ case 'queue':{
+  const q=frontierAtDiscovery[s.graph];
+  return '<p>G 首次入队。队列中还有 '+q.candidate+'（'+q.cost+'）和 G（'+q.goal+'）。括号里是从 S 起算的累计代价。</p>'+select('move','下一步动作',[['return','现在返回 G'],['expand','弹出 '+q.candidate+'，继续展开']])+select('rule','决定依据',queueReasons);
+ }
+ case 'solve':return '<p>沿箭头从 S 走到 G。边旁数字是经过这条边的代价。</p>'+duo(field('path','节点顺序','text','placeholder="用空格分隔"'),field('cost','总代价','number','min="0" step="1"'))+(boundary?'<label><input style="width:auto;display:inline" type="checkbox" name="unreachable"> 从 S 无法到达 G</label>':select('reason','你的停止依据',reasons,false));
+ case 'compare':return '<p>分别填写两条路的边数和总代价。</p>'+duo(field('hd','直达 · 边数','number','min="0"'),field('cd','直达 · 代价','number','min="0"'))+duo(field('ha','经 A · 边数','number','min="0"'),field('ca','经 A · 代价','number','min="0"'))+select('choice','按最低代价应选',[['direct','直达'],['via_A','经 A']]);
+ case 'stop':return '<p>G 首次作为候选进入队列。你会做什么？</p>'+select('choice','动作',[['return','立即返回'],['continue','继续搜索']])+select('reason','理由',reasons);
+ case 'trace':return '<p>每次取出累计代价最小的有效条目。写出从起点开始、直到返回目标的出队顺序。</p>'+field('pops','出队节点','text','placeholder="用空格分隔"');
+ case 'heap':return '<p>节点名均为字符串。请把适合作为优先级的字段放在元组首位。</p>'+select('priority','堆条目',tupleOptions);
+ case 'heap_transfer':{const [a,,b]=heapPair();return select('priority','堆条目',tupleOptions)+select('first','首次弹出的节点',[[a,a],[b,b]])}
+ case 'debug':return '<p>对照你的程序或草稿，记录首次不同的节点、预期代价和实际代价。没有原始记录时，可以注明“没有记录”。</p>'+field('observation','你的观察');
+ }
+ return '';
+}
+function read(form,item){
+ const f=new FormData(form),v=k=>f.get(k),n=k=>Number(v(k));
+ switch(item){
+ case 'queue':return {move:v('move'),rule:v('rule')};
+ case 'contrast':return {direct:n('direct'),via:n('via'),choice:v('choice'),rule:v('rule')};
+ case 'solve':return {path:v('unreachable')?[]:nodes(v('path')),cost:v('unreachable')?null:n('cost'),...(v('reason')?{reason:v('reason')}:{})};
+ case 'compare':return {hops:[n('hd'),n('ha')],costs:[n('cd'),n('ca')],choice:v('choice')};
+ case 'stop':return {choice:v('choice'),reason:v('reason')};
+ case 'trace':return {pops:nodes(v('pops'))};
+ case 'heap':return {priority:v('priority').split(',')};
+ case 'heap_transfer':return {priority:v('priority').split(','),first:v('first')};
+ case 'debug':return {observation:v('observation')};
+ }
+}
+function hintText(g){
+ const q=[['S',0,['S']]],visited=new Set();
+ while(q.length){
+  q.sort((a,b)=>a[1]-b[1]);const [a,c,p]=q.shift();if(visited.has(a))continue;visited.add(a);
+  if(a==='G')return '一条最低代价路线为 '+p.join(' → ')+'，权值之和为 '+c+'。目标以当前最低有效代价出队时可以返回。';
+  for(const [u,v,w] of graphs[g])if(u===a&&!visited.has(v))q.push([v,c+w,[...p,v]]);
+ }
+ return '沿有向边无法从 S 到达 G。';
+}
+function answerText(e){
+ const a=e.answer;
+ if(e.item==='solve')return (a.path.join(' → ')||'不可达')+' ／ '+(a.cost??'不可达')+(a.reason?' ／ '+(a.reason===validReason?'最低代价出队':'首次发现'):' ／ 未填理由');
+ if(e.item==='compare')return '边数 '+a.hops.join('、')+'，代价 '+a.costs.join('、')+'，选'+(a.choice==='direct'?'直达':'经 A');
+ if(e.item==='stop')return (a.choice==='continue'?'继续':'返回')+' ／ '+(a.reason===validReason?'最低代价出队':'首次发现');
+ if(e.item==='trace')return a.pops.join(' → ');
+ if(a.priority)return '('+a.priority.join(', ')+')'+(a.first?' ／ '+a.first:'');
+ if(a.observation)return a.observation;
+ if(e.item==='cost4')return '直达边权为 4，选择直达';
+ if(e.item==='contrast')return '直达 '+a.direct+'，经 A '+a.via+'；选'+(a.choice==='via'?'经 A':'直达')+'，依据'+(a.rule==='sum'?'边权之和':'边数');
+ if(e.item==='queue')return (a.move==='expand'?'继续展开':'返回目标')+' ／ '+queueReasons.find(([key])=>key===a.rule)[1];
+ if(e.item==='review')return '已完成练习';
+ return '暂缓';
+}
+function render(focus=false){
+ const item=s.target.split('.')[0],box=$('work');box.dataset.action=s.action;box.dataset.target=s.target;
+ const header='<small>'+stageFor[s.action]+'</small><h2>'+(s.action==='teach'?{cost:'改变权值后，再选一次',stop:'让目标留在队列中',heap:'交换元组的字段'}[item]:titleFor[item])+'</h2>';
+ box.innerHTML=header+(s.why?'<p class="note">'+escapeText(s.why)+'</p>':'');
+ if(s.action==='resume'){
+  box.insertAdjacentHTML('beforeend','<button id="resume" class="primary">继续本题</button>');
+  $('resume').onclick=()=>{next('ask',s.target,'继续上次的判断。');s.hint=s.log.at(-1).assisted;save();render(true)};
+ }else if(['advance','pause','practice'].includes(s.action)){
+  const text={advance:'你已能在非负边权图中独立求解并判断何时安全停止。下一单元可以研究如何用启发式改变候选的展开顺序。',pause:'本次证据保存在下方作答记录中。',practice:'可以重试本图，或在页脚选择另一道边界练习。'}[s.action];
+  box.insertAdjacentHTML('beforeend','<p>'+text+'</p>');
+  if(s.action==='advance')box.insertAdjacentHTML('beforeend','<a class="primary" style="display:inline-block;border-radius:7px;text-decoration:none" href="../astar/index.html">开始 A* 搜索 →</a>');
+  if(boundary){box.insertAdjacentHTML('beforeend','<button id="again">重试本图</button>');$('again').onclick=()=>{next('ask','solve.'+practice,'');save();render(true)}}
+ }else{
+  box.insertAdjacentHTML('beforeend','<form id="answerForm">'+formBody(item)+'<p id="error" role="alert" class="alert"></p><div class="actions"><button class="primary" type="submit">'+(s.action==='teach'?'核对练习':'提交判断')+'</button>'+(item==='solve'&&!boundary?'<button id="hint" type="button">查看解析</button>':'')+(s.action==='ask'&&!boundary?'<button id="skip" type="button">暂缓</button>':'')+'</div></form><p id="hintText" class="sub"></p>');
+  const form=$('answerForm');
+  if(form.elements.unreachable)form.elements.unreachable.onchange=e=>{for(const name of ['path','cost'])form.elements[name].disabled=e.target.checked};
+  if($('hint')){
+   if(s.hint)$('hintText').textContent=hintText(s.graph);
+   $('hint').onclick=()=>{s.hint=true;save();$('hintText').textContent=hintText(s.graph)};
+  }
+  if($('skip'))$('skip').onclick=()=>apply('skip',{});
+  form.onsubmit=e=>{
+   e.preventDefault();
+   if(s.action==='teach'){
+    const choice=new FormData(form).get('drill');
+    const key={cost:'direct',stop:'relax',heap:'Z'}[item];
+    if(choice!==key){$('error').textContent={cost:'直达的边权现在是 4。再把经 A 的两段相加比较。',stop:'A 的代价 2 比 G 的 9 小，先考虑从 A 到 G 的边。',heap:'比较元组首位的数字，哪个累计代价更小？'}[item];return}
+    if(item==='cost'){apply('cost4',{choice});return}
+    const result={cost:'直达代价 4，经 A 代价 5，因此这次选直达。',stop:'A 先出队，G 的代价从 9 更新为 5。随后以 5 弹出目标即可结束。',heap:'(1, Z) 的代价小于 (7, A)，按累计代价排序会先取 Z。'}[item];
+    form.innerHTML='<p class="note">'+result+'</p><button type="button" id="review" class="primary">开始独立复测</button>';
+    $('review').onclick=()=>apply('review',{done:true,choice});return;
+   }
+   const answer=read(form,item);
+   if(item==='solve' && !form.elements.unreachable?.checked && !answer.path.length){$('error').textContent='请填写路径节点。';return}
+   apply(item,answer);
+  };
+ }
+ const recommended=s.target.startsWith('trace.')?'S5':s.target==='debug'?'S6':null;
+ if(recommended)box.insertAdjacentHTML('beforeend','<p><a href="../operations/index.html?from=search&topic='+recommended+'">先练 '+recommended+' · '+(recommended==='S5'?'发现与排队':'展开与更新')+'</a></p>');
+ $('historyTitle').textContent='作答记录（'+s.log.length+'）';
+ $('history').innerHTML=s.log.map((e,i)=>'<div class="record"><small>'+String(i+1).padStart(2,'0')+' ／ 图 '+e.graph+(e.assisted?' ／ 已看解析':' ／ 未看解析')+'</small><p>'+escapeText(answerText(e))+'</p><small>'+escapeText(e.why)+'</small></div>').join('')||'<p>提交后可在这里回看判断和推荐依据。</p>';
+ draw();if(focus)box.focus({preventScroll:false});
+}
+render();
+</script></html>

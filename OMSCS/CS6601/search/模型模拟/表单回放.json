@@ -1,0 +1,575 @@
+[
+  {
+    "model": "Sol",
+    "profile": "甲",
+    "events": [
+      {
+        "item": "solve",
+        "answer": {
+          "path": [
+            "S",
+            "G"
+          ],
+          "cost": 9
+        }
+      },
+      {
+        "item": "compare",
+        "answer": {
+          "hops": [
+            1,
+            2
+          ],
+          "costs": [
+            9,
+            5
+          ],
+          "choice": "direct"
+        }
+      },
+      {
+        "item": "review",
+        "answer": {
+          "choice": "direct"
+        }
+      },
+      {
+        "item": "solve",
+        "answer": {
+          "path": [
+            "S",
+            "B",
+            "G"
+          ],
+          "cost": 8
+        }
+      }
+    ],
+    "action": "probe",
+    "target": "debug",
+    "steps": [
+      [
+        "solve.M",
+        "compare.M",
+        "你提交了 S → G，代价 9。 先对照两条路线的边数与权值。"
+      ],
+      [
+        "compare.M",
+        "cost",
+        "你算出 9 和 5，却选择了代价 9 的直达路线。"
+      ],
+      [
+        "cost",
+        "solve.V",
+        "已完成针对性练习，接下来独立求解新图。"
+      ],
+      [
+        "solve.V",
+        "debug",
+        "你提交了 S → B → G，代价 8。 这条路径或代价与最优解不符。请先找出与手算不同的第一处。"
+      ]
+    ]
+  },
+  {
+    "model": "Sol",
+    "profile": "乙",
+    "events": [
+      {
+        "item": "solve",
+        "answer": {
+          "path": [
+            "S",
+            "G"
+          ],
+          "cost": 9,
+          "reason": "goal_discovered"
+        }
+      },
+      {
+        "item": "compare",
+        "answer": {
+          "hops": [
+            1,
+            2
+          ],
+          "costs": [
+            9,
+            5
+          ],
+          "choice": "via_A"
+        }
+      },
+      {
+        "item": "stop",
+        "answer": {
+          "choice": "return",
+          "reason": "goal_discovered"
+        }
+      },
+      {
+        "item": "review",
+        "answer": {
+          "choice": "relax"
+        }
+      },
+      {
+        "item": "solve",
+        "answer": {
+          "path": [
+            "S",
+            "C",
+            "D",
+            "G"
+          ],
+          "cost": 6,
+          "reason": "min_pop_nonnegative"
+        }
+      }
+    ],
+    "action": "advance",
+    "target": "astar",
+    "steps": [
+      [
+        "solve.M",
+        "compare.M",
+        "你提交了 S → G，代价 9。 先对照两条路线的边数与权值。"
+      ],
+      [
+        "compare.M",
+        "stop.M",
+        "你区分了边数和代价，接着检查何时能停止。"
+      ],
+      [
+        "stop.M",
+        "stop",
+        "你在目标首次入队时选择返回，此时队列中还有更便宜的候选。"
+      ],
+      [
+        "stop",
+        "solve.V",
+        "已完成针对性练习，接下来独立求解新图。"
+      ],
+      [
+        "solve.V",
+        "astar",
+        "你提交了 S → C → D → G，代价 6。 在未提示的新图上，你也选对了停止依据。"
+      ]
+    ]
+  },
+  {
+    "model": "Sol",
+    "profile": "丙",
+    "events": [
+      {
+        "item": "solve",
+        "answer": {
+          "path": [
+            "S",
+            "G"
+          ],
+          "cost": 9,
+          "reason": "min_pop_nonnegative"
+        }
+      },
+      {
+        "item": "compare",
+        "answer": {
+          "hops": [
+            1,
+            2
+          ],
+          "costs": [
+            9,
+            5
+          ],
+          "choice": "via_A"
+        }
+      },
+      {
+        "item": "stop",
+        "answer": {
+          "choice": "continue",
+          "reason": "min_pop_nonnegative"
+        }
+      },
+      {
+        "item": "trace",
+        "answer": {
+          "pops": [
+            "S",
+            "A",
+            "G"
+          ]
+        }
+      },
+      {
+        "item": "heap",
+        "answer": {
+          "priority": [
+            "node",
+            "cost"
+          ]
+        }
+      },
+      {
+        "item": "review",
+        "answer": {
+          "choice": "Z"
+        }
+      },
+      {
+        "item": "heap_transfer",
+        "answer": {
+          "priority": [
+            "cost",
+            "node"
+          ],
+          "first": "F"
+        }
+      },
+      {
+        "item": "solve",
+        "answer": {
+          "path": [
+            "S",
+            "C",
+            "D",
+            "G"
+          ],
+          "cost": 6,
+          "reason": "min_pop_nonnegative"
+        }
+      }
+    ],
+    "action": "advance",
+    "target": "astar",
+    "steps": [
+      [
+        "solve.M",
+        "compare.M",
+        "你提交了 S → G，代价 9。 先对照两条路线的边数与权值。"
+      ],
+      [
+        "compare.M",
+        "stop.M",
+        "你区分了边数和代价，接着检查何时能停止。"
+      ],
+      [
+        "stop.M",
+        "trace.M",
+        "你选择继续搜索，并指出了最低有效代价条件。接下来手动推演出队。"
+      ],
+      [
+        "trace.M",
+        "heap.M",
+        "你的手算出队顺序正确，再检查 Python 如何表达优先级。"
+      ],
+      [
+        "heap.M",
+        "heap",
+        "你把节点名放在元组首位，堆会先比较名字。"
+      ],
+      [
+        "heap",
+        "heap_transfer.V",
+        "已完成字段比较练习，先用新候选验证实现。"
+      ],
+      [
+        "heap_transfer.V",
+        "solve.V",
+        "新候选的排序字段和首次出队节点都正确，再验证整条路径。"
+      ],
+      [
+        "solve.V",
+        "astar",
+        "你提交了 S → C → D → G，代价 6。 在未提示的新图上，你也选对了停止依据。"
+      ]
+    ]
+  },
+  {
+    "model": "Terra",
+    "profile": "甲",
+    "events": [
+      {
+        "item": "solve",
+        "answer": {
+          "path": [
+            "S",
+            "G"
+          ],
+          "cost": 9
+        }
+      },
+      {
+        "item": "compare",
+        "answer": {
+          "hops": [
+            1,
+            2
+          ],
+          "costs": [
+            9,
+            5
+          ],
+          "choice": "direct"
+        }
+      },
+      {
+        "item": "review",
+        "answer": {
+          "choice": "direct"
+        }
+      },
+      {
+        "item": "solve",
+        "answer": {
+          "path": [
+            "S",
+            "B",
+            "G"
+          ],
+          "cost": 8
+        }
+      }
+    ],
+    "action": "probe",
+    "target": "debug",
+    "steps": [
+      [
+        "solve.M",
+        "compare.M",
+        "你提交了 S → G，代价 9。 先对照两条路线的边数与权值。"
+      ],
+      [
+        "compare.M",
+        "cost",
+        "你算出 9 和 5，却选择了代价 9 的直达路线。"
+      ],
+      [
+        "cost",
+        "solve.V",
+        "已完成针对性练习，接下来独立求解新图。"
+      ],
+      [
+        "solve.V",
+        "debug",
+        "你提交了 S → B → G，代价 8。 这条路径或代价与最优解不符。请先找出与手算不同的第一处。"
+      ]
+    ]
+  },
+  {
+    "model": "Terra",
+    "profile": "乙",
+    "events": [
+      {
+        "item": "solve",
+        "answer": {
+          "path": [
+            "S",
+            "G"
+          ],
+          "cost": 9,
+          "reason": "goal_discovered"
+        }
+      },
+      {
+        "item": "compare",
+        "answer": {
+          "hops": [
+            1,
+            2
+          ],
+          "costs": [
+            9,
+            5
+          ],
+          "choice": "via_A"
+        }
+      },
+      {
+        "item": "stop",
+        "answer": {
+          "choice": "return",
+          "reason": "goal_discovered"
+        }
+      },
+      {
+        "item": "review",
+        "answer": {
+          "choice": "relax"
+        }
+      },
+      {
+        "item": "solve",
+        "answer": {
+          "path": [
+            "S",
+            "B",
+            "G"
+          ],
+          "cost": 8,
+          "reason": "goal_discovered"
+        }
+      }
+    ],
+    "action": "probe",
+    "target": "debug",
+    "steps": [
+      [
+        "solve.M",
+        "compare.M",
+        "你提交了 S → G，代价 9。 先对照两条路线的边数与权值。"
+      ],
+      [
+        "compare.M",
+        "stop.M",
+        "你区分了边数和代价，接着检查何时能停止。"
+      ],
+      [
+        "stop.M",
+        "stop",
+        "你在目标首次入队时选择返回，此时队列中还有更便宜的候选。"
+      ],
+      [
+        "stop",
+        "solve.V",
+        "已完成针对性练习，接下来独立求解新图。"
+      ],
+      [
+        "solve.V",
+        "debug",
+        "你提交了 S → B → G，代价 8。 这条路径或代价与最优解不符。请先找出与手算不同的第一处。"
+      ]
+    ]
+  },
+  {
+    "model": "Terra",
+    "profile": "丙",
+    "events": [
+      {
+        "item": "solve",
+        "answer": {
+          "path": [
+            "S",
+            "G"
+          ],
+          "cost": 9,
+          "reason": "min_pop_nonnegative"
+        }
+      },
+      {
+        "item": "compare",
+        "answer": {
+          "hops": [
+            1,
+            2
+          ],
+          "costs": [
+            9,
+            5
+          ],
+          "choice": "via_A"
+        }
+      },
+      {
+        "item": "stop",
+        "answer": {
+          "choice": "continue",
+          "reason": "min_pop_nonnegative"
+        }
+      },
+      {
+        "item": "trace",
+        "answer": {
+          "pops": [
+            "S",
+            "A",
+            "G"
+          ]
+        }
+      },
+      {
+        "item": "heap",
+        "answer": {
+          "priority": [
+            "node",
+            "cost"
+          ]
+        }
+      },
+      {
+        "item": "review",
+        "answer": {
+          "choice": "Z"
+        }
+      },
+      {
+        "item": "heap_transfer",
+        "answer": {
+          "priority": [
+            "cost",
+            "node"
+          ],
+          "first": "F"
+        }
+      },
+      {
+        "item": "solve",
+        "answer": {
+          "path": [
+            "S",
+            "C",
+            "D",
+            "G"
+          ],
+          "cost": 6,
+          "reason": "min_pop_nonnegative"
+        }
+      }
+    ],
+    "action": "advance",
+    "target": "astar",
+    "steps": [
+      [
+        "solve.M",
+        "compare.M",
+        "你提交了 S → G，代价 9。 先对照两条路线的边数与权值。"
+      ],
+      [
+        "compare.M",
+        "stop.M",
+        "你区分了边数和代价，接着检查何时能停止。"
+      ],
+      [
+        "stop.M",
+        "trace.M",
+        "你选择继续搜索，并指出了最低有效代价条件。接下来手动推演出队。"
+      ],
+      [
+        "trace.M",
+        "heap.M",
+        "你的手算出队顺序正确，再检查 Python 如何表达优先级。"
+      ],
+      [
+        "heap.M",
+        "heap",
+        "你把节点名放在元组首位，堆会先比较名字。"
+      ],
+      [
+        "heap",
+        "heap_transfer.V",
+        "已完成字段比较练习，先用新候选验证实现。"
+      ],
+      [
+        "heap_transfer.V",
+        "solve.V",
+        "新候选的排序字段和首次出队节点都正确，再验证整条路径。"
+      ],
+      [
+        "solve.V",
+        "astar",
+        "你提交了 S → C → D → G，代价 6。 在未提示的新图上，你也选对了停止依据。"
+      ]
+    ]
+  }
+]

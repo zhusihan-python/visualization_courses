@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>A5 · 启发函数的可采纳性与一致性</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f5ee;color:#163735;font:16px/1.6 "Source Sans 3","PingFang SC",sans-serif}
+header,main{width:min(1150px,100%);margin:auto;padding:0 clamp(16px,4vw,46px)}
+header{display:flex;justify-content:space-between;align-items:center;padding-block:17px;border-bottom:1px solid #cdd4c8}
+a{color:#075e50}h1{font-size:clamp(29px,4vw,46px);line-height:1.22;letter-spacing:-.03em;margin:24px 0 10px}
+h2{margin:4px 0 12px;font-size:22px;line-height:1.4}p{margin:7px 0 14px}
+.grid{display:grid;grid-template-columns:1.12fr 1fr;align-items:start;gap:18px;margin-top:18px}
+.board,.work{border-radius:16px;padding:clamp(16px,2.3vw,26px);min-width:0}
+.board{background:#163d3d;color:#eff8f2}.work{background:#fffef9;border:1px solid #cdd4c8}
+small{color:#516760}.board small{color:#add6ca}canvas{width:100%;height:auto;display:block;background-image:radial-gradient(#426463 1px,transparent 1px);background-size:17px 17px}
+#edges{font-size:14px;color:#cce5db;margin:8px 0}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;text-align:center}
+th,td{padding:6px;border-top:1px solid #53716a}th{font-weight:500;text-align:left}
+label{display:block;font-size:15px;font-weight:600;margin:11px 0}
+input,select,button{font:inherit;color:inherit;background:white;border:1px solid #9dafa5;border-radius:7px;padding:9px}
+input,select{display:block;margin-top:4px;width:100%;min-width:0}
+button{cursor:pointer;padding:9px 15px;margin:6px 6px 0 0}button.primary{background:#075e50;color:white;border-color:#075e50;font-weight:bold}
+button[aria-pressed=true]{background:#cde7d9;border-color:#527f70}button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid #da9949;outline-offset:2px}details{padding:13px 0;border-top:1px solid #cdd4c8;margin-top:18px}
+summary{cursor:pointer;font-weight:600}.note{background:#ecf3e9;padding:10px 13px;border-left:3px solid #498573}.warn{background:#fff0dc;border-color:#c57b2d}
+#history p{border-bottom:1px solid #cdd4c8;padding:8px 0}.pair{display:grid;grid-template-columns:1fr 1fr;gap:10px}.queue{color:#ffe09a;font:15px/1.8 ui-monospace,monospace}
+#trace{margin-top:12px;font-size:15px}.summary{font-size:15px;color:#415c55}main{padding-bottom:28px}
+@media(max-width:740px){.grid{grid-template-columns:1fr}.board canvas{max-height:212px;object-fit:contain}header{font-size:14px}h1{margin-top:18px}h2{font-size:20px}}
+</style>
+</head>
+<body>
+<header><strong>CS 6601 ／ 搜索算法</strong><a href="../astar/index.html">← 回到 A* 搜索</a></header>
+<main><a style="font-size:14px;color:#075e50" href="../operations/index.html?from=heuristics">练习搜索基础 S5–S7</a>
+<h1>A5 · 启发函数可靠吗？</h1>
+<p>从 S 去 G。每条箭头上的数字是实际代价，节点旁的 h 是从那里到 G 的估计。A* 每次取出 <b>f = g + h</b> 最小的候选，目标出队时返回。</p>
+<div class="grid">
+<section class="board" aria-label="题目数据">
+<small id="kind"></small><h2 id="graphTitle"></h2>
+<canvas id="graph" width="580" height="300" aria-hidden="true"></canvas>
+<div id="edges"></div><table id="values"></table><div id="trace" aria-live="polite"></div>
+</section>
+<section id="work" class="work" aria-live="polite" tabindex="-1"></section>
+</div>
+<details><summary>看懂两个条件</summary>
+<p><b>可采纳性（admissibility）</b>看每个节点到终点的真实最短剩余代价 h*。任意节点都满足 h(n) ≤ h*(n)，这个启发函数就可采纳。算 h* 时从当前节点开始，已经走过的 g 不参与。</p>
+<p><b>一致性（consistency）</b>逐条检查有向边。若从 u 到 v 花费 w，那么 h(u) ≤ w + h(v)。换句话说，走完一条边，估计值的下降量至多等于这条边的代价。</p>
+<p>本课使用有限图、非负边权和 h(G)=0。沿最短路把一致性不等式逐段相加，中间的 h 会抵消，得到 h(n) ≤ h*(n)。因此一致性蕴含可采纳性。若只满足可采纳性，发现更低的 g 时重新打开已经展开的节点，才能在一般情形下保留最优性保证。</p>
+</details>
+<details><summary id="historyTitle">作答记录</summary><div id="history"></div></details>
+</main>
+<script>
+'use strict';
+// S 可直达上方节点，也能经下方节点绕到上方。只有上方节点通向 G。
+function makeGraph(name,top,bottom,direct,via,bridge,last,hs,ht,hb){
+ return {name,top,bottom,edges:[['S',top,direct],['S',bottom,via],[bottom,top,bridge],[top,'G',last]],
+         h:{S:hs,[top]:ht,[bottom]:hb,G:0}};
+}
+const lessons=[
+ makeGraph('原图','A','B',4,1,1,4,2,3,4),
+ makeGraph('只把 h(B) 从 4 改为 9','A','B',4,1,1,4,2,3,9),
+ makeGraph('回到原图，只把 h(A) 从 3 改为 0','A','B',4,1,1,4,2,0,4),
+ makeGraph('独立复测 · 图一','J','K',6,2,1,5,1,1,6),
+ makeGraph('独立复测 · 图二','M','N',5,1,2,4,1,3,10)
+];
+function analyze(m){
+ const [direct,via,bridge,last]=m.edges.map(edge=>edge[2]);
+ const best=via+bridge+last;
+ const truth={S:Math.min(direct+last,best),[m.top]:last,[m.bottom]:bridge+last,G:0};
+ const high=Object.keys(truth).filter(n=>m.h[n]>truth[n]);
+ const broken=m.edges.filter(([a,b,w])=>m.h[a]>w+m.h[b]);
+ return {truth,high,broken};
+}
+function run(m,reopen){
+ const open=new Map([['S',0]]),closed=new Set(),best=new Map([['S',0]]),steps=[];
+ while(open.size){
+  const queue=[...open].map(([n,g])=>({n,g,f:g+m.h[n]})).sort((x,y)=>x.f-y.f||x.n.localeCompare(y.n));
+  const {n,g}=queue[0];
+  open.delete(n);
+  const changes=[];
+  steps.push({queue,n,g,changes});
+  if(n==='G')return {steps,cost:g};
+  closed.add(n);
+  for(const [from,to,w] of m.edges){
+   if(from!==n)continue;
+   const next=g+w,old=best.get(to)??Infinity;
+   if(next>=old)continue;
+   if(closed.has(to)&&!reopen){
+    changes.push(to+' 已关闭，忽略更低代价 '+next);
+    continue;
+   }
+   const again=closed.delete(to);
+   best.set(to,next);open.set(to,next);
+   changes.push((again?'重新打开 ':'更新 ')+to+' 的 g 为 '+next);
+  }
+ }
+}
+function judge(i,a){
+ const m=lessons[i],fact=analyze(m),result=run(m,true);
+ if(i===0||i===1){
+  if(+a.left!==fact.truth[m.bottom])return 'distance';
+  if(a.safe!==(fact.high.length?'no':'yes'))return 'bound';
+  if(a.next!==result.steps[1].n)return 'priority';
+  if(+a.cost!==result.cost)return 'outcome';
+  return 'pass';
+ }
+ if(a.safe!==(fact.high.length?'no':'yes'))return 'bound';
+ if(a.edge!==(fact.broken.length?fact.broken[0].slice(0,2).join(''):'none'))return 'edge';
+ if(+a.closed!==run(m,false).cost||+a.open!==result.cost)return 'reopen';
+ return 'pass';
+}
+</script>
+<script>
+const $=id=>document.getElementById(id);
+const key='cs6601-a5:'+location.pathname;
+let state={i:0,log:[],revealed:false,tick:0,reopen:true,message:''};
+try{const data=sessionStorage.getItem(key);if(data)state=JSON.parse(data)}catch{}
+function save(){try{sessionStorage.setItem(key,JSON.stringify(state))}catch{}}
+function graph(m,active){
+ const points={S:[56,139],[m.top]:[278,48],[m.bottom]:[278,228],G:[516,139]};
+ const ctx=$('graph').getContext('2d');
+ ctx.clearRect(0,0,580,300);ctx.textAlign='center';
+ for(const [a,b,w] of m.edges){
+  const [x,y]=points[a],[u,v]=points[b],len=Math.hypot(u-x,v-y);
+  const dx=(u-x)/len,dy=(v-y)/len,ex=u-27*dx,ey=v-27*dy;
+  ctx.lineWidth=3;ctx.strokeStyle='#b1cfc2';ctx.fillStyle='#b1cfc2';
+  ctx.beginPath();ctx.moveTo(x+24*dx,y+24*dy);ctx.lineTo(ex,ey);ctx.stroke();
+  ctx.beginPath();ctx.moveTo(ex,ey);ctx.lineTo(ex-13*dx+6*dy,ey-13*dy-6*dx);ctx.lineTo(ex-13*dx-6*dy,ey-13*dy+6*dx);ctx.fill();
+  const mx=(x+u)/2,my=(y+v)/2;
+  ctx.fillStyle='#163d3d';ctx.fillRect(mx-13,my-14,26,28);
+  ctx.fillStyle='#ffd57c';ctx.font='bold 20px monospace';ctx.fillText(w,mx,my+7);
+ }
+ for(const [n,[x,y]] of Object.entries(points)){
+  ctx.fillStyle=n===active?'#ffd57c':'#d3e9d8';ctx.beginPath();ctx.arc(x,y,23,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle='#173b37';ctx.font='bold 21px monospace';ctx.fillText(n,x,y+7);
+  ctx.fillStyle='#e5f1e8';ctx.font='18px monospace';ctx.fillText('h='+m.h[n],x+(n===m.top?63:0),n===m.top?y+6:y+47);
+ }
+ $('edges').textContent=m.edges.map(([u,v,w])=>u+' → '+v+'（'+w+'）').join('　');
+}
+function field(name,label){return '<label>'+label+'<input name="'+name+'" type="number" min="0" step="1" required></label>'}
+function select(name,label,items){
+ return '<label>'+label+'<select name="'+name+'" required><option value="">请选择</option>'+items.map(([id,text])=>'<option value="'+id+'">'+text+'</option>').join('')+'</select></label>';
+}
+function question(m){
+ const i=state.i;
+ const safe=select('safe','整张图的 h 是否可采纳？',[['yes','可采纳'],['no','有节点高估']]);
+ if(i<2){
+  return '<p>先从 B 出发算还需付出的最低代价，再和 h(B) 比较。若每个节点的估计都不超过实际最短剩余代价，h 就可采纳。</p>'+
+   field('left','从 B 到 G 的最短剩余代价')+safe+select('next','S 展开后，A* 先弹出谁？',[['A','A'],['B','B']])+
+   field('cost','目标 G 出队时，算法返回多少代价？');
+ }
+ const options=m.edges.map(([a,b])=>[a+b,a+' → '+b]);options.push(['none','全部满足']);
+ return '<p>沿每条边 u → v 检查 <b>h(u) ≤ 边权 + h(v)</b>。一条边违反就足以说明不一致。</p>'+
+  '<p>节点展开后会被关闭。如果后来发现更低的 g，可以忽略这次改进，或重新打开该节点并继续更新。</p>'+
+  safe+select('edge','哪条边违反一致性？',options)+
+  '<p class="summary">预测 G 出队时两种处理各自返回的代价。</p><div class="pair">'+field('closed','不重新打开')+field('open','允许重新打开')+'</div>';
+}
+const hints={
+ distance:'从 B 开始只计算 B → A → G 的权值，别把 S → B 也算进去。',
+ bound:'把每个节点的 h 和它到 G 的真实最短剩余距离逐一比较。相等也满足条件。',
+ priority:'先算 4 + h(A) 和 1 + h(B)，排在前面的是较小的那个。',
+ outcome:'区分图中最短路线和算法实际返回的路线。比较 G 出队前是否还有更低 f 的候选。',
+ edge:'沿箭头检查估计下降量。若起点的 h 减去终点的 h 大于边权，这条边就违反一致性。',
+ reopen:'写下上方节点第一次出队时的 g。再看下方节点有没有机会出队，以及它能否更新上方节点。'
+};
+function explain(m){
+ const {truth,high,broken}=analyze(m);
+ const closed=run(m,false).cost,open=run(m,true).cost;
+ const status=high.length?high[0]+' 的 h='+m.h[high[0]]+'，超过真实剩余代价 '+truth[high[0]]+'。':'所有节点的 h 都没有高估。';
+ const inequality=broken.map(([a,b,w])=>a+' → '+b+' 上，'+m.h[a]+' > '+w+' + '+m.h[b]+'。').join('')||'每条边都满足一致性。';
+ const first=m.edges.slice(0,2).map(([,n,w])=>'f('+n+')='+w+'+'+m.h[n]+'='+(w+m.h[n])).join('，');
+ let why='更便宜的路线会在目标出队前被找到。';
+ if(open>truth.S)why='高估让目标先于更有希望的候选出队。即使允许重新打开，也已提前结束。高估会让最优性保证失效，个别题仍可能恰好找到最优解。';
+ else if(open<closed)why='下方节点给出了更低的 g。重新打开上方节点后，新代价才能继续传给 G。可采纳的 h 也可能不一致。';
+ return '<p>'+status+inequality+'</p><p>'+first+'。</p><p>真实最优代价 <b>'+truth.S+'</b>。不重开返回 <b>'+closed+'</b>，允许重开返回 <b>'+open+'</b>。</p><p>'+why+'</p>';
+}
+function replay(m){
+ const steps=run(m,state.reopen).steps,frame=steps[state.tick];
+ graph(m,frame.n);
+ $('trace').innerHTML='<div class="queue">出队前 '+frame.queue.map(r=>r.n+'(f='+r.f+')').join('　')+'</div>弹出 '+frame.n+'，g='+frame.g+'。'+(frame.changes.join('，')||'目标出队，停止。');
+ $('prev').disabled=state.tick===0;$('step').disabled=state.tick===steps.length-1;
+ $('position').textContent=(state.tick+1)+' / '+steps.length;
+ for(const id of ['closed','reopen']){
+  $(id).setAttribute('aria-pressed',String(state.reopen===(id==='reopen')));
+  $(id).onclick=()=>{state.reopen=id==='reopen';state.tick=0;save();replay(m)};
+ }
+ function step(by){state.tick+=by;save();replay(m)}
+ $('prev').onclick=()=>step(-1);$('step').onclick=()=>step(1);
+}
+function submit(form){
+ const data=Object.fromEntries(new FormData(form)),code=judge(state.i,data);
+ const result=code==='pass'?'判断正确。':hints[code];
+ const answer=[...form.elements].filter(el=>el.name).map(el=>el.parentNode.firstChild.textContent+' '+(el.selectedOptions?el.selectedOptions[0].textContent:el.value)).join(' ／ ');
+ state.log.push({i:state.i,answer,code,result});
+ state.message=result;
+ if(code==='pass'||state.i>=3){
+  state.revealed=true;state.tick=1;
+ }
+ save();render(true,data);
+}
+function render(focus=false,previous={}){
+ const i=state.i,m=lessons[i],revealed=state.revealed,w=$('work');
+ $('kind').textContent=i<3?'对照实验':'独立复测 · 仅记录首次提交';
+ $('graphTitle').textContent=m.name;
+ $('trace').replaceChildren();
+ graph(m,revealed?'':'S');
+ const nodes=Object.keys(m.h);
+ const row=(title,values)=>'<tr><th>'+title+'</th>'+nodes.map(n=>'<td>'+values[n]+'</td>').join('')+'</tr>';
+ $('values').innerHTML=row('节点',Object.fromEntries(nodes.map(n=>[n,n])))+row('估计 h',m.h)+(revealed?row('真实剩余 h*',analyze(m).truth):'');
+ const titles=['估计有没有超过真实代价？','只改一个估计，结果会变吗？','每个估计都可靠，就够了吗？','判断两种条件与搜索结果','换图再验证一次'];
+ const last=state.log.at(-1);
+ w.innerHTML='<small>'+(i+1)+' / '+lessons.length+'</small><h2>'+titles[i]+'</h2>';
+ if(state.message){
+  const note=document.createElement('p');note.className='note'+(last.code==='pass'?'':' warn');note.textContent=state.message;w.append(note);
+ }
+ if(!revealed){
+  w.insertAdjacentHTML('beforeend','<form id="answer">'+question(m)+'<button class="primary">提交判断</button></form>');
+  for(const [k,v] of Object.entries(previous))$('answer').elements[k].value=v;
+  $('answer').onsubmit=e=>{e.preventDefault();submit(e.target)};
+ }else{
+  w.insertAdjacentHTML('beforeend',explain(m)+'<button id="closed">不重开</button><button id="reopen">允许重开</button><div><button id="prev">上一步</button><button id="step">下一步</button><small id="position"></small></div>');
+  replay(m);
+  if(i+1<lessons.length){
+   const label=['只改 h(B)','检查一致性','开始独立复测','进入第二张复测图'][i];
+   w.insertAdjacentHTML('beforeend','<button class="primary" id="next">'+label+' →</button>');
+   $('next').onclick=()=>{state.i++;state.revealed=false;state.tick=0;state.reopen=true;state.message='';save();render(true)};
+  }else{
+   const passed=state.log.filter(r=>r.i>=3&&r.code==='pass').length;
+   w.insertAdjacentHTML('beforeend','<p class="note">'+(passed===2?'两张新图都独立通过，A5 已完成。':'独立通过 '+passed+' / 2。A5 待验证，请对照下方记录复盘。')+'</p>');
+  }
+ }
+ if(state.message&&last?.code==='reopen'){
+  w.insertAdjacentHTML('beforeend','<p><a href="../operations/index.html?from=heuristics&topic=S7">先练 S7 · 关闭与重开</a></p>');
+ }
+ $('historyTitle').textContent='作答记录（'+state.log.length+'）';$('history').replaceChildren();
+ for(const r of state.log){
+  const line=document.createElement('p');line.textContent=lessons[r.i].name+' ／ '+r.answer+'。'+r.result;$('history').append(line);
+ }
+ if(focus)w.focus();
+}
+render();
+</script></body></html>
